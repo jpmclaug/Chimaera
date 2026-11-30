@@ -641,3 +641,116 @@ def test_find_seller_lots_returns_all_above_tolerance_cards(lot_provider):
         seller = res["sellers"][0]
         assert seller["aboveToleranceCount"] == 15
         assert len(seller["aboveToleranceCards"]) == 15
+
+
+def test_borderless_showcase_and_dain_anchor_and_lot_matching(lot_provider):
+    """
+    Verifies that accented watchlist items ('Dáin's Company', 'Dáin Ironfoot') and cards
+    stocked only in '(Borderless)' or '(Showcase)' treatments are queried, paginated,
+    and matched in both Anchor Card and Watchlist Lot modes.
+    """
+    watchlist = [
+        DummyWatchlistItem(1, "Dáin's Company", target_price=2.00, market_price=1.30),
+        DummyWatchlistItem(2, "Dáin Ironfoot", target_price=1.00, market_price=0.65),
+        DummyWatchlistItem(3, "Dress Down", target_price=1.50, market_price=0.85),
+    ]
+
+    captured_product_terms = []
+    seen_offsets = []
+
+    def fake_post(url, payload, timeout=12.0):
+        if "/listings" in url:
+            return {"results": [{"results": []}]}
+        term = payload.get("filters", {}).get("term", {})
+        p_names = term.get("productName", [])
+        captured_product_terms.extend(p_names)
+        lterm = payload.get("listingSearch", {}).get("filters", {}).get("term", {})
+
+        # Seller-specific paginated inventory query
+        if lterm.get("sellerKey") == ["hobbit_shop"]:
+            offset = payload.get("from", 0)
+            seen_offsets.append(offset)
+            if offset == 0:
+                page_rows = [
+                    {
+                        "productName": "Dain's Company (Borderless)",
+                        "setName": "The Hobbit",
+                        "productId": 708775,
+                        "marketPrice": 1.31,
+                        "listings": [{"sellerKey": "hobbit_shop", "price": 1.15, "condition": "Near Mint"}],
+                    }
+                ] + [
+                    {"productName": f"Filler {i}", "productId": 9000 + i, "marketPrice": 0.5, "listings": []}
+                    for i in range(49)
+                ]
+                return {"results": [{"totalResults": 52, "results": page_rows}]}
+            return {
+                "results": [
+                    {
+                        "totalResults": 52,
+                        "results": [
+                            {
+                                "productName": "Dain Ironfoot (Extended Art)",
+                                "setName": "The Hobbit",
+                                "productId": 708764,
+                                "marketPrice": 0.65,
+                                "listings": [{"sellerKey": "hobbit_shop", "price": 0.60, "condition": "Near Mint"}],
+                            },
+                            {
+                                "productName": "Dress Down (Showcase)",
+                                "setName": "Modern Horizons 2",
+                                "productId": 239827,
+                                "marketPrice": 0.85,
+                                "listings": [{"sellerKey": "hobbit_shop", "price": 0.75, "condition": "Near Mint"}],
+                            },
+                        ],
+                    }
+                ]
+            }
+
+        # Anchor discovery query
+        return {
+            "results": [
+                {
+                    "totalResults": 1,
+                    "results": [
+                        {
+                            "productName": "Dain's Company (Borderless)",
+                            "setName": "The Hobbit",
+                            "productId": 708775,
+                            "marketPrice": 1.31,
+                            "listings": [
+                                {
+                                    "sellerKey": "hobbit_shop",
+                                    "sellerName": "Erebor Singles",
+                                    "price": 1.15,
+                                    "condition": "Near Mint",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ]
+        }
+
+    with patch.object(lot_provider, "_post_json", side_effect=fake_post):
+        res = lot_provider.find_seller_lots(
+            watchlist_items=watchlist,
+            mode="anchor_card",
+            anchor_card_ids=[1],
+            min_cards=3,
+            price_tolerance_mode="decent_10",
+        )
+
+    assert "Dain's Company" in captured_product_terms
+    assert "Dain's Company (Borderless)" in captured_product_terms
+    assert "Dress Down (Showcase)" in captured_product_terms
+    assert seen_offsets == [0, 50]
+    assert res["total_sellers_found"] == 1
+    seller = res["sellers"][0]
+    assert seller["qualifyingCount"] == 3
+    assert seller["matchedAnchorCount"] == 1
+    matched_names = {c["name"] for c in seller["cards"]}
+    assert matched_names == {"Dáin's Company", "Dáin Ironfoot", "Dress Down"}
+    assert "productName=Dain%27s+Company" in seller["multiCardSearchUrl"]
+    assert "Borderless" not in seller["multiCardSearchUrl"]

@@ -55,10 +55,80 @@ def extract_base_name_from_title(title: str) -> str:
     e.g. 'The One Ring (Borderless) [The Hobbit]' -> 'The One Ring'
     """
     # Remove bracketed set info: [The Lord of the Rings: Tales of Middle-Earth]
-    t = re.sub(r"\[.*?\]", "", title)
+    t = re.sub(r"\[.*?\]", "", title or "")
     # Remove parenthesized variant info: (Borderless), (Extended Art), (Showcase)
     t = re.sub(r"\(.*?\)", "", t)
     return t.strip()
+
+
+def _extract_bracket_set(title: str) -> str:
+    """Extracts the bracketed set name from a Mighty Meeple product title, if present."""
+    if not title:
+        return ""
+    matches = re.findall(r"\[([^\]]+)\]", title)
+    return matches[-1].strip() if matches else ""
+
+
+def _is_japanese_product_title(title: str) -> bool:
+    low = (title or "").lower()
+    return "(japanese" in low or "japanese " in low or "[jpn]" in low
+
+
+def _set_matches_product(
+    title: str,
+    handle: str,
+    target_set_name: str,
+    target_set_code: str,
+) -> bool:
+    """
+    Checks whether a Mighty Meeple product's bracketed set or handle matches the target
+    Scryfall set name or set code, normalizing punctuation/colons (e.g. Scryfall's
+    'The Hobbit Eternal' matches '[The Hobbit: Eternal-Legal]', and 'Secrets of Strixhaven
+    Mystical Archive' matches '[Secrets of Strixhaven: Mystical Archive]').
+    """
+    title_low = (title or "").lower()
+    handle_low = (handle or "").lower()
+    bracket_raw = _extract_bracket_set(title)
+    bracket_norm = normalize_card_text(bracket_raw)
+    title_norm = normalize_card_text(title)
+
+    norm_set_name = normalize_card_text(target_set_name)
+    code_low = (target_set_code or "").strip().lower()
+
+    if norm_set_name:
+        if bracket_norm:
+            if norm_set_name in bracket_norm or bracket_norm in norm_set_name:
+                return True
+            # Handle Commander <-> Eternal / Eternal-Legal naming split across Scryfall & BinderPOS
+            base_target = re.sub(r"\b(commander|eternal legal|eternal)\b", "", norm_set_name).strip()
+            base_bracket = re.sub(r"\b(commander|eternal legal|eternal)\b", "", bracket_norm).strip()
+            if (
+                base_target
+                and base_target == base_bracket
+                and any(k in norm_set_name for k in ("commander", "eternal"))
+                and any(k in bracket_norm for k in ("commander", "eternal"))
+            ):
+                return True
+        elif norm_set_name in title_norm:
+            return True
+
+        slug_set = norm_set_name.replace(" ", "-")
+        if slug_set and slug_set in handle_low:
+            return True
+
+    if code_low:
+        allowed_codes = {code_low, f"p{code_low}"}
+        if len(code_low) >= 4 and code_low.startswith("p"):
+            allowed_codes.add(code_low[1:])
+        if bracket_norm and bracket_norm in allowed_codes:
+            return True
+        for c in allowed_codes:
+            if f"[{c}]" in title_low:
+                return True
+            if handle_low.endswith(f"-{c}"):
+                return True
+
+    return False
 
 
 class MightyMeepleProvider:
@@ -128,54 +198,156 @@ class MightyMeepleProvider:
         )
         cf_state = {"blocked_count": 0, "suggest_blocked": False}
 
-        # Normalize card name and extract primary face for DFC/split cards
-        clean_name = unicodedata.normalize("NFKD", card_name).encode("ASCII", "ignore").decode("utf-8").strip()
+        # Normalize card name and extract primary face (stripping any variant/set tags for suggest queries)
+        raw_base_name = extract_base_name_from_title(card_name) or card_name
+        clean_name = unicodedata.normalize("NFKD", raw_base_name).encode("ASCII", "ignore").decode("utf-8").strip()
         primary_name = clean_name.split(" // ")[0].strip()
+        raw_primary_accented = raw_base_name.split(" // ")[0].strip()
 
-        fallback_search_url = f"{MIGHTY_MEEPLE_BASE}/search?q={urllib.parse.quote_plus(clean_name)}&type=product"
+        fallback_search_url = f"{MIGHTY_MEEPLE_BASE}/search?q={urllib.parse.quote_plus(primary_name or clean_name)}&type=product"
 
         try:
-            # 1. Search using both quoted and unquoted query to discover all variants
-            quoted_q = f'"{primary_name}"'
-            suggest_url_quoted = (
-                f"{MIGHTY_MEEPLE_BASE}/search/suggest.json"
-                f"?q={urllib.parse.quote_plus(quoted_q)}&resources[type]=product&resources[limit]=25"
-            )
-            suggest_url_unquoted = (
-                f"{MIGHTY_MEEPLE_BASE}/search/suggest.json"
-                f"?q={urllib.parse.quote_plus(primary_name)}&resources[type]=product&resources[limit]=25"
-            )
+            seen_handles: set[str] = set()
+            products: list[dict] = []
 
-            suggest_timeout = 4.0 if fast_mode else 8.0
-            if deadline is not None:
-                suggest_timeout = min(suggest_timeout, max(1.0, deadline - time.monotonic()))
-            raw_prods_quoted = self._fetch_suggest_products(
-                suggest_url_quoted,
-                timeout=suggest_timeout,
-                cf_state=cf_state,
-            )
+            def _add_prods(items: list[dict]) -> int:
+                added = 0
+                for p in items:
+                    h = p.get("handle")
+                    if h and h not in seen_handles:
+                        seen_handles.add(h)
+                        products.append(p)
+                        added += 1
+                return added
 
-            raw_prods_unquoted = []
-            if not cf_state["suggest_blocked"] and (
-                deadline is None or time.monotonic() < deadline - 0.5
-            ):
-                unquoted_timeout = 4.0 if fast_mode else 8.0
+            def _run_suggest(query_str: str, extra_params: str = "") -> list[dict]:
+                if cf_state["suggest_blocked"]:
+                    return []
+                if deadline is not None and time.monotonic() >= deadline - 0.4:
+                    return []
+                req_timeout = 4.0 if fast_mode else 8.0
                 if deadline is not None:
-                    unquoted_timeout = min(unquoted_timeout, max(1.0, deadline - time.monotonic()))
-                raw_prods_unquoted = self._fetch_suggest_products(
-                    suggest_url_unquoted,
-                    timeout=unquoted_timeout,
-                    cf_state=cf_state,
+                    req_timeout = min(req_timeout, max(1.0, deadline - time.monotonic()))
+                url = (
+                    f"{MIGHTY_MEEPLE_BASE}/search/suggest.json"
+                    f"?q={urllib.parse.quote_plus(query_str)}&resources[type]=product&resources[limit]=10{extra_params}"
                 )
+                return self._fetch_suggest_products(url, timeout=req_timeout, cf_state=cf_state)
 
-            # Deduplicate products by handle while preserving discovery order
-            seen_handles = set()
-            products = []
-            for p in raw_prods_quoted + raw_prods_unquoted:
-                h = p.get("handle")
-                if h and h not in seen_handles:
-                    seen_handles.add(h)
-                    products.append(p)
+            is_specific = bool(set_code and set_code.strip().upper() not in ("", "ANY"))
+            sku_pinpointed = False
+
+            # 1a. Direct SKU Predictive Search when set_code + collector_number are known.
+            # BinderPOS formats SKUs as '{SET}-{CN}-{LANG}-{FIN}-{COND}' (e.g. 'SPG-44-EN-NF-1', 'HOC-95-EN-NF-1').
+            # Querying variants.sku bypasses Shopify's 10-product cap on popular card names.
+            if is_specific and collector_number:
+                clean_sc = set_code.strip().upper()
+                clean_cn = str(collector_number).strip().lower()
+                is_promo_suffix = clean_cn.endswith(("p", "s"))
+                base_cn = clean_cn.rstrip("ps")
+                unpadded_cn = base_cn.lstrip("0") or base_cn
+
+                sc_forms = [clean_sc]
+                if len(clean_sc) >= 4 and clean_sc.startswith("P"):
+                    sc_forms.append(clean_sc[1:])
+                cn_forms = [unpadded_cn]
+                if base_cn != unpadded_cn:
+                    cn_forms.append(base_cn)
+
+                for sc_f in sc_forms:
+                    for cn_f in cn_forms:
+                        if not cn_f:
+                            continue
+                        sku_hits = _run_suggest(
+                            f"{sc_f}-{cn_f}-",
+                            "&resources[options][fields]=variants.sku",
+                        )
+                        valid_sku_hits = [
+                            p for p in sku_hits
+                            if self._is_card_name_match(p.get("title", ""), raw_base_name)
+                            or self._is_card_name_match(p.get("title", ""), primary_name)
+                        ]
+                        if valid_sku_hits:
+                            _add_prods(valid_sku_hits)
+                            wants_promo_q = (
+                                is_promo_suffix
+                                or (len(clean_sc) >= 4 and clean_sc.startswith("P"))
+                                or ("promo" in (set_name or "").lower())
+                            )
+                            has_non_promo_hit = any(
+                                not any(pk in (hp.get("title") or "").lower() for pk in ("promo pack", "prerelease", "promos]"))
+                                for hp in valid_sku_hits
+                            )
+                            if not is_promo_suffix and (wants_promo_q or has_non_promo_hit):
+                                sku_pinpointed = True
+                            break
+                    if sku_pinpointed:
+                        break
+
+            # 1b. Title-scoped Predictive Search (in-stock first, then all printings).
+            # Shopify suggest.json hard-caps results at 10; querying unavailable_products=hide first
+            # ensures in-stock Borderless/Showcase printings aren't pushed past slot 10 by OOS printings.
+            quoted_q = f'"{primary_name}"'
+            raw_instock = []
+            raw_all = []
+            if not sku_pinpointed:
+                raw_instock = _run_suggest(
+                    quoted_q,
+                    "&resources[options][fields]=title&resources[options][unavailable_products]=hide",
+                )
+                _add_prods(raw_instock)
+
+                raw_all = _run_suggest(
+                    quoted_q,
+                    "&resources[options][fields]=title&resources[options][unavailable_products]=last",
+                )
+                _add_prods(raw_all)
+
+                # Fallback if accented spelling is needed and ASCII returned no valid card-name matches
+                valid_so_far = [
+                    p for p in products
+                    if self._is_card_name_match(p.get("title", ""), raw_base_name)
+                    or self._is_card_name_match(p.get("title", ""), primary_name)
+                ]
+                if not valid_so_far and raw_primary_accented != primary_name:
+                    _add_prods(
+                        _run_suggest(
+                            f'"{raw_primary_accented}"',
+                            "&resources[options][fields]=title&resources[options][unavailable_products]=last",
+                        )
+                    )
+                    valid_so_far = [
+                        p for p in products
+                        if self._is_card_name_match(p.get("title", ""), raw_base_name)
+                        or self._is_card_name_match(p.get("title", ""), primary_name)
+                    ]
+
+                # 1c. Supplement with targeted Borderless / Showcase / Extended Art title queries when
+                # Shopify's 10-result cap was saturated (e.g. 'Solitude' crowded by 'Guardian of Solitude',
+                # or popular staples with >10 printings) or caller explicitly named a treatment.
+                explicit_var = next(
+                    (kw for kw in ("Borderless", "Showcase", "Extended Art", "Retro") if kw.lower() in card_name.lower()),
+                    None,
+                )
+                cap_saturated = len(raw_all) >= 10 or len(raw_instock) >= 10
+                has_instock_valid = any(bool(p.get("available", False)) for p in valid_so_far)
+
+                if explicit_var:
+                    _add_prods(
+                        _run_suggest(
+                            f'"{primary_name}" {explicit_var}',
+                            "&resources[options][fields]=title&resources[options][unavailable_products]=last",
+                        )
+                    )
+                elif cap_saturated and (is_specific or not has_instock_valid or len(valid_so_far) < 4):
+                    variant_terms = ("Borderless", "Showcase") if fast_mode else ("Borderless", "Showcase", "Extended Art")
+                    for v_term in variant_terms:
+                        _add_prods(
+                            _run_suggest(
+                                f'"{primary_name}" {v_term}',
+                                "&resources[options][fields]=title&resources[options][unavailable_products]=last",
+                            )
+                        )
 
             if not products:
                 return self._empty_result(card_name, fallback_search_url)
@@ -523,41 +695,69 @@ class MightyMeepleProvider:
         Filters products strictly matching card name, with high-precision variant matching
         via SKU, collector number, promo types, and set name.
         """
-        primary_name = card_name.split(" // ")[0].strip()
+        base_card_name = extract_base_name_from_title(card_name) or card_name
+        primary_name = base_card_name.split(" // ")[0].strip()
+        wants_japanese = any(k in (card_name or "").lower() or k in (set_name or "").lower() for k in ("japanese", "jpn"))
 
         # Step 1: Filter products that genuinely match the card name
         valid_name_products = []
         for p in products:
             title = p.get("title", "")
-            if self._is_card_name_match(title, card_name) or self._is_card_name_match(title, primary_name):
+            if (
+                self._is_card_name_match(title, card_name)
+                or self._is_card_name_match(title, base_card_name)
+                or self._is_card_name_match(title, primary_name)
+            ):
                 valid_name_products.append(p)
 
         if not valid_name_products:
             return []
 
-        # If Any Version: prioritize in-stock and standard printings
+        # If Any Version: prioritize in-stock English playable printings (including Borderless & Showcase!)
         is_any = not set_code or set_code.strip().upper() in ("ANY", "")
         if is_any:
             def _any_sort_key(p):
                 avail = bool(p.get("available", False))
-                title = (p.get("title") or "").lower()
-                is_special = any(k in title for k in ("serialized", "poster", "oversized", "art card", "showcase"))
-                return (not avail, is_special)
+                title = (p.get("title") or "")
+                title_low = title.lower()
+                is_jp = (not wants_japanese) and _is_japanese_product_title(title)
+                is_extreme = any(k in title_low for k in ("serialized", "oversized", "world championship", "gold-bordered"))
+                try:
+                    p_num = float(p.get("price") or p.get("price_min") or 999999.0)
+                except (ValueError, TypeError):
+                    p_num = 999999.0
+                return (not avail, is_jp, is_extreme, p_num)
             return sorted(valid_name_products, key=_any_sort_key)
 
         target_set_code = (set_code or "").upper().strip()
         target_coll_num = str(collector_number or "").lower().strip() if collector_number else ""
         target_coll_digits = re.sub(r"[^\d]", "", target_coll_num)
+        target_coll_unpadded = target_coll_digits.lstrip("0") or target_coll_digits
         target_set_name = (set_name or "").lower().strip()
+        wants_promo = (
+            target_coll_num.endswith(("p", "s"))
+            or (len(target_set_code) >= 4 and target_set_code.startswith("P"))
+            or ("promo" in target_set_name or "prerelease" in target_set_name)
+        )
 
         # Prioritize candidates whose title or handle matches target set name/code
+        # (and rank exact set brackets ahead of '[... Promos]' sub-sets unless a promo was requested)
         if target_set_name or target_set_code:
+            norm_target_set = normalize_card_text(target_set_name)
+
             def _set_match_priority(p):
-                title = (p.get("title") or "").lower()
-                handle = (p.get("handle") or "").lower()
-                matches_name = bool(target_set_name and (target_set_name in title or target_set_name.replace(" ", "-") in handle))
-                matches_code = bool(target_set_code and (f"[{target_set_code.lower()}]" in title or f"-{target_set_code.lower()}-" in handle or handle.endswith(f"-{target_set_code.lower()}")))
-                return (not (matches_name or matches_code), not matches_name)
+                title = p.get("title") or ""
+                title_low = title.lower()
+                handle = p.get("handle") or ""
+                matched = _set_matches_product(title, handle, target_set_name, target_set_code)
+                bracket_norm = normalize_card_text(_extract_bracket_set(title))
+                exact_bracket = bool(norm_target_set and bracket_norm == norm_target_set)
+                is_unwanted_promo = (not wants_promo) and any(
+                    pk in title_low for pk in ("promo pack", "prerelease", "promos]")
+                )
+                is_jp = (not wants_japanese) and _is_japanese_product_title(title)
+                return (not matched, is_unwanted_promo, not exact_bracket, is_jp)
+
             valid_name_products = sorted(valid_name_products, key=_set_match_priority)
 
         # Step 2: Specific Version Matching via SKU (Highest Precision)
@@ -587,10 +787,18 @@ class MightyMeepleProvider:
                     if not sku:
                         continue
                     sku_lower = sku.lower()
+                    if not wants_promo and (
+                        "promo pack" in title_lower
+                        or "promo-pack" in sku_lower
+                        or "prerelease" in title_lower
+                        or "prerelease" in sku_lower
+                    ):
+                        continue
                     sku_parts = sku.split("-")
                     if len(sku_parts) >= 2:
                         sku_set = sku_parts[0]
                         sku_num = sku_parts[1].lower()
+                        sku_num_unpadded = sku_num.lstrip("0") or sku_num
 
                         set_matches = (
                             sku_set == target_set_code
@@ -607,7 +815,7 @@ class MightyMeepleProvider:
                                     continue
                                 return [p]
 
-                            if target_coll_digits and sku_num == target_coll_digits:
+                            if target_coll_digits and (sku_num == target_coll_digits or sku_num_unpadded == target_coll_unpadded):
                                 if target_coll_num.endswith("p") and ("promo-pack" in sku_lower or "promo pack" in title_lower):
                                     return [p]
                                 elif target_coll_num.endswith("s") and ("prerelease" in sku_lower or "prerelease" in title_lower):
@@ -639,15 +847,23 @@ class MightyMeepleProvider:
                     if not sku:
                         continue
                     sku_lower = sku.lower()
-                    if f"{target_set_code}-{target_coll_num.upper()}" in sku:
+                    if not wants_promo and (
+                        "promo pack" in title_lower
+                        or "promo-pack" in sku_lower
+                        or "prerelease" in title_lower
+                        or "prerelease" in sku_lower
+                    ):
+                        continue
+                    if f"{target_set_code}-{target_coll_num.upper()}-" in f"{sku}-":
                         return [p]
-                    if target_coll_digits and f"{target_set_code}-{target_coll_digits}" in sku:
-                        if target_coll_num.endswith("p") and ("promo-pack" in sku_lower or "promo pack" in title_lower):
-                            return [p]
-                        elif target_coll_num.endswith("s") and ("prerelease" in sku_lower or "prerelease" in title_lower):
-                            return [p]
-                        elif not target_coll_num.endswith("p") and not target_coll_num.endswith("s"):
-                            return [p]
+                    for cand_digits in dict.fromkeys([target_coll_digits, target_coll_unpadded]):
+                        if cand_digits and f"{target_set_code}-{cand_digits}-" in f"{sku}-":
+                            if target_coll_num.endswith("p") and ("promo-pack" in sku_lower or "promo pack" in title_lower):
+                                return [p]
+                            elif target_coll_num.endswith("s") and ("prerelease" in sku_lower or "prerelease" in title_lower):
+                                return [p]
+                            elif not target_coll_num.endswith("p") and not target_coll_num.endswith("s"):
+                                return [p]
 
         # Step 3: Description HTML match (contains collector number in table)
         if target_coll_num:
@@ -656,24 +872,32 @@ class MightyMeepleProvider:
                 if f"<td>{target_coll_num}</td>" in desc or f"<td>#{target_coll_num}</td>" in desc:
                     return [p]
 
-        # Step 4: Set matching by title brackets [Set Name] or [SET_CODE]
-        target_set_terms = []
-        if target_set_name:
-            target_set_terms.append(target_set_name)
-        if target_set_code:
-            target_set_terms.append(f"[{target_set_code.lower()}]")
-            target_set_terms.append(target_set_code.lower())
-
+        # Step 4: Normalized set matching by title brackets [Set Name] or [SET_CODE]
         set_matched = []
         for p in valid_name_products:
-            title_lower = p.get("title", "").lower()
-            if any(st in title_lower for st in target_set_terms):
+            title = p.get("title") or ""
+            handle = p.get("handle") or ""
+            if not wants_japanese and _is_japanese_product_title(title):
+                continue
+            if _set_matches_product(title, handle, target_set_name, target_set_code):
                 set_matched.append(p)
 
         if set_matched:
             return set_matched
 
-        return valid_name_products
+        # When a specific set was requested, do NOT fall back to products that explicitly
+        # carry a bracketed [Different Set] tag (prevents MH2 -> MH3 or HOC -> LTR mixups),
+        # and do NOT fall back to a different printing of the same set whose SKU already
+        # proved a different collector number (e.g. HOB #8 matching HOB #91 if name collided).
+        unbracketed = []
+        for p in valid_name_products:
+            title = p.get("title") or ""
+            if not wants_japanese and _is_japanese_product_title(title):
+                continue
+            if _extract_bracket_set(title):
+                continue
+            unbracketed.append(p)
+        return unbracketed
 
     def _match_variant(self, variants: list[dict], is_foil_target: bool | None = None) -> dict | None:
         """

@@ -397,7 +397,8 @@ class CoolStuffIncProvider:
         if not card_name or not card_name.strip():
             return None
 
-        clean_name = unicodedata.normalize("NFKD", card_name).encode("ASCII", "ignore").decode("utf-8").strip()
+        base_input = _extract_base_name(card_name) or card_name
+        clean_name = unicodedata.normalize("NFKD", base_input).encode("ASCII", "ignore").decode("utf-8").strip()
         primary_name = clean_name.split(" // ")[0].strip()
         search_url = (
             f"{CSI_SEARCH_URL}?pa=searchOnName&page=1&resultsPerPage=50"
@@ -414,11 +415,16 @@ class CoolStuffIncProvider:
         f = (finish or "nonfoil").strip().lower()
         target_set_code = (set_code or "").strip().lower()
         target_set_name = (set_name or "").strip().lower()
+        norm_target_set = _normalize_text(target_set_name)
         target_cn = str(collector_number or "").strip().lower().lstrip("0")
 
         candidates: list[tuple[int, int, float, dict[str, Any], dict[str, Any]]] = []
         for row in rows:
-            if not (self._is_card_name_match(row["name"], card_name) or self._is_card_name_match(row["name"], primary_name)):
+            if not (
+                self._is_card_name_match(row["name"], base_input)
+                or self._is_card_name_match(row["name"], primary_name)
+                or self._is_card_name_match(row["name"], card_name)
+            ):
                 continue
 
             matching_offers = []
@@ -442,12 +448,22 @@ class CoolStuffIncProvider:
 
             printing_rank = 0
             if not is_any_version and (target_set_code or target_set_name or target_cn):
-                row_set = row["set_name"].lower()
+                row_set_norm = _normalize_text(row["set_name"])
                 row_notes = row["notes"].lower()
                 row_sku = row["sku_code"].lower()
 
-                set_match = bool(target_set_name and (target_set_name in row_set or row_set in target_set_name))
-                if not set_match and target_set_code and row_sku.startswith(target_set_code):
+                set_match = bool(norm_target_set and row_set_norm and (norm_target_set in row_set_norm or row_set_norm in norm_target_set))
+                if not set_match and norm_target_set and row_set_norm:
+                    base_r = re.sub(r"\b(commander|eternal legal|eternal)\b", "", row_set_norm).strip()
+                    base_t = re.sub(r"\b(commander|eternal legal|eternal)\b", "", norm_target_set).strip()
+                    if (
+                        base_r
+                        and base_r == base_t
+                        and any(k in row_set_norm for k in ("commander", "eternal"))
+                        and any(k in norm_target_set for k in ("commander", "eternal"))
+                    ):
+                        set_match = True
+                if not set_match and target_set_code and re.match(rf"^{re.escape(target_set_code)}\d*", row_sku):
                     set_match = True
 
                 cn_match = False
@@ -455,7 +471,8 @@ class CoolStuffIncProvider:
                     padded = target_cn.zfill(4)
                     padded3 = target_cn.zfill(3)
                     if (
-                        (target_set_code and f"{target_set_code}{padded}" in row_sku)
+                        (target_set_code and re.search(rf"^{re.escape(target_set_code)}\d*0*{re.escape(target_cn)}\b", row_sku))
+                        or (target_set_code and f"{target_set_code}{padded}" in row_sku)
                         or (target_set_code and f"{target_set_code}{padded3}" in row_sku)
                         or re.search(rf"\b0*{re.escape(target_cn)}\b", row_notes)
                     ):
@@ -465,7 +482,7 @@ class CoolStuffIncProvider:
                     printing_rank = 3
                 elif set_match:
                     printing_rank = 2
-                elif cn_match:
+                elif cn_match and not (target_set_code or target_set_name):
                     printing_rank = 1
 
             in_stock_rank = 1 if best_off["in_stock"] else 0
@@ -474,9 +491,16 @@ class CoolStuffIncProvider:
         if not candidates:
             return None
 
-        if not is_any_version and any(c[0] >= 2 for c in candidates):
+        if not is_any_version and (target_set_code or target_set_name):
+            candidates = [c for c in candidates if c[0] >= 2]
+            if not candidates:
+                return None
             max_tier = max(c[0] for c in candidates)
             candidates = [c for c in candidates if c[0] == max_tier]
+        elif not is_any_version and target_cn:
+            candidates = [c for c in candidates if c[0] >= 1]
+            if not candidates:
+                return None
 
         candidates.sort(key=lambda c: (c[0], c[1], c[2]), reverse=True)
         _, _, _, best_row, best_off = candidates[0]

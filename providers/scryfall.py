@@ -5,7 +5,7 @@ import time
 import urllib.parse
 from collections import OrderedDict
 import requests
-from card_utils import fix_mojibake, strip_accents, get_card_match_keys, normalize_card_name
+from card_utils import fix_mojibake, strip_accents, strip_variant_suffixes, get_card_match_keys, normalize_card_name
 
 logger = logging.getLogger(__name__)
 
@@ -385,53 +385,73 @@ class ScryfallProvider:
         if clean_key in ScryfallProvider._card_cache:
             return ScryfallProvider._card_cache[clean_key]
 
+        stripped_name = strip_variant_suffixes(clean_name)
+        if stripped_name and stripped_name.lower() in ScryfallProvider._card_cache:
+            cached = ScryfallProvider._card_cache[stripped_name.lower()]
+            self._index_card_in_map(ScryfallProvider._card_cache, cached, extra_names=[card_name, clean_name])
+            return cached
+
         url = f"{SCRYFALL_BASE_URL}/cards/named"
 
-        # 1. Build exact match candidates (clean name, Title Case, unaccented, DFC front face)
+        # 1. Build exact match candidates (clean name, variant-stripped, Title Case, unaccented, DFC front face)
         exact_candidates = []
-        for n in [clean_name, clean_name.title()]:
-            if n and n not in exact_candidates:
-                exact_candidates.append(n)
+        base_forms = [clean_name]
+        if stripped_name and stripped_name not in base_forms:
+            base_forms.append(stripped_name)
 
-        ascii_name = strip_accents(clean_name)
-        for n in [ascii_name, ascii_name.title()]:
-            if n and n not in exact_candidates:
-                exact_candidates.append(n)
-
-        if " // " in clean_name:
-            front = clean_name.split(" // ")[0].strip()
-            front_ascii = strip_accents(front)
-            for n in [front, front.title(), front_ascii, front_ascii.title()]:
+        for form in base_forms:
+            for n in [form, form.title()]:
                 if n and n not in exact_candidates:
                     exact_candidates.append(n)
+
+            ascii_form = strip_accents(form)
+            for n in [ascii_form, ascii_form.title()]:
+                if n and n not in exact_candidates:
+                    exact_candidates.append(n)
+
+            if " // " in form:
+                front = form.split(" // ")[0].strip()
+                front_ascii = strip_accents(front)
+                for n in [front, front.title(), front_ascii, front_ascii.title()]:
+                    if n and n not in exact_candidates:
+                        exact_candidates.append(n)
 
         for cand in exact_candidates:
             try:
                 response = self._request("get", url, params={"exact": cand}, timeout=8)
                 if response.status_code == 200:
                     formatted = self._format_card_object(response.json())
-                    self._index_card_in_map(ScryfallProvider._card_cache, formatted, extra_names=[card_name, clean_name])
+                    self._index_card_in_map(
+                        ScryfallProvider._card_cache,
+                        formatted,
+                        extra_names=[card_name, clean_name, stripped_name],
+                    )
                     return formatted
             except Exception as e:
                 logger.debug(f"Scryfall exact named lookup error for '{cand}': {e}")
 
         # 2. Try fuzzy match as fallback
         fuzzy_candidates = []
-        for n in [clean_name, clean_name.title()]:
-            if n and n not in fuzzy_candidates:
-                fuzzy_candidates.append(n)
-        if " // " in clean_name:
-            front = clean_name.split(" // ")[0].strip()
-            for n in [front, front.title()]:
+        for form in base_forms:
+            for n in [form, form.title(), strip_accents(form)]:
                 if n and n not in fuzzy_candidates:
                     fuzzy_candidates.append(n)
+            if " // " in form:
+                front = form.split(" // ")[0].strip()
+                for n in [front, front.title(), strip_accents(front)]:
+                    if n and n not in fuzzy_candidates:
+                        fuzzy_candidates.append(n)
 
         for cand in fuzzy_candidates:
             try:
                 response = self._request("get", url, params={"fuzzy": cand}, timeout=8)
                 if response.status_code == 200:
                     formatted = self._format_card_object(response.json())
-                    self._index_card_in_map(ScryfallProvider._card_cache, formatted, extra_names=[card_name, clean_name])
+                    self._index_card_in_map(
+                        ScryfallProvider._card_cache,
+                        formatted,
+                        extra_names=[card_name, clean_name, stripped_name],
+                    )
                     return formatted
             except Exception as e:
                 logger.debug(f"Scryfall fuzzy named lookup error for '{cand}': {e}")
@@ -482,10 +502,12 @@ class ScryfallProvider:
                 if not raw_name or not str(raw_name).strip():
                     continue
                 clean = fix_mojibake(str(raw_name)).strip()
+                stripped = strip_variant_suffixes(clean) or clean
                 # For split/adventure cards, Scryfall collection works best with front face
-                lookup_name = clean.split(" // ")[0].strip() if " // " in clean else clean
-                ident_to_original.setdefault(lookup_name.lower(), []).append(raw_name)
-                ident_to_original.setdefault(clean.lower(), []).append(raw_name)
+                lookup_name = stripped.split(" // ")[0].strip() if " // " in stripped else stripped
+                for k in {lookup_name.lower(), strip_accents(lookup_name).lower(), stripped.lower(), clean.lower()}:
+                    if k:
+                        ident_to_original.setdefault(k, []).append(raw_name)
                 identifiers.append({"name": lookup_name})
 
             if not identifiers:
@@ -506,9 +528,9 @@ class ScryfallProvider:
                     for card in payload.get("data", []):
                         formatted = self._format_card_object(card)
                         c_name = formatted.get("name", "")
-                        # Find original query names mapped to this card
+                        # Find original query names mapped to this card (including unaccented and variant-stripped queries)
                         extras = []
-                        for k in [c_name.lower(), c_name.split(" // ")[0].lower() if " // " in c_name else c_name.lower()]:
+                        for k in get_card_match_keys(c_name):
                             if k in ident_to_original:
                                 extras.extend(ident_to_original[k])
                         self._index_card_in_map(found_map, formatted, extra_names=extras)

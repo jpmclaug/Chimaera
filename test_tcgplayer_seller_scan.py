@@ -645,3 +645,57 @@ def test_flask_routes_ssr_saved_sellers_and_mcp_tools(app_client):
         mcp_comb_res = mcp_comb.get_json()["result"]
         assert not mcp_comb_res.get("isError", False)
         assert json.loads(mcp_comb_res["content"][0]["text"])["totalCartsFound"] == 1
+
+
+def test_combined_carts_matches_accented_dain_and_borderless_single(scanner):
+    """Combined Carts matches watched 'Dáin's Company' against seller's 'Dain's Company (Borderless)'."""
+    class _StubItem:
+        def __init__(self, i, name, is_sealed=False, pid=None, tp=None, mp=None):
+            self.id = i
+            self.name = name
+            self.is_sealed = is_sealed
+            self.tcgplayer_product_id = pid
+            self.target_price = tp
+            self.market_price = mp
+            self.lowest_in_stock_price = mp
+            self.is_any_version = True
+            self.tag = None
+            self.image_uri = None
+            self.in_binder = False
+            self.binder_count = 0
+
+    wl = [
+        _StubItem(1, "The Hobbit Play Booster Box", is_sealed=True, pid=9001, tp=140.0, mp=135.0),
+        _StubItem(2, "Dáin's Company", is_sealed=False, tp=2.0, mp=1.30),
+    ]
+    sealed_listings = [{"sellerKey": "erebor01", "sellerName": "Erebor Vault", "price": 129.0, "shippingPrice": 0.0}]
+    sealed_prod = _make_tcg_product(
+        9001,
+        "The Hobbit Play Booster Box",
+        market_price=135.0,
+        price=129.0,
+        condition="Unopened",
+        product_type="Booster Box",
+        sealed=True,
+        seller_key="erebor01",
+    )
+    borderless_dain = _make_tcg_product(
+        708775,
+        "Dain's Company (Borderless)",
+        set_name="The Hobbit",
+        market_price=1.31,
+        price=1.10,
+        seller_key="erebor01",
+    )
+
+    with patch.object(scanner.sealed_provider, "get_product_live_listings", return_value=sealed_listings), \
+         patch.object(scanner.lot_provider, "_discover_sellers_for_watchlist", return_value=[]), \
+         patch.object(scanner.lot_provider, "_query_seller_watchlist_inventory", return_value=[borderless_dain]), \
+         patch.object(scanner, "_post", return_value={"results": [{"totalResults": 1, "results": [sealed_prod]}]}):
+        res = scanner.find_combined_carts(wl, options={"min_sealed": 1, "min_singles": 1})
+
+    assert res["totalCartsFound"] == 1
+    cart = res["carts"][0]
+    assert cart["singlesCount"] == 1
+    assert cart["singleItems"][0]["name"] == "Dáin's Company"
+    assert cart["singleItems"][0]["productName"] == "Dain's Company (Borderless)"

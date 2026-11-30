@@ -6,7 +6,15 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import requests
-from card_utils import fix_mojibake, normalize_card_name, strip_accents
+from card_utils import (
+    card_identity_key,
+    fix_mojibake,
+    normalize_card_name,
+    strip_accents,
+    strip_variant_suffixes,
+    tcg_product_name_variants,
+)
+from tcgplayer_parser import extract_parenthetical_alias
 
 logger = logging.getLogger(__name__)
 
@@ -188,11 +196,16 @@ class TCGplayerLotProvider:
         """
         Discovers top active sellers offering the specified anchor card at a decent price.
         """
-        clean_name = anchor_card_name.split(" // ")[0].strip()
-        search_names = [clean_name]
-        alias_name = UNIVERSES_WITHIN_ALIASES.get(clean_name.lower())
-        if alias_name:
-            search_names.append(alias_name.title())
+        search_names = tcg_product_name_variants(
+            anchor_card_name,
+            include_treatments=True,
+            extra_aliases=UNIVERSES_WITHIN_ALIASES,
+        )
+        if not search_names:
+            clean_name = anchor_card_name.split(" // ")[0].strip()
+            search_names = [clean_name] if clean_name else []
+        if not search_names:
+            return []
 
         term_filter = {"sellerStatus": "Live", "channelId": 0}
         if english_only:
@@ -231,6 +244,8 @@ class TCGplayerLotProvider:
         products = data["results"][0].get("results", [])
         candidates = []
         seen_sellers: Set[str] = set()
+        deep_listing_fetches = 0
+        max_deep_listing_fetches = 12
 
         for prod in products:
             prod_m_price = prod.get("marketPrice")
@@ -238,12 +253,13 @@ class TCGplayerLotProvider:
             p_name = prod.get("productName")
             s_name = prod.get("setName")
 
-            # Fetch active listings from dedicated product endpoint (up to 50 sellers)
-            # Falling back to the search payload's embedded preview listings if needed
+            # Fetch active listings from dedicated product endpoint (capped across printings for speed),
+            # falling back to the search payload's embedded preview listings for remaining printings.
             listings = []
-            if p_id is not None:
+            if p_id is not None and deep_listing_fetches < max_deep_listing_fetches:
                 try:
                     p_id_int = int(p_id)
+                    deep_listing_fetches += 1
                     l_payload = {
                         "filters": {
                             "term": term_filter,
@@ -423,14 +439,17 @@ class TCGplayerLotProvider:
         if not seed_names:
             seed_names = candidate_card_names[:seed_count]
 
-        clean_seeds = []
+        clean_seeds: List[str] = []
+        seen_seed_terms: Set[str] = set()
         for name in seed_names:
-            c = name.split(" // ")[0].strip()
-            clean_seeds.append(c)
-            alias = UNIVERSES_WITHIN_ALIASES.get(c.lower())
-            if alias:
-                clean_seeds.append(alias.title())
-        clean_seeds = list(set(clean_seeds))
+            for term in tcg_product_name_variants(
+                name,
+                include_treatments=True,
+                extra_aliases=UNIVERSES_WITHIN_ALIASES,
+            ):
+                if term not in seen_seed_terms:
+                    seen_seed_terms.add(term)
+                    clean_seeds.append(term)
         term_filter = {"sellerStatus": "Live", "channelId": 0}
         if english_only:
             term_filter["language"] = ["English"]
@@ -503,11 +522,15 @@ class TCGplayerLotProvider:
         english_only: bool = True,
     ) -> List[Dict[str, Any]]:
         """
-        Queries TCGplayer for all cards in all_card_names stocked by this specific sellerKey.
-        Splits into chunks of up to 100 names to safely stay within API URL/payload size limits.
+        Queries TCGplayer for all cards in all_card_names (including ASCII-folded names and
+        Borderless / Showcase / Extended Art suffixed products) stocked by this sellerKey.
+        Splits into chunks of 25 base cards and paginates through totalResults.
         """
-        all_products = []
-        chunk_size = 80
+        all_products: List[Dict[str, Any]] = []
+        seen_pids: Set[Any] = set()
+        chunk_size = 25
+        page_size = 50
+        max_pages = 10
 
         term_filter = {"sellerStatus": "Live", "channelId": 0, "sellerKey": [seller_key]}
         if english_only:
@@ -515,50 +538,69 @@ class TCGplayerLotProvider:
 
         for i in range(0, len(all_card_names), chunk_size):
             chunk = all_card_names[i : i + chunk_size]
-            clean_chunk_set = set()
+            clean_chunk: List[str] = []
+            seen_terms: Set[str] = set()
             for name in chunk:
                 if not name:
                     continue
-                c = name.split(" // ")[0].strip()
-                clean_chunk_set.add(c)
-                alias = UNIVERSES_WITHIN_ALIASES.get(c.lower())
-                if alias:
-                    clean_chunk_set.add(alias.title())
-            clean_chunk = list(clean_chunk_set)
+                for term in tcg_product_name_variants(
+                    name,
+                    include_treatments=True,
+                    extra_aliases=UNIVERSES_WITHIN_ALIASES,
+                ):
+                    if term not in seen_terms:
+                        seen_terms.add(term)
+                        clean_chunk.append(term)
             if not clean_chunk:
                 continue
 
-            payload = {
-                "algorithm": "sales_dismax",
-                "from": 0,
-                "size": 50,
-                "filters": {
-                    "term": {
-                        "productLineName": ["magic"],
-                        "productTypeName": ["Cards"],
-                        "productName": clean_chunk,
-                    },
-                    "range": {},
-                    "match": {},
-                },
-                "listingSearch": {
-                    "context": {"cart": {}},
+            for page_idx in range(max_pages):
+                offset = page_idx * page_size
+                payload = {
+                    "algorithm": "sales_dismax",
+                    "from": offset,
+                    "size": page_size,
                     "filters": {
-                        "term": term_filter,
-                        "range": {"quantity": {"gte": 1}},
-                        "exclude": {"channelExclusion": 0},
+                        "term": {
+                            "productLineName": ["magic"],
+                            "productTypeName": ["Cards"],
+                            "productName": clean_chunk,
+                        },
+                        "range": {},
+                        "match": {},
                     },
-                },
-                "context": {"cart": {}, "shippingCountry": "US"},
-                "settings": {"useFuzzySearch": False, "didYouMean": {}},
-                "sort": {"field": "product-sorting-name", "order": "asc"},
-            }
+                    "listingSearch": {
+                        "context": {"cart": {}},
+                        "filters": {
+                            "term": term_filter,
+                            "range": {"quantity": {"gte": 1}},
+                            "exclude": {"channelExclusion": 0},
+                        },
+                    },
+                    "context": {"cart": {}, "shippingCountry": "US"},
+                    "settings": {"useFuzzySearch": False, "didYouMean": {}},
+                    "sort": {"field": "product-sorting-name", "order": "asc"},
+                }
 
-            data = self._post_json(TCG_MP_SEARCH_URL, payload)
-            if data and data.get("results"):
+                data = self._post_json(TCG_MP_SEARCH_URL, payload)
+                if not data or not data.get("results"):
+                    break
                 res0 = data["results"][0]
-                results = res0.get("results", [])
-                all_products.extend(results)
+                results = res0.get("results", []) or []
+                if not results:
+                    break
+
+                for prod in results:
+                    pid = prod.get("productId")
+                    if pid is not None:
+                        if pid in seen_pids:
+                            continue
+                        seen_pids.add(pid)
+                    all_products.append(prod)
+
+                total_results = int(res0.get("totalResults") or 0)
+                if len(results) < page_size or (offset + len(results)) >= total_results:
+                    break
 
         return all_products
 
@@ -666,29 +708,35 @@ class TCGplayerLotProvider:
             for it in watchlist_items:
                 nm = getattr(it, "name", "")
                 if nm:
-                    all_by_norm[normalize_card_name(nm.split(" // ")[0].strip())] = it
+                    all_by_norm[card_identity_key(nm)] = it
 
             for aid in req_ids:
                 it = item_by_id.get(aid)
                 if it:
-                    norm_a = normalize_card_name(getattr(it, "name", "").split(" // ")[0].strip())
+                    norm_a = card_identity_key(getattr(it, "name", ""))
                     if norm_a and norm_a not in anchor_norms:
                         anchor_norms.add(norm_a)
                         anchor_items.append(it)
 
             for aname in req_names:
-                norm_a = normalize_card_name(str(aname).split(" // ")[0].strip())
+                norm_a = card_identity_key(str(aname))
                 if norm_a and norm_a not in anchor_norms:
                     it = all_by_norm.get(norm_a)
+                    if not it:
+                        alias = UNIVERSES_WITHIN_ALIASES.get(norm_a)
+                        if alias:
+                            it = all_by_norm.get(card_identity_key(alias))
                     if it:
-                        anchor_norms.add(norm_a)
-                        anchor_items.append(it)
+                        it_key = card_identity_key(getattr(it, "name", "")) or norm_a
+                        if it_key not in anchor_norms:
+                            anchor_norms.add(it_key)
+                            anchor_items.append(it)
 
-        # Build fast lookup map for WatchlistItems by normalized canonical name
+        # Build fast lookup map for WatchlistItems by canonical identity key
         item_by_name: Dict[str, Any] = {}
         for item in watchlist_items:
             name = getattr(item, "name", "")
-            norm = normalize_card_name(name.split(" // ")[0].strip()) if name else ""
+            norm = card_identity_key(name) if name else ""
             is_anchor_item = bool(norm and norm in anchor_norms)
 
             if not is_anchor_item:
@@ -709,15 +757,16 @@ class TCGplayerLotProvider:
                     if min_card_price is not None and ref_price < min_card_price:
                         continue
 
-            if name:
+            if name and norm:
                 item_by_name[norm] = item
 
         # Ensure all resolved anchors are in item_by_name
         for a_it in anchor_items:
             a_name = getattr(a_it, "name", "")
             if a_name:
-                a_norm = normalize_card_name(a_name.split(" // ")[0].strip())
-                item_by_name.setdefault(a_norm, a_it)
+                a_norm = card_identity_key(a_name)
+                if a_norm:
+                    item_by_name.setdefault(a_norm, a_it)
 
         if not item_by_name:
             return {
@@ -772,17 +821,30 @@ class TCGplayerLotProvider:
             if not products:
                 return None
 
-            # Group products by canonical normalized card name (including Universes Within cross-aliases)
+            # Group products by canonical card identity key (folding accents, stripping variant suffixes,
+            # and resolving Universes Within / parenthetical aliases)
             products_by_card: Dict[str, List[dict]] = {}
             for prod in products:
                 prod_name = prod.get("productName", "")
-                norm_name = normalize_card_name(prod_name.split(" // ")[0].strip())
-                if norm_name in item_by_name:
+                norm_name = card_identity_key(prod_name)
+                if norm_name and norm_name in item_by_name:
                     products_by_card.setdefault(norm_name, []).append(prod)
-                else:
-                    alias = UNIVERSES_WITHIN_ALIASES.get(norm_name)
-                    if alias and alias in item_by_name:
-                        products_by_card.setdefault(alias, []).append(prod)
+                    continue
+
+                paren_alias = extract_parenthetical_alias(prod_name)
+                paren_key = card_identity_key(paren_alias) if paren_alias else ""
+                if paren_key and paren_key in item_by_name:
+                    products_by_card.setdefault(paren_key, []).append(prod)
+                    continue
+
+                for cand_k in (norm_name, paren_key):
+                    if not cand_k:
+                        continue
+                    alias = UNIVERSES_WITHIN_ALIASES.get(cand_k)
+                    alias_key = card_identity_key(alias) if alias else ""
+                    if alias_key and alias_key in item_by_name:
+                        products_by_card.setdefault(alias_key, []).append(prod)
+                        break
 
             qualifying_cards = []
             above_tolerance_cards = []
@@ -802,7 +864,8 @@ class TCGplayerLotProvider:
 
                 for prod in prod_list:
                     prod_name = prod.get("productName", "")
-                    clean_name = prod_name.split(" // ")[0].strip()
+                    stripped_prod = strip_variant_suffixes(prod_name, strip_all_parens=True) or prod_name
+                    clean_name = stripped_prod.split(" // ")[0].strip()
                     prod_m_price = prod.get("marketPrice")
                     p_id = prod.get("productId")
                     s_name = prod.get("setName", "")
@@ -886,7 +949,7 @@ class TCGplayerLotProvider:
             # If anchor card mode, verify anchor cards are present in qualifying cards
             matched_anchor_count = 0
             if mode == "anchor_card" and anchor_norms:
-                qualifying_names = {normalize_card_name(c["name"].split(" // ")[0].strip()) for c in qualifying_cards}
+                qualifying_names = {card_identity_key(c["name"]) for c in qualifying_cards if c.get("name")}
                 matched_anchors = anchor_norms & qualifying_names
                 matched_anchor_count = len(matched_anchors)
                 if anchor_match_mode == "all":

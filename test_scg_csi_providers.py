@@ -122,6 +122,72 @@ class ScgProviderUnitTests(unittest.TestCase):
         self.assertTrue(offer["in_stock"])
         self.assertEqual(offer["condition"], "Unopened")
 
+    def test_scg_variant_sku_pagination_and_wrong_set_rejection(self):
+        mock_session = MagicMock()
+        p1_resp = MagicMock(status_code=200)
+        p1_resp.raise_for_status = MagicMock()
+        p1_resp.json.return_value = {
+            "Pagination": {"NofPages": 2},
+            "Results": [
+                {
+                    "DocId": "1",
+                    "Document": {
+                        "card_name": ["Arcane Signet"],
+                        "item_display_name": ["Arcane Signet"],
+                        "language": ["English"],
+                        "set": ["Commander 2020"],
+                        "collector_number": ["237"],
+                        "finish": ["Non-foil"],
+                        "sku": ["SGL-MTG-C20-237-ENN"],
+                        "url_detail": ["/arcane-signet-sgl-mtg-c20-237-enn/"],
+                        "hawk_child_attributes": [{"qty": [5], "calculated_price": ["0.85"], "option_values": []}],
+                    },
+                }
+            ],
+        }
+        p2_resp = MagicMock(status_code=200)
+        p2_resp.raise_for_status = MagicMock()
+        p2_resp.json.return_value = {
+            "Pagination": {"NofPages": 2},
+            "Results": [
+                {
+                    "DocId": "2",
+                    "Document": {
+                        "card_name": ["Arcane Signet"],
+                        "item_display_name": ["Arcane Signet"],
+                        "language": ["English"],
+                        "set": ["The Hobbit Commander"],
+                        "collector_number": ["095"],
+                        "finish": ["Non-foil"],
+                        "sku": ["SGL-MTG-HOC2-095-ENN"],
+                        "url_detail": ["/arcane-signet-sgl-mtg-hoc2-095-enn/"],
+                        "hawk_child_attributes": [{"qty": [2], "calculated_price": ["69.99"], "option_values": []}],
+                    },
+                }
+            ],
+        }
+        mock_session.post.side_effect = [p1_resp, p2_resp]
+
+        provider = StarCityGamesProvider(session=mock_session, cache_ttl_seconds=600, use_shared_cache=False)
+        hit = provider.search_card(
+            "Arcane Signet",
+            set_name="The Hobbit Eternal",
+            set_code="HOC",
+            collector_number="95",
+            finish="nonfoil",
+        )
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit["price"], 69.99)
+        self.assertIn("hoc2-095", hit["product_url"])
+
+        # Requesting an unstocked set must return None rather than the $0.85 C20 copy
+        miss_resp = MagicMock(status_code=200)
+        miss_resp.raise_for_status = MagicMock()
+        miss_resp.json.return_value = {"Pagination": {"NofPages": 1}, "Results": p1_resp.json.return_value["Results"]}
+        mock_session.post.side_effect = [miss_resp]
+        miss = provider.search_card("Arcane Signet", set_code="SPG", collector_number="999", finish="nonfoil")
+        self.assertIsNone(miss)
+
 
 class CsiProviderUnitTests(unittest.TestCase):
     SAMPLE_SINGLES_HTML = """

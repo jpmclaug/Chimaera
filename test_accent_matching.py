@@ -6,13 +6,18 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from card_utils import (
-    fix_mojibake,
-    strip_accents,
-    normalize_card_name,
-    get_card_match_keys,
+    card_identity_key,
     card_names_match,
+    fix_mojibake,
+    get_card_match_keys,
+    normalize_card_name,
+    strip_accents,
+    strip_variant_suffixes,
+    tcg_product_name_variants,
 )
+from providers.ebay import EbayProvider
 from providers.edhrec import EDHRECProvider
+from providers.mightymeeple import MightyMeepleProvider
 from providers.scryfall import ScryfallProvider
 from deck_parser import DeckParser
 from inventory_manager import InventoryManager
@@ -178,6 +183,118 @@ class TestUpgradeEngineAccentMatching(unittest.TestCase):
         self.assertTrue(DualTierUpgradeEngine._is_card_in_deck("Gloin the Mighty // Easy Pickings", deck_cards_set))
         self.assertTrue(DualTierUpgradeEngine._is_card_in_deck("Glóin the Mighty // Easy Pickings", deck_cards_set))
         self.assertFalse(DualTierUpgradeEngine._is_card_in_deck("Gimli, Mournful Avenger", deck_cards_set))
+
+
+class TestVariantAndStoreAccentMatching(unittest.TestCase):
+    """Tests borderless/showcase variant stripping, Mighty Meeple SKU/set logic, Scryfall, and eBay."""
+
+    def test_variant_helpers_and_identity_keys(self):
+        self.assertEqual(strip_variant_suffixes("Dain's Company (Borderless)"), "Dain's Company")
+        self.assertEqual(strip_variant_suffixes("Dress Down (Showcase) [Modern Horizons 2]"), "Dress Down")
+        self.assertEqual(strip_variant_suffixes("Preordain (1719)"), "Preordain")
+        # UB alias parenthetical preserved unless strip_all_parens=True
+        self.assertEqual(strip_variant_suffixes("Hadoken (Lightning Bolt)"), "Hadoken (Lightning Bolt)")
+        self.assertEqual(strip_variant_suffixes("Hadoken (Lightning Bolt)", strip_all_parens=True), "Hadoken")
+
+        self.assertEqual(card_identity_key("Dáin's Company"), "dain's company")
+        self.assertEqual(card_identity_key("Dain's Company (Borderless)"), "dain's company")
+        self.assertEqual(card_identity_key("Glóin the Mighty // Easy Pickings"), "gloin the mighty")
+        self.assertTrue(card_names_match("Dáin's Company", "Dain's Company (Borderless)"))
+        self.assertTrue(card_names_match("Dáin Ironfoot", "Dain Ironfoot (Extended Art)"))
+
+        tcg_terms = tcg_product_name_variants("Dáin Ironfoot")
+        self.assertEqual(tcg_terms[0], "Dain Ironfoot")
+        self.assertIn("Dáin Ironfoot", tcg_terms)
+        self.assertIn("Dain Ironfoot (Borderless)", tcg_terms)
+        self.assertIn("Dain Ironfoot (Showcase)", tcg_terms)
+        self.assertIn("Dain Ironfoot (Extended Art)", tcg_terms)
+
+    @patch("requests.Session.request")
+    def test_scryfall_collection_and_named_strip_variants(self, mock_req):
+        ScryfallProvider._card_cache.clear()
+
+        def fake_req(method, url, **kwargs):
+            resp = MagicMock(status_code=200)
+            if "/cards/collection" in url:
+                sents = [x["name"] for x in kwargs["json"]["identifiers"]]
+                self.assertIn("Dain's Company", sents)
+                self.assertIn("Dress Down", sents)
+                resp.json.return_value = {
+                    "data": [
+                        {"name": "Dáin's Company", "mana_cost": "{R}{W}", "type_line": "Creature", "card_faces": []},
+                        {"name": "Dress Down", "mana_cost": "{1}{U}", "type_line": "Enchantment", "card_faces": []},
+                    ],
+                    "not_found": [],
+                }
+                return resp
+            resp.status_code = 404
+            return resp
+
+        mock_req.side_effect = fake_req
+        sf = ScryfallProvider()
+        found_map, unresolved = sf.get_cards_collection(["Dain's Company (Borderless)", "Dress Down (Showcase)"])
+        self.assertEqual(unresolved, [])
+        self.assertEqual(found_map["dain's company (borderless)"]["name"], "Dáin's Company")
+        self.assertEqual(found_map["dress down (showcase)"]["name"], "Dress Down")
+
+    def test_mightymeeple_sku_suggest_set_normalization_and_wrong_set_guard(self):
+        MightyMeepleProvider._variant_cache.clear()
+        mock_sess = MagicMock()
+
+        def fake_get(url, timeout=8, **kwargs):
+            resp = MagicMock(status_code=200, headers={}, text="{}")
+            if "suggest.json" in url and "SPG-44-" in url:
+                resp.json.return_value = {
+                    "resources": {
+                        "results": {
+                            "products": [
+                                {
+                                    "title": "Solitude (Borderless) [Modern Horizons 3 Special Guests]",
+                                    "handle": "solitude-borderless-spg",
+                                    "available": True,
+                                    "price": "39.90",
+                                    "url": "/products/solitude-borderless-spg",
+                                }
+                            ]
+                        }
+                    }
+                }
+                return resp
+            if url.endswith("solitude-borderless-spg.js"):
+                resp.json.return_value = {
+                    "variants": [{"title": "Near Mint", "sku": "SPG-44-EN-NF-1", "price": 3990, "available": True}]
+                }
+                return resp
+            resp.json.return_value = {"resources": {"results": {"products": []}}, "variants": []}
+            return resp
+
+        mock_sess.get.side_effect = fake_get
+        mm = MightyMeepleProvider(session=mock_sess)
+        res = mm.search_card("Solitude", set_name="Special Guests", set_code="SPG", collector_number="044", finish="nonfoil")
+        self.assertTrue(res["in_stock"])
+        self.assertEqual(res["price"], 39.90)
+        self.assertIn("solitude-borderless-spg", res["product_url"])
+
+        # Colon/Eternal-Legal set matching ('The Hobbit Eternal' -> '[The Hobbit: Eternal-Legal]')
+        hoc_prods = [
+            {"title": "Dain of the Ancient Halls (Extended Art) [The Hobbit: Eternal-Legal]", "handle": "dain-hoc", "available": True},
+            {"title": "Dain Ironfoot [The Hobbit]", "handle": "dain-hob", "available": True},
+        ]
+        matched_hoc = mm._filter_products(hoc_prods, "Dáin of the Ancient Halls", "The Hobbit Eternal", "HOC", None, fast_mode=True)
+        self.assertEqual([p["handle"] for p in matched_hoc], ["dain-hoc"])
+
+        # Wrong-set fallback guard ('MH2' must not fall back to '[Modern Horizons 3]')
+        wrong_set_prods = [
+            {"title": "Dress Down (Retro) [Modern Horizons 3]", "handle": "dress-down-mh3", "available": True},
+        ]
+        matched_mh2 = mm._filter_products(wrong_set_prods, "Dress Down", "Modern Horizons 2", "MH2", "334", fast_mode=True)
+        self.assertEqual(matched_mh2, [])
+
+    def test_ebay_accent_folding(self):
+        ebay = EbayProvider()
+        q = ebay.build_search_query("Dáin Ironfoot", set_code="HOB")
+        self.assertIn('"Dain Ironfoot"', q)
+        self.assertTrue(ebay._is_relevant_card("MTG Dain Ironfoot Extended Art The Hobbit NM", "Dáin Ironfoot"))
 
 
 if __name__ == "__main__":

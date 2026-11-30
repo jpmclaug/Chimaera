@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 import requests
+from card_utils import strip_variant_suffixes
 
 logger = logging.getLogger(__name__)
 
@@ -280,21 +281,39 @@ class CardKingdomSinglesProvider:
         return not entry.is_foil
 
     @staticmethod
-    def _pick_best(candidates: list[_CKEntry]) -> Optional[_CKEntry]:
+    def _is_jpn_entry(entry: _CKEntry) -> bool:
+        ed_low = (entry.edition or "").lower()
+        url_low = (entry.rel_url or "").lower()
+        return (
+            " jpn" in ed_low
+            or ed_low.endswith("jpn")
+            or "japanese" in ed_low
+            or "-jpn" in url_low
+            or "/jpn-" in url_low
+        )
+
+    @classmethod
+    def _pick_best(cls, candidates: list[_CKEntry], *, prefer_english: bool = True) -> Optional[_CKEntry]:
         if not candidates:
             return None
-        in_stock = [c for c in candidates if c.in_stock and c.price > 0]
+        pool = candidates
+        if prefer_english:
+            non_jpn = [c for c in candidates if not cls._is_jpn_entry(c)]
+            if non_jpn:
+                pool = non_jpn
+
+        in_stock = [c for c in pool if c.in_stock and c.price > 0]
         if in_stock:
             # Prefer cheapest in-stock, breaking ties toward NM condition
             cond_rank = {"NM": 0, "LP": 1, "MP": 2, "HP": 3}
             in_stock.sort(key=lambda c: (c.price, cond_rank.get(c.condition, 9)))
             return in_stock[0]
         # Otherwise return cheapest out-of-stock reference
-        priced = [c for c in candidates if c.price > 0]
+        priced = [c for c in pool if c.price > 0]
         if priced:
             priced.sort(key=lambda c: c.price)
             return priced[0]
-        return candidates[0]
+        return pool[0]
 
     def search_card(
         self,
@@ -331,15 +350,39 @@ class CardKingdomSinglesProvider:
                 candidates.extend(by_sf.get((sf_key, False), []))
 
         # 2. Name-based lookup (primary for Any Version, fallback if exact printing missing)
+        wants_japanese = any(k in card_name.lower() for k in ("japanese", "jpn"))
         if not candidates:
+            stripped_card_name = strip_variant_suffixes(card_name, strip_all_parens=True) or card_name
             norm = _normalize_card_name(card_name)
             name_hits = list(by_name.get(norm, []))
+            if not name_hits and stripped_card_name != card_name:
+                norm_stripped = _normalize_card_name(stripped_card_name)
+                name_hits = list(by_name.get(norm_stripped, []))
+                norm = norm_stripped
             if not name_hits and " // " in norm:
                 front = norm.split(" // ", 1)[0].strip()
                 name_hits = list(by_name.get(front, []))
             candidates = [e for e in name_hits if self._matches_finish(e, f)]
 
-        best = self._pick_best(candidates)
+            # If caller explicitly passed a variant suffix (e.g. 'Borderless', 'Showcase', 'Extended Art'),
+            # narrow to matching CK variant slugs when available.
+            low_input = card_name.lower()
+            for slug_kw, url_kw in (
+                ("borderless", "borderless"),
+                ("showcase", "showcase"),
+                ("extended art", "extended-art"),
+                ("retro", "retro"),
+            ):
+                if slug_kw in low_input:
+                    filtered_var = [
+                        e for e in candidates
+                        if url_kw in (e.rel_url or "").lower() or slug_kw in (e.edition or "").lower()
+                    ]
+                    if filtered_var:
+                        candidates = filtered_var
+                    break
+
+        best = self._pick_best(candidates, prefer_english=not wants_japanese)
         search_url = (
             "https://www.cardkingdom.com/catalog/search?search=header&filter%5Bname%5D="
             + urllib.parse.quote_plus(card_name)

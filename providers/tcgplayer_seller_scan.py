@@ -25,7 +25,13 @@ from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 import requests
 
-from card_utils import fix_mojibake, get_card_match_keys, normalize_card_name
+from card_utils import (
+    card_identity_key,
+    fix_mojibake,
+    get_card_match_keys,
+    normalize_card_name,
+    strip_variant_suffixes,
+)
 from tcgplayer_parser import extract_parenthetical_alias
 
 from .sealed_matcher import match_sealed
@@ -166,9 +172,7 @@ def strip_tcg_variant_suffixes(raw_name: Optional[str]) -> str:
     """
     if not raw_name:
         return ""
-    cleaned = re.sub(r"\s*\([^)]*\)", "", fix_mojibake(str(raw_name)))
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-    return normalize_card_name(cleaned)
+    return strip_variant_suffixes(raw_name, strip_all_parens=True)
 
 
 def canonical_card_keys(raw_name: Optional[str]) -> Set[str]:
@@ -1306,7 +1310,7 @@ class TCGplayerSellerScanner:
             keys = canonical_card_keys(row.get("productName"))
             if not keys:
                 continue
-            canon_id = strip_tcg_variant_suffixes(row.get("productName")).split(" // ")[0].strip().lower()
+            canon_id = card_identity_key(row.get("productName"))
             if not canon_id:
                 canon_id = (row.get("cleanName") or row.get("productName") or "").lower()
 
@@ -1756,8 +1760,9 @@ class TCGplayerSellerScanner:
         for item in wl_singles:
             name = getattr(item, "name", "") or ""
             if name:
-                norm = normalize_card_name(name.split(" // ")[0].strip())
-                single_by_norm[norm] = item
+                norm = card_identity_key(name)
+                if norm:
+                    single_by_norm[norm] = item
         all_single_names = [getattr(it, "name", "") for it in single_by_norm.values() if getattr(it, "name", "")]
 
         # Step 1: Discover candidate sellers from watched sealed items + watchlist single seeds
@@ -1939,13 +1944,25 @@ class TCGplayerSellerScanner:
             products_by_card: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
             for prod in single_products:
                 pname = prod.get("productName") or ""
-                norm = normalize_card_name(pname.split(" // ")[0].strip())
-                if norm in single_by_norm:
+                norm = card_identity_key(pname)
+                if norm and norm in single_by_norm:
                     products_by_card[norm].append(prod)
-                else:
-                    alias = UNIVERSES_WITHIN_ALIASES.get(norm)
-                    if alias and alias in single_by_norm:
-                        products_by_card[alias].append(prod)
+                    continue
+
+                paren_alias = extract_parenthetical_alias(pname)
+                paren_key = card_identity_key(paren_alias) if paren_alias else ""
+                if paren_key and paren_key in single_by_norm:
+                    products_by_card[paren_key].append(prod)
+                    continue
+
+                for cand_k in (norm, paren_key):
+                    if not cand_k:
+                        continue
+                    alias = UNIVERSES_WITHIN_ALIASES.get(cand_k)
+                    alias_key = card_identity_key(alias) if alias else ""
+                    if alias_key and alias_key in single_by_norm:
+                        products_by_card[alias_key].append(prod)
+                        break
 
             qualifying_singles: List[Dict[str, Any]] = []
             for norm, prod_list in products_by_card.items():

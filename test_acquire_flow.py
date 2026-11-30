@@ -397,7 +397,10 @@ class AcquireFlowTestSuite(unittest.TestCase):
 
             with patch.object(engine.scryfall, "get_cheapest_tcgplayer_price", return_value=tcg_stub), \
                  patch.object(engine.mightymeeple, "search_card", side_effect=slow_mm) as mm_mock, \
-                 patch.object(engine.ebay, "search_card", side_effect=slow_ebay) as ebay_mock:
+                 patch.object(engine.ebay, "search_card", side_effect=slow_ebay) as ebay_mock, \
+                 patch.object(engine.cardkingdom_singles, "search_card", return_value=None), \
+                 patch.object(engine.starcitygames, "search_card", return_value=None), \
+                 patch.object(engine.coolstuffinc, "search_card", return_value=None):
                 t0 = time.monotonic()
                 res = engine.poll_card(item, notify=False, fast_mode=True)
                 elapsed = time.monotonic() - t0

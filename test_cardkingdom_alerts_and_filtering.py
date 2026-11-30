@@ -206,6 +206,70 @@ class CardKingdomAlertsAndFilteringTestSuite(unittest.TestCase):
             self.assertEqual(names, ["Lightning Bolt"])
             self.assertEqual(mcp_res["summary"]["ck_in_stock_count"], 1)
 
+    def test_ck_prefers_english_over_jpn_and_strips_variant_suffix_on_name_lookup(self):
+        from unittest.mock import MagicMock
+        from providers.cardkingdom_singles import CardKingdomSinglesProvider
+
+        mock_sess = MagicMock()
+        mock_resp = MagicMock(status_code=200, headers={})
+        mock_resp.raise_for_status = MagicMock()
+        mock_resp.json.return_value = {
+            "meta": {"base_url": "https://www.cardkingdom.com/"},
+            "data": [
+                {
+                    "name": "Preordain",
+                    "edition": "Strixhaven Mystical Archive JPN",
+                    "scryfall_id": "shared-sf-id",
+                    "is_foil": "false",
+                    "qty_retail": 5,
+                    "price_retail": "2.99",
+                    "condition_values": {"nm_qty": 5, "nm_price": "2.99"},
+                    "url": "mtg/strixhaven-mystical-archive-jpn/preordain-jpn",
+                },
+                {
+                    "name": "Preordain",
+                    "edition": "Strixhaven Mystical Archive",
+                    "scryfall_id": "shared-sf-id",
+                    "is_foil": "false",
+                    "qty_retail": 5,
+                    "price_retail": "4.49",
+                    "condition_values": {"nm_qty": 5, "nm_price": "4.49"},
+                    "url": "mtg/strixhaven-mystical-archive/preordain",
+                },
+                {
+                    "name": "Dain's Company",
+                    "edition": "The Hobbit",
+                    "scryfall_id": "hob-152",
+                    "is_foil": "false",
+                    "qty_retail": 8,
+                    "price_retail": "0.49",
+                    "condition_values": {"nm_qty": 8, "nm_price": "0.49"},
+                    "url": "mtg/the-hobbit/dains-company",
+                },
+                {
+                    "name": "Dain's Company",
+                    "edition": "The Hobbit Variants",
+                    "scryfall_id": "hob-212",
+                    "is_foil": "false",
+                    "qty_retail": 8,
+                    "price_retail": "1.29",
+                    "condition_values": {"nm_qty": 8, "nm_price": "1.29"},
+                    "url": "mtg/the-hobbit-variants/dains-company-0212-borderless",
+                },
+            ],
+        }
+        mock_sess.get.return_value = mock_resp
+
+        ck = CardKingdomSinglesProvider(session=mock_sess, use_shared_cache=False)
+        res_en = ck.search_card("Preordain", scryfall_id="shared-sf-id", finish="nonfoil")
+        self.assertEqual(res_en["edition"], "Strixhaven Mystical Archive")
+        self.assertEqual(res_en["price"], 4.49)
+
+        res_bl = ck.search_card("Dáin's Company (Borderless)", finish="nonfoil", is_any_version=True)
+        self.assertIsNotNone(res_bl)
+        self.assertIn("borderless", res_bl["product_url"])
+        self.assertEqual(res_bl["price"], 1.29)
+
 
 if __name__ == "__main__":
     unittest.main()

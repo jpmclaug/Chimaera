@@ -6,7 +6,71 @@ import html
 import re
 import unicodedata
 from functools import lru_cache
-from typing import Set, List, Optional, FrozenSet
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
+
+
+TCG_VARIANT_SUFFIXES: Tuple[str, ...] = (
+    "(Borderless)",
+    "(Showcase)",
+    "(Extended Art)",
+    "(Retro Frame)",
+    "(Showcase Scrolls)",
+    "(Borderless Poster)",
+    "(Borderless Alternate Art)",
+    "(Borderless Manga)",
+    "(Surge Foil)",
+    "(Foil Etched)",
+    "(Rainbow Foil)",
+    "(Ripple Foil)",
+    "(Halo Foil)",
+    "(Galaxy Foil)",
+    "(Textured Foil)",
+    "(Fracture Foil)",
+    "(Raised Foil)",
+    "(Mana Foil)",
+    "(Serial Numbered)",
+    "(JP Alternate Art)",
+    "(Future Sight)",
+    "(Borderless) (Surge Foil)",
+    "(Showcase) (Surge Foil)",
+    "(Extended Art) (Surge Foil)",
+)
+
+_TREATMENT_PAREN_MARKERS: Tuple[str, ...] = (
+    "borderless",
+    "showcase",
+    "extended art",
+    "retro",
+    "full art",
+    "alt art",
+    "alternate art",
+    "anime",
+    "manga",
+    "sketch",
+    "poster",
+    "promo",
+    "prerelease",
+    "buy-a-box",
+    "foil",
+    "etched",
+    "serialized",
+    "serial numbered",
+    "japanese",
+    "jp ",
+    "future sight",
+    "timeshifted",
+    "scroll",
+    "ring frame",
+    "concept praetor",
+    "phyrexian",
+    "textless",
+    "reversible",
+    "double sided",
+    "gold-stamped",
+    "bundle",
+)
+
+_SHORT_CODE_OR_NUM_PAREN_RE = re.compile(r"^\s*#?[A-Za-z0-9/_-]{1,6}\s*$")
 
 
 def fix_mojibake(text: Optional[str]) -> str:
@@ -92,6 +156,119 @@ def normalize_card_name(name: Optional[str], strip_diacritics: bool = False) -> 
 
 
 @lru_cache(maxsize=32768)
+def strip_variant_suffixes(name: Optional[str], strip_all_parens: bool = False) -> str:
+    """
+    Strips set brackets (e.g. '[The Hobbit]') and variant/treatment parentheticals
+    (e.g. '(Borderless)', '(Showcase)', '(Extended Art)', '(0212)') from a card name.
+
+    When strip_all_parens=False (default), parenthetical Universes Beyond/Within aliases
+    like 'Hadoken (Lightning Bolt)' keep their alias parenthetical while known treatment,
+    finish, frame, language, and collector-number parentheticals are removed.
+    When strip_all_parens=True, all parenthetical segments are stripped.
+    """
+    if not name:
+        return ""
+
+    base = fix_mojibake(str(name))
+    # Always strip bracketed set annotations such as '[The Hobbit: Eternal-Legal]'
+    without_brackets = re.sub(r"\s*\[[^\]]*\]", "", base)
+
+    if strip_all_parens:
+        stripped = re.sub(r"\s*\([^)]*\)", "", without_brackets)
+    else:
+        def _replace_paren(match: re.Match) -> str:
+            inner = (match.group(1) or "").strip()
+            if not inner:
+                return ""
+            low = inner.lower()
+            if _SHORT_CODE_OR_NUM_PAREN_RE.match(inner):
+                return ""
+            if any(marker in low for marker in _TREATMENT_PAREN_MARKERS):
+                return ""
+            return match.group(0)
+
+        stripped = re.sub(r"\s*\(([^)]*)\)", _replace_paren, without_brackets)
+
+    stripped = re.sub(r"\s+", " ", stripped).strip()
+    norm = normalize_card_name(stripped)
+    return norm if norm else normalize_card_name(base)
+
+
+@lru_cache(maxsize=32768)
+def card_identity_key(name: Optional[str]) -> str:
+    """
+    Produces a single canonical lowercase ASCII front-face key for grouping printings
+    and matching across stores (folds accents, strips '[Set]' and '(Treatment)' tags):
+        "Dáin's Company"               -> "dain's company"
+        "Dain's Company (Borderless)"  -> "dain's company"
+        "Glóin the Mighty // Easy..."  -> "gloin the mighty"
+    """
+    if not name:
+        return ""
+    stripped = strip_variant_suffixes(name, strip_all_parens=True)
+    if not stripped:
+        stripped = normalize_card_name(name)
+    if not stripped:
+        return ""
+    front = stripped.split(" // ")[0].strip()
+    return strip_accents(front).lower().strip()
+
+
+def tcg_product_name_variants(
+    name: Optional[str],
+    include_treatments: bool = True,
+    extra_aliases: Optional[Dict[str, str]] = None,
+) -> List[str]:
+    """
+    Generates exact TCGplayer `filters.term.productName` strings for a card:
+    - Unaccented ASCII front face (primary on TCGplayer, e.g. 'Dain Ironfoot')
+    - Original accented front face if different (e.g. 'Dáin Ironfoot')
+    - Optional cross-identity alias (e.g. Universes Within <-> Universes Beyond)
+    - Standard TCGplayer treatment-suffixed product names ('... (Borderless)', '... (Showcase)', etc.)
+    """
+    if not name:
+        return []
+
+    stripped = strip_variant_suffixes(name, strip_all_parens=True)
+    front = (stripped or normalize_card_name(name)).split(" // ")[0].strip()
+    if not front:
+        return []
+
+    ascii_front = strip_accents(front).strip()
+    seen: Set[str] = set()
+    out: List[str] = []
+
+    def _add(val: str) -> None:
+        v = val.strip()
+        if v and v not in seen:
+            seen.add(v)
+            out.append(v)
+
+    # Put ASCII first because TCGplayer indexes cards without diacritics ('Dain Ironfoot')
+    _add(ascii_front)
+    if front != ascii_front:
+        _add(front)
+
+    ascii_bases: List[str] = [ascii_front] if ascii_front else [front]
+    if extra_aliases:
+        for lookup_k in (front.lower(), ascii_front.lower()):
+            alias = extra_aliases.get(lookup_k)
+            if alias:
+                alias_clean = strip_accents(alias).strip()
+                # Preserve proper title casing while keeping 'of'/'the' natural via title() fallback
+                _add(alias.title())
+                if alias_clean and alias_clean.title() not in ascii_bases:
+                    ascii_bases.append(alias_clean.title())
+
+    if include_treatments:
+        for base in ascii_bases:
+            for suffix in TCG_VARIANT_SUFFIXES:
+                _add(f"{base} {suffix}")
+
+    return out
+
+
+@lru_cache(maxsize=32768)
 def _get_card_match_keys_cached(card_name: Optional[str]) -> FrozenSet[str]:
     """Internal cached helper returning immutable canonical matching keys."""
     if not card_name:
@@ -103,20 +280,23 @@ def _get_card_match_keys_cached(card_name: Optional[str]) -> FrozenSet[str]:
 
     keys = set()
 
-    # 1. Full name lowercase
-    full_lower = clean.lower()
-    keys.add(full_lower)
+    for candidate in (clean, strip_variant_suffixes(clean)):
+        if not candidate:
+            continue
+        # 1. Full name lowercase
+        full_lower = candidate.lower()
+        keys.add(full_lower)
 
-    # 2. Full name ASCII unaccented
-    full_ascii = strip_accents(full_lower)
-    keys.add(full_ascii)
+        # 2. Full name ASCII unaccented
+        full_ascii = strip_accents(full_lower)
+        keys.add(full_ascii)
 
-    # 3. Front face (before ' // ')
-    if " // " in clean:
-        front_clean = clean.split(" // ")[0].strip()
-        front_lower = front_clean.lower()
-        keys.add(front_lower)
-        keys.add(strip_accents(front_lower))
+        # 3. Front face (before ' // ')
+        if " // " in candidate:
+            front_clean = candidate.split(" // ")[0].strip()
+            front_lower = front_clean.lower()
+            keys.add(front_lower)
+            keys.add(strip_accents(front_lower))
 
     return frozenset(keys)
 

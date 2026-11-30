@@ -95,6 +95,34 @@ def _extract_base_name(title: str) -> str:
     return t.strip()
 
 
+def _normalize_hawk_page_size(max_per_page: int) -> int:
+    """HawkSearch v2 only honors MaxPerPage in {24, 48, 96}; invalid numbers silently fall back to 24."""
+    if max_per_page > 48:
+        return 96
+    if max_per_page > 24:
+        return 48
+    return 24
+
+
+def _sets_equivalent(doc_set: str, target_set_name: str) -> bool:
+    n_doc = _normalize_text(doc_set)
+    n_target = _normalize_text(target_set_name)
+    if not n_doc or not n_target:
+        return False
+    if n_target in n_doc or n_doc in n_target:
+        return True
+    base_doc = re.sub(r"\b(commander|eternal legal|eternal)\b", "", n_doc).strip()
+    base_target = re.sub(r"\b(commander|eternal legal|eternal)\b", "", n_target).strip()
+    if (
+        base_doc
+        and base_doc == base_target
+        and any(k in n_doc for k in ("commander", "eternal"))
+        and any(k in n_target for k in ("commander", "eternal"))
+    ):
+        return True
+    return False
+
+
 def _normalize_condition(label: str) -> tuple[str, int]:
     low = (label or "").strip().lower()
     if low in _COND_MAP:
@@ -138,20 +166,23 @@ class StarCityGamesProvider:
         with cls._shared_lock:
             cls._shared_cache.clear()
 
-    def _query_hawksearch(
+    def _query_hawksearch_page(
         self,
         keyword: str,
         product_type: str,
         *,
-        max_per_page: int = 32,
+        max_per_page: int = 48,
+        page_no: int = 1,
         timeout: float = 8.0,
         force_refresh: bool = False,
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], int]:
         clean_kw = (keyword or "").strip()
         if not clean_kw:
-            return []
+            return [], 1
 
-        cache_key = (product_type, clean_kw.lower())
+        eff_page_size = _normalize_hawk_page_size(max_per_page)
+        eff_page = max(1, int(page_no))
+        cache_key = (f"{product_type}:{eff_page_size}:p{eff_page}", clean_kw.lower())
         lock = self._shared_lock if self.use_shared_cache else self._inst_lock
         cache = self._shared_cache if self.use_shared_cache else self._inst_cache
         now = time.time()
@@ -160,16 +191,22 @@ class StarCityGamesProvider:
             with lock:
                 hit = cache.get(cache_key)
                 if hit and (now - hit[0]) < self.cache_ttl_seconds:
-                    return hit[1]
+                    cached_payload = hit[1]
+                    if isinstance(cached_payload, tuple) and len(cached_payload) == 2:
+                        return cached_payload[0], cached_payload[1]
+                    return cached_payload, 1
 
-        payload = {
+        payload: dict[str, Any] = {
             "Keyword": clean_kw,
-            "MaxPerPage": max_per_page,
+            "MaxPerPage": eff_page_size,
             "FacetSelections": {
                 "game": ["Magic: The Gathering"],
                 "product_type": [product_type],
             },
         }
+        if eff_page > 1:
+            payload["PageNo"] = eff_page
+
         try:
             resp = self.session.post(
                 SCG_SEARCH_API_URL,
@@ -181,17 +218,38 @@ class StarCityGamesProvider:
             results = data.get("Results") if isinstance(data, dict) else []
             if not isinstance(results, list):
                 results = []
+            pagination = data.get("Pagination") if isinstance(data, dict) else {}
+            nof_pages = _safe_int((pagination or {}).get("NofPages")) or 1
 
             if self.cache_ttl_seconds > 0 and results:
                 with lock:
                     if len(cache) >= 100:
                         for old_k in list(cache.keys())[:50]:
                             cache.pop(old_k, None)
-                    cache[cache_key] = (time.time(), results)
-            return results
+                    cache[cache_key] = (time.time(), (results, nof_pages))
+            return results, nof_pages
         except Exception as exc:
             logger.warning(f"Star City Games HawkSearch error for '{clean_kw}' ({product_type}): {exc}")
-            return []
+            return [], 1
+
+    def _query_hawksearch(
+        self,
+        keyword: str,
+        product_type: str,
+        *,
+        max_per_page: int = 48,
+        timeout: float = 8.0,
+        force_refresh: bool = False,
+    ) -> list[dict[str, Any]]:
+        results, _ = self._query_hawksearch_page(
+            keyword,
+            product_type,
+            max_per_page=max_per_page,
+            page_no=1,
+            timeout=timeout,
+            force_refresh=force_refresh,
+        )
+        return results
 
     @staticmethod
     def _is_card_name_match(doc: dict[str, Any], card_name: str) -> bool:
@@ -323,15 +381,19 @@ class StarCityGamesProvider:
         if not card_name or not card_name.strip():
             return None
 
-        clean_name = unicodedata.normalize("NFKD", card_name).encode("ASCII", "ignore").decode("utf-8").strip()
+        base_input = _extract_base_name(card_name) or card_name
+        clean_name = unicodedata.normalize("NFKD", base_input).encode("ASCII", "ignore").decode("utf-8").strip()
         primary_name = clean_name.split(" // ")[0].strip()
         search_url = f"{SCG_BASE_URL}/search/?search_query={urllib.parse.quote_plus(primary_name)}"
 
-        results = self._query_hawksearch(
+        page_size = 48 if fast_mode else 96
+        eff_timeout = min(timeout, 5.0) if fast_mode else timeout
+        results, nof_pages = self._query_hawksearch_page(
             primary_name,
             "Singles",
-            max_per_page=24 if fast_mode else 40,
-            timeout=min(timeout, 5.0) if fast_mode else timeout,
+            max_per_page=page_size,
+            page_no=1,
+            timeout=eff_timeout,
         )
         if not results:
             return None
@@ -339,57 +401,102 @@ class StarCityGamesProvider:
         target_set_code = (set_code or "").strip().lower()
         target_set_name = (set_name or "").strip().lower()
         target_cn = str(collector_number or "").strip().lower().lstrip("0")
+        wants_japanese = any(k in (card_name or "").lower() or k in target_set_name for k in ("japanese", "jpn"))
 
-        candidates: list[tuple[int, int, float, dict[str, Any], dict[str, Any]]] = []
-        for r in results:
-            doc = r.get("Document") if isinstance(r, dict) else None
-            if not isinstance(doc, dict):
-                continue
+        def _score_results(raw_results: list[dict[str, Any]]) -> list[tuple[int, int, float, dict[str, Any], dict[str, Any]]]:
+            scored: list[tuple[int, int, float, dict[str, Any], dict[str, Any]]] = []
+            for r in raw_results:
+                doc = r.get("Document") if isinstance(r, dict) else None
+                if not isinstance(doc, dict):
+                    continue
 
-            lang = _first_str(doc.get("language")).lower()
-            if lang and lang != "english":
-                continue
+                if not (
+                    self._is_card_name_match(doc, base_input)
+                    or self._is_card_name_match(doc, primary_name)
+                    or self._is_card_name_match(doc, card_name)
+                ):
+                    continue
 
-            if not (self._is_card_name_match(doc, card_name) or self._is_card_name_match(doc, primary_name)):
-                continue
+                if not self._matches_finish(doc, finish):
+                    continue
 
-            if not self._matches_finish(doc, finish):
-                continue
+                doc_set = (_first_str(doc.get("set")) or _first_str(doc.get("primary_category_name"))).lower()
+                doc_cn = _first_str(doc.get("collector_number")).lower().lstrip("0")
+                doc_sku = _first_str(doc.get("sku")).lower()
 
-            variant = self._extract_best_variant(doc)
-            if not variant:
-                continue
-
-            doc_set = (_first_str(doc.get("set")) or _first_str(doc.get("primary_category_name"))).lower()
-            doc_cn = _first_str(doc.get("collector_number")).lower().lstrip("0")
-            doc_sku = _first_str(doc.get("sku")).lower()
-
-            printing_rank = 0
-            if not is_any_version and (target_set_code or target_set_name or target_cn):
                 set_match = False
-                if target_set_name and (target_set_name in doc_set or doc_set in target_set_name):
-                    set_match = True
-                if target_set_code and (f"-{target_set_code}_" in doc_sku or f"-{target_set_code}-" in doc_sku):
-                    set_match = True
-                cn_match = bool(target_cn and doc_cn and doc_cn == target_cn)
+                cn_match = False
+                if not is_any_version and (target_set_code or target_set_name or target_cn):
+                    if target_set_name and _sets_equivalent(doc_set, target_set_name):
+                        set_match = True
+                    # Match SCG variant SKU set codes such as '-hob2-302-', '-soa2-151-', '-mh22-334-'
+                    if target_set_code and re.search(rf"-{re.escape(target_set_code)}\d*[-_]", doc_sku):
+                        set_match = True
+                    cn_match = bool(target_cn and doc_cn and doc_cn == target_cn)
 
-                if set_match and cn_match:
-                    printing_rank = 3
-                elif set_match:
-                    printing_rank = 2
-                elif cn_match:
-                    printing_rank = 1
+                lang = _first_str(doc.get("language")).lower()
+                if lang and lang != "english":
+                    # Allow non-English printing only when explicitly requested or when collector_number + set pinpoint it
+                    if not (wants_japanese or (not is_any_version and set_match and cn_match)):
+                        continue
 
-            in_stock_rank = 1 if variant["in_stock"] else 0
-            candidates.append((printing_rank, in_stock_rank, -variant["price"], doc, variant))
+                variant = self._extract_best_variant(doc)
+                if not variant:
+                    continue
+
+                printing_rank = 0
+                if not is_any_version and (target_set_code or target_set_name or target_cn):
+                    if set_match and cn_match:
+                        printing_rank = 3
+                    elif set_match:
+                        # If a specific collector_number was requested and this doc explicitly carries a different one,
+                        # do not let a regular #21 masquerade as a #86 variant.
+                        if target_cn and doc_cn and doc_cn != target_cn:
+                            printing_rank = 0
+                        else:
+                            printing_rank = 2
+                    elif cn_match and not (target_set_code or target_set_name):
+                        printing_rank = 1
+
+                in_stock_rank = 1 if variant["in_stock"] else 0
+                scored.append((printing_rank, in_stock_rank, -variant["price"], doc, variant))
+            return scored
+
+        candidates = _score_results(results)
+
+        # If monitoring a specific printing and page 1 didn't contain the exact printing on a multi-page card, check page 2
+        desired_rank = 3 if (target_cn and (target_set_code or target_set_name)) else 2
+        if (
+            not is_any_version
+            and not fast_mode
+            and nof_pages > 1
+            and (target_set_code or target_set_name or target_cn)
+            and not any(c[0] >= desired_rank for c in candidates)
+        ):
+            p2_results, _ = self._query_hawksearch_page(
+                primary_name,
+                "Singles",
+                max_per_page=96,
+                page_no=2,
+                timeout=eff_timeout,
+            )
+            if p2_results:
+                candidates.extend(_score_results(p2_results))
 
         if not candidates:
             return None
 
-        # If specific printing requested and any printing matched, filter to highest printing tier
-        if not is_any_version and any(c[0] >= 2 for c in candidates):
+        # When a specific set/collector_number was requested, never return wrong-set printings (printing_rank == 0)
+        if not is_any_version and (target_set_code or target_set_name):
+            candidates = [c for c in candidates if c[0] >= 2]
+            if not candidates:
+                return None
             max_tier = max(c[0] for c in candidates)
             candidates = [c for c in candidates if c[0] == max_tier]
+        elif not is_any_version and target_cn:
+            candidates = [c for c in candidates if c[0] >= 1]
+            if not candidates:
+                return None
 
         candidates.sort(key=lambda c: (c[0], c[1], c[2]), reverse=True)
         _, _, _, best_doc, best_var = candidates[0]

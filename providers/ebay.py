@@ -5,6 +5,7 @@ import threading
 import urllib.parse
 import requests
 from bs4 import BeautifulSoup
+from card_utils import strip_accents, strip_variant_suffixes
 
 logger = logging.getLogger(__name__)
 
@@ -129,8 +130,9 @@ class EbayProvider:
         if not card_name:
             return ""
 
-        # Clean double-faced / split card names: take the primary face name for exact phrase matching
-        primary_name = card_name.split(" // ")[0].strip()
+        # Clean double-faced / split card names, strip variant tags, and fold diacritics ('Dáin' -> 'Dain')
+        base_name = strip_variant_suffixes(card_name, strip_all_parens=True) or card_name
+        primary_name = strip_accents(base_name.split(" // ")[0].strip())
 
         query_parts = [f'"{primary_name}"', "mtg"]
         if set_code and set_code.upper() != "ANY":
@@ -406,9 +408,10 @@ class EbayProvider:
         if self._is_proxy_or_junk(title, card_name):
             return False
 
-        primary_name = card_name.split(" // ")[0].strip()
+        base_name = strip_variant_suffixes(card_name, strip_all_parens=True) or card_name
+        primary_name = strip_accents(base_name.split(" // ")[0].strip())
         clean_target = re.sub(r"[^\w\s]", "", primary_name.lower())
-        clean_title = re.sub(r"[^\w\s]", "", title.lower())
+        clean_title = re.sub(r"[^\w\s]", "", strip_accents(title).lower())
 
         target_words = clean_target.split()
         if not target_words:
