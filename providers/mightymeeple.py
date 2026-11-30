@@ -297,11 +297,25 @@ class MightyMeepleProvider:
                 )
                 _add_prods(raw_instock)
 
-                raw_all = _run_suggest(
-                    quoted_q,
-                    "&resources[options][fields]=title&resources[options][unavailable_products]=last",
-                )
-                _add_prods(raw_all)
+                valid_instock = [
+                    p for p in products
+                    if bool(p.get("available", False))
+                    and (
+                        self._is_card_name_match(p.get("title", ""), raw_base_name)
+                        or self._is_card_name_match(p.get("title", ""), primary_name)
+                    )
+                ]
+
+                # For Any-Version lookups, if unavailable_products=hide already returned valid in-stock
+                # printings (and didn't hit Shopify's 10-item cap), skip the redundant OOS query to
+                # conserve Shopify rate-limit budget.
+                need_all_query = is_specific or not valid_instock or len(raw_instock) >= 10
+                if need_all_query:
+                    raw_all = _run_suggest(
+                        quoted_q,
+                        "&resources[options][fields]=title&resources[options][unavailable_products]=last",
+                    )
+                    _add_prods(raw_all)
 
                 # Fallback if accented spelling is needed and ASCII returned no valid card-name matches
                 valid_so_far = [
@@ -339,7 +353,7 @@ class MightyMeepleProvider:
                             "&resources[options][fields]=title&resources[options][unavailable_products]=last",
                         )
                     )
-                elif cap_saturated and (is_specific or not has_instock_valid or len(valid_so_far) < 4):
+                elif cap_saturated and (is_specific or not has_instock_valid):
                     variant_terms = ("Borderless", "Showcase") if fast_mode else ("Borderless", "Showcase", "Extended Art")
                     for v_term in variant_terms:
                         _add_prods(
@@ -428,9 +442,11 @@ class MightyMeepleProvider:
                 # Stop checking if we already found valid in-stock match(es) and reached out-of-stock candidates
                 if in_stock_matches and not is_prod_avail:
                     break
-                # If everything is out of stock, cap reference queries to at most 3 candidates
-                if not in_stock_matches and not is_prod_avail and len(out_of_stock_matches) >= 3:
-                    break
+                # Avoid burning Shopify .js rate limits on out-of-stock products:
+                # check at most 1 OOS candidate for reference pricing (0 if fast_mode or already rate-limited).
+                if not in_stock_matches and not is_prod_avail:
+                    if fast_mode or cf_state.get("blocked_count", 0) > 0 or len(out_of_stock_matches) >= 1:
+                        break
 
                 handle = prod.get("handle")
                 if not fast_mode and idx > 0 and handle and handle not in MightyMeepleProvider._variant_cache:
@@ -473,21 +489,52 @@ class MightyMeepleProvider:
                     return priced_oos[0]
                 return out_of_stock_matches[0]
 
-            # Out of stock fallback referencing the first valid matched product
+            # Fallback referencing the first valid matched product when variant .js fetch was unavailable/rate-limited
             first_prod = candidate_products[0]
             first_url = first_prod.get("url") or f"/products/{first_prod.get('handle', '')}"
             if not first_url.startswith("http"):
                 first_url = f"{MIGHTY_MEEPLE_BASE}{first_url}"
 
-            raw_p = first_prod.get("price") or first_prod.get("price_min") or "0.00"
+            raw_p_min = first_prod.get("price") or first_prod.get("price_min") or "0.00"
+            raw_p_max = first_prod.get("price_max") or "0.00"
             try:
-                p_val = float(raw_p)
+                p_min = float(raw_p_min)
             except (ValueError, TypeError):
-                p_val = 0.0
+                p_min = 0.0
+            try:
+                p_max = float(raw_p_max)
+            except (ValueError, TypeError):
+                p_max = 0.0
+
+            first_avail = bool(first_prod.get("available", False))
+            if first_avail:
+                # Shopify suggest.json explicitly reports available=True when at least one variant is in stock.
+                # Respect finish preference when possible via product tags; estimate LP/NM price instead of
+                # reporting the Damaged price_min (which on BinderPOS is 50% of NM) to avoid false low-price alerts.
+                tags_low = {str(t).strip().lower() for t in (first_prod.get("tags") or [])}
+                title_low = (first_prod.get("title") or "").lower()
+                finish_ok = True
+                if is_foil_target is True and tags_low and "foil" not in tags_low and "foil" not in title_low:
+                    finish_ok = False
+                elif is_foil_target is False and "foil" in title_low and "normal" not in tags_low:
+                    finish_ok = False
+
+                if finish_ok:
+                    if p_min > 0 and p_max > p_min:
+                        est_price = min(p_max, round(p_min * 1.9, 2))
+                    else:
+                        est_price = round(p_min or p_max, 2)
+                    return {
+                        "vendor_name": "Mighty Meeple",
+                        "price": est_price,
+                        "condition": "In Stock",
+                        "in_stock": True,
+                        "product_url": first_url,
+                    }
 
             return {
                 "vendor_name": "Mighty Meeple",
-                "price": round(p_val, 2),
+                "price": round(p_min, 2),
                 "condition": "NM",
                 "in_stock": False,
                 "product_url": first_url,
@@ -524,6 +571,8 @@ class MightyMeepleProvider:
     _variant_cache: dict[str, tuple[float, list[dict]]] = {}
     _VARIANT_CACHE_TTL: float = 1800.0  # 30 minutes
     _supported_games_cache: tuple[float, list[dict]] | None = None
+    _variant_fetch_lock = threading.Lock()
+    _last_variant_fetch_ts: float = 0.0
 
     @staticmethod
     def _is_cloudflare_challenge(resp) -> bool:
@@ -565,8 +614,8 @@ class MightyMeepleProvider:
         if deadline is not None and (deadline - time.monotonic()) <= 0.3:
             return []
 
-        max_attempts = 1 if fast_mode else 2
-        cf_limit = 1 if fast_mode else 2
+        max_attempts = 2
+        cf_limit = 2
 
         for attempt in range(max_attempts):
             if deadline is not None:
@@ -577,29 +626,37 @@ class MightyMeepleProvider:
             else:
                 req_timeout = 4.0 if fast_mode else 8.0
 
+            # Polite global pacing across worker threads to avoid Shopify HTTP 429 bursts
+            with MightyMeepleProvider._variant_fetch_lock:
+                now_ts = time.monotonic()
+                gap = now_ts - MightyMeepleProvider._last_variant_fetch_ts
+                if gap < 0.25:
+                    wait_pad = 0.25 - gap
+                    if deadline is None or now_ts + wait_pad < deadline - 0.3:
+                        time.sleep(wait_pad)
+                MightyMeepleProvider._last_variant_fetch_ts = time.monotonic()
+
             try:
                 url = f"{MIGHTY_MEEPLE_BASE}/products/{handle}.js"
                 r = self.session.get(url, timeout=req_timeout)
                 if self._is_cloudflare_challenge(r):
                     if cf_state is not None:
                         cf_state["blocked_count"] = cf_state.get("blocked_count", 0) + 1
-                    retry_sec = 1.5
+                    retry_sec = 1.2
                     if hasattr(r, "headers") and "Retry-After" in r.headers:
                         try:
                             retry_sec = float(r.headers["Retry-After"])
                         except (ValueError, TypeError):
                             pass
-                    retry_sec = min(3.0, max(1.0, retry_sec))
+                    retry_sec = min(2.5, max(0.8, retry_sec))
                     logger.warning(
                         f"Mighty Meeple Cloudflare/rate challenge (HTTP {getattr(r, 'status_code', 'N/A')}) on {handle} (attempt {attempt+1}/{max_attempts})"
                     )
-                    if fast_mode:
-                        return []
-                    sleep_sec = min(3.0, retry_sec * (attempt + 1))
+                    sleep_sec = min(2.5, retry_sec * (attempt + 1))
                     if (
                         (cf_state is not None and cf_state.get("blocked_count", 0) >= cf_limit)
                         or (attempt + 1 >= max_attempts)
-                        or (deadline is not None and time.monotonic() + sleep_sec >= deadline)
+                        or (deadline is not None and time.monotonic() + sleep_sec >= deadline - 0.3)
                     ):
                         return []
                     time.sleep(sleep_sec)
