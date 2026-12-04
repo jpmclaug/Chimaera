@@ -88,6 +88,11 @@ class Config:
     ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "jpmclaug@gmail.com").strip().lower()
     APP_BASE_URL = os.getenv("APP_BASE_URL", "").rstrip("/")
 
+    # Google Drive Picker (reuses VaultSwap's OAuth client / API key / project)
+    GOOGLE_PICKER_CLIENT_ID = os.getenv("GOOGLE_PICKER_CLIENT_ID", "").strip()
+    GOOGLE_PICKER_API_KEY = os.getenv("GOOGLE_PICKER_API_KEY", "").strip()
+    GOOGLE_PICKER_APP_ID = os.getenv("GOOGLE_PICKER_APP_ID", "").strip()
+
     # MicroCenter Charlotte Store Surveillance Configuration
     MICROCENTER_STORE_ID = os.getenv("MICROCENTER_STORE_ID", "175").strip()
     MICROCENTER_STORE_NAME = os.getenv("MICROCENTER_STORE_NAME", "Charlotte").strip()

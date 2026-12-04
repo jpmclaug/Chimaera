@@ -31,6 +31,9 @@ class User(db.Model):
     is_active = db.Column(db.Boolean, default=True, nullable=False)
     discord_webhook_url = db.Column(db.String(500), nullable=True)
     inventory_gdrive_url = db.Column(db.Text, nullable=True)
+    inventory_gdrive_file_id = db.Column(db.String(128), nullable=True)
+    inventory_gdrive_file_name = db.Column(db.String(255), nullable=True)
+    inventory_gdrive_sha256 = db.Column(db.String(64), nullable=True)
     api_token = db.Column(db.String(64), unique=True, index=True, nullable=True)
     created_at = db.Column(db.DateTime, default=utc_now)
     last_login = db.Column(db.DateTime, nullable=True)
@@ -207,6 +210,8 @@ class User(db.Model):
             "is_active": self.is_active,
             "discord_webhook_url": self.discord_webhook_url,
             "inventory_gdrive_url": self.inventory_gdrive_url,
+            "inventory_gdrive_file_id": self.inventory_gdrive_file_id,
+            "inventory_gdrive_file_name": self.inventory_gdrive_file_name,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "last_login": self.last_login.isoformat() if self.last_login else None,
             "last_active": last_active.isoformat() if last_active else None,

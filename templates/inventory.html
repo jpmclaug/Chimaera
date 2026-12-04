@@ -22,8 +22,8 @@
 
         <!-- Action Buttons -->
         <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
-            {% if saved_gdrive_url %}
-            <button onclick="triggerQuickGdriveSync()" id="btnQuickGdriveSync" class="flex-1 sm:flex-initial px-3.5 py-2 bg-cyan-600 hover:bg-cyan-500 text-slate-950 text-xs font-mono font-bold uppercase transition flex items-center justify-center space-x-2 shadow-lg shadow-cyan-950/40 h-9" title="Re-sync immediately using your linked Google Drive file">
+            {% if saved_gdrive_file_id and drive_picker_configured %}
+            <button onclick="triggerQuickGdriveSync()" id="btnQuickGdriveSync" class="flex-1 sm:flex-initial px-3.5 py-2 bg-cyan-600 hover:bg-cyan-500 text-slate-950 text-xs font-mono font-bold uppercase transition flex items-center justify-center space-x-2 shadow-lg shadow-cyan-950/40 h-9" title="Re-sync {{ saved_gdrive_file_name or 'your Google Drive file' }}">
                 <svg class="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
                 </svg>
@@ -267,14 +267,14 @@
         <div>
             <div class="text-[10px] font-mono text-[#10B981] uppercase tracking-wider mb-1">// INVENTORY INGESTION</div>
             <h2 class="font-heading font-bold text-lg text-white uppercase">Sync ManaBox Collection</h2>
-            <p class="text-xs text-[#94A3B8] font-sans mt-1">Connect your ManaBox collection CSV directly via Google Drive link or upload a local file.</p>
+            <p class="text-xs text-[#94A3B8] font-sans mt-1">Pick your ManaBox collection CSV (or Google Sheet) from Google Drive, or upload a local file.</p>
         </div>
 
         <!-- Ingestion Source Switcher Tabs -->
         <div class="flex border-b border-[#263245] gap-2 text-xs font-mono">
             <button type="button" id="tabBtnGdrive" onclick="switchUploadTab('gdrive')"
                     class="pb-2 px-3 border-b-2 border-[#10B981] text-[#10B981] font-bold uppercase flex items-center gap-1.5 transition">
-                <span>🔗 Google Drive Link</span>
+                <span>☁️ Google Drive</span>
                 <span class="text-[9px] px-1 py-0.2 bg-emerald-500/20 text-emerald-400 rounded">Recommended</span>
             </button>
             <button type="button" id="tabBtnFile" onclick="switchUploadTab('file')"
@@ -304,34 +304,56 @@
             </div>
         </div>
 
-        <!-- Tab Panel 1: Google Drive Link -->
+        <!-- Tab Panel 1: Google Drive Picker -->
         <div id="gdriveTabPanel" class="space-y-3">
-            <div>
-                <label for="gdriveUrlInput" class="block text-[10px] font-mono text-[#94A3B8] uppercase tracking-wider mb-1.5">
-                    Google Drive Share Link or File ID:
-                </label>
-                <input type="url" id="gdriveUrlInput"
-                       value="{{ saved_gdrive_url }}"
-                       placeholder="https://drive.google.com/file/d/.../view?usp=sharing"
-                       oninput="handleGdriveInputChanged()"
-                       class="w-full bg-[#10141D] border border-[#263245] focus:border-[#10B981] focus:outline-none px-3 py-2 text-xs font-mono text-white placeholder-slate-600">
-            </div>
-
-            <!-- How to link instructions -->
-            <div class="bg-cyan-950/20 border border-cyan-500/30 p-3 rounded space-y-1.5 text-slate-300 font-sans text-xs">
-                <div class="flex items-center gap-1.5 text-cyan-400 font-mono font-bold text-[11px] uppercase">
-                    <span>💡</span>
-                    <span>Direct Cloud Sync (Bypasses Browser Upload Size Limits)</span>
+            {% if drive_picker_configured %}
+                {% if saved_gdrive_file_id %}
+                <div class="bg-[#10141D] border border-[#263245] px-3 py-2 flex items-center justify-between text-[11px] font-mono">
+                    <span class="text-[#94A3B8]">Last synced: <strong class="text-white">{{ saved_gdrive_file_name or saved_gdrive_file_id }}</strong></span>
+                    <button type="button" onclick="triggerQuickGdriveSync()" class="text-cyan-400 hover:underline font-bold">Quick Re-sync</button>
                 </div>
-                <ol class="list-decimal list-inside text-[11px] space-y-1 text-slate-300">
-                    <li>Upload your ManaBox <code class="text-cyan-400 font-mono">.csv</code> export to Google Drive.</li>
-                    <li>Right-click the file &rarr; select <strong>Share</strong> &rarr; change General access to <strong>"Anyone with the link"</strong> (Viewer).</li>
-                    <li>Click <strong>Copy link</strong> and paste it in the box above.</li>
-                </ol>
-                <p class="text-[10px] text-slate-400 pt-0.5">
-                    Chimaera downloads your file directly on high-speed cloud infrastructure. Your link is remembered so you can re-sync anytime with 1 click!
-                </p>
-            </div>
+                {% endif %}
+
+                <button type="button" id="btnDrivePicker" onclick="openDrivePicker()"
+                        class="w-full px-4 py-3 bg-[#10141D] hover:bg-[#10B981]/10 border-2 border-dashed border-[#263245] hover:border-[#10B981] text-white font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-2">
+                    <span>☁️</span>
+                    <span>Choose file from Drive</span>
+                </button>
+
+                <!-- Selected Drive File Banner -->
+                <div id="selectedDriveFileInfo" class="hidden bg-[#10141D] border border-[#10B981]/50 p-3 flex items-center justify-between font-mono text-xs">
+                    <div class="flex items-center space-x-2 text-white truncate">
+                        <span class="text-[#10B981]">✓</span>
+                        <span id="selectedDriveFileName" class="truncate font-bold">collection.csv</span>
+                    </div>
+                    <div class="flex items-center gap-3 flex-shrink-0">
+                        <button type="button" onclick="openDrivePicker()" class="text-cyan-400 hover:underline text-[10px]">Change</button>
+                        <button type="button" onclick="clearPickedDriveFile()" class="text-[#DC143C] hover:underline text-[10px]">Remove</button>
+                    </div>
+                </div>
+
+                <label class="flex items-center space-x-2 text-[11px] font-mono text-[#94A3B8] cursor-pointer select-none">
+                    <input type="checkbox" id="gdriveForceResync" class="text-[#10B981] bg-[#10141D] border-[#263245] focus:ring-0">
+                    <span>Force full re-sync (ignore unchanged check)</span>
+                </label>
+
+                <div class="bg-cyan-950/20 border border-cyan-500/30 p-3 rounded space-y-1 text-slate-300 font-sans text-xs">
+                    <div class="flex items-center gap-1.5 text-cyan-400 font-mono font-bold text-[11px] uppercase">
+                        <span>🔒</span>
+                        <span>Private File Access (drive.file Scope)</span>
+                    </div>
+                    <p class="text-[11px] text-slate-300">
+                        Chimaera only accesses the specific <code class="text-cyan-400 font-mono">.csv</code> or Google Sheet (up to 10 MB) you select &mdash; no public link sharing required. Your short-lived access token is never stored.
+                    </p>
+                </div>
+            {% else %}
+                <div id="driveNotConfiguredNotice" class="bg-amber-950/30 border border-amber-500/40 p-3 rounded space-y-1 text-xs font-sans">
+                    <div class="text-amber-400 font-mono font-bold text-[11px] uppercase">Google Drive Picker Not Configured</div>
+                    <p class="text-slate-300 text-[11px]">
+                        Set <code class="text-slate-100 font-mono">GOOGLE_PICKER_CLIENT_ID</code>, <code class="text-slate-100 font-mono">GOOGLE_PICKER_API_KEY</code>, and <code class="text-slate-100 font-mono">GOOGLE_PICKER_APP_ID</code> in <code class="text-slate-100 font-mono">.env</code> to enable Drive selection. Use the <strong>Local File Upload</strong> tab in the meantime.
+                    </p>
+                </div>
+            {% endif %}
         </div>
 
         <!-- Tab Panel 2: Local File Upload -->
@@ -452,5 +474,20 @@
 {% endblock %}
 
 {% block scripts %}
+{% if drive_picker_configured %}
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="https://apis.google.com/js/api.js" async defer></script>
+{% endif %}
+<script>
+window.CHIMERA_DRIVE_PICKER = {
+    configured: {{ drive_picker_configured|tojson }},
+    clientId: {{ google_picker_client_id|tojson }},
+    apiKey: {{ google_picker_api_key|tojson }},
+    appId: {{ google_picker_app_id|tojson }},
+    loginHint: {{ user_email|tojson }},
+    savedFileId: {{ saved_gdrive_file_id|tojson }},
+    savedFileName: {{ saved_gdrive_file_name|tojson }}
+};
+</script>
 <script src="{{ url_for('static', filename='js/inventory.js') }}" defer></script>
 {% endblock %}

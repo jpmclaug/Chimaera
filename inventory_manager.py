@@ -21,12 +21,15 @@ _enrichment_status: Dict[int, Dict[str, Any]] = {}
 _enrichment_lock = threading.Lock()
 _inventory_versions: Dict[int, int] = {}
 _status_cache: Dict[int, Any] = {}
+_allocations_cache: Dict[int, Tuple[Tuple[int, Any, int], Dict[str, Any]]] = {}
+_allocations_lock = threading.Lock()
 
 
 class InventoryManager:
     """Manages user collection storage, Scryfall metadata enrichment, and deck allocation telemetry."""
 
     def __init__(self, scryfall_provider: Optional[ScryfallProvider] = None):
+        self._has_explicit_scryfall_provider = scryfall_provider is not None
         self.scryfall_provider = scryfall_provider or ScryfallProvider()
 
     def import_inventory(
@@ -55,17 +58,54 @@ class InventoryManager:
                 "total_value": 0.0,
             }
 
-        # 1. Look up cached metadata from existing database records (avoid redundant external calls)
+        # 1. Look up cached metadata: user's own existing rows first (single query, no huge IN list),
+        #    then cross-user fallback only for any remaining uncached names.
         unique_names = list({c["name"] for c in parsed_cards if c.get("name")})
         cached_meta: Dict[str, Dict[str, Any]] = {}
 
         if unique_names:
             try:
-                # Query existing metadata cache from DB for these card names
                 name_lowers = [n.lower() for n in unique_names]
-                # Query in slices if very large to prevent SQL parameter limits
-                for i in range(0, len(name_lowers), 1000):
-                    slice_lowers = name_lowers[i:i + 1000]
+                name_lowers_set = set(name_lowers)
+
+                def _ingest_meta_rows(rows):
+                    for r in rows:
+                        k = r[0]
+                        if k and k in name_lowers_set and k not in cached_meta:
+                            cached_meta[k] = {
+                                "type_line": r[1],
+                                "mana_cost": r[2],
+                                "cmc": r[3],
+                                "color_identity": r[4],
+                                "image_uri": r[5],
+                                "price_usd": r[6],
+                                "price_usd_foil": r[7],
+                                "oracle_text": r[8],
+                            }
+
+                own_meta_rows = (
+                    db.session.query(
+                        func.lower(UserInventoryCard.name),
+                        UserInventoryCard.type_line,
+                        UserInventoryCard.mana_cost,
+                        UserInventoryCard.cmc,
+                        UserInventoryCard.color_identity,
+                        UserInventoryCard.image_uri,
+                        UserInventoryCard.price_usd,
+                        UserInventoryCard.price_usd_foil,
+                        UserInventoryCard.oracle_text,
+                    )
+                    .filter(
+                        UserInventoryCard.user_id == user_id,
+                        UserInventoryCard.image_uri.isnot(None),
+                    )
+                    .all()
+                )
+                _ingest_meta_rows(own_meta_rows)
+
+                remaining_lowers = [n for n in name_lowers if n not in cached_meta]
+                for i in range(0, len(remaining_lowers), 1000):
+                    slice_lowers = remaining_lowers[i:i + 1000]
                     existing_meta_rows = (
                         db.session.query(
                             func.lower(UserInventoryCard.name),
@@ -84,19 +124,7 @@ class InventoryManager:
                         )
                         .all()
                     )
-                    for r in existing_meta_rows:
-                        k = r[0]
-                        if k not in cached_meta:
-                            cached_meta[k] = {
-                                "type_line": r[1],
-                                "mana_cost": r[2],
-                                "cmc": r[3],
-                                "color_identity": r[4],
-                                "image_uri": r[5],
-                                "price_usd": r[6],
-                                "price_usd_foil": r[7],
-                                "oracle_text": r[8],
-                            }
+                    _ingest_meta_rows(existing_meta_rows)
             except Exception as e:
                 logger.warning(f"Failed to query local metadata cache: {e}")
 
@@ -104,8 +132,9 @@ class InventoryManager:
         missing_names = [n for n in unique_names if n.lower() not in cached_meta]
         scryfall_map: Dict[str, Any] = {}
 
-        # Fetch up to 75 missing names synchronously for instant enrichment without blocking
-        if missing_names:
+        # Only run synchronous Scryfall lookup when an explicit provider was injected (e.g., unit tests);
+        # in production, offload all missing metadata to the background enrichment worker for instant imports.
+        if missing_names and self._has_explicit_scryfall_provider:
             sync_batch = missing_names[:75]
             try:
                 scryfall_map, _ = self.scryfall_provider.get_cards_collection(sync_batch, fallback_named=False)
@@ -299,8 +328,13 @@ class InventoryManager:
             raise
 
         # 4. Trigger asynchronous background enrichment for cards lacking images/metadata
-        remaining_missing = missing_names[75:] if len(missing_names) > 75 else None
-        self.start_background_enrichment(user_id, card_names=remaining_missing)
+        remaining_missing = (
+            (missing_names[75:] if len(missing_names) > 75 else None)
+            if self._has_explicit_scryfall_provider
+            else (missing_names or None)
+        )
+        if remaining_missing:
+            self.start_background_enrichment(user_id, card_names=remaining_missing)
         self.bump_inventory_version(user_id)
 
         # 5. Fast SQL collection telemetry
@@ -313,6 +347,7 @@ class InventoryManager:
             "total_cards": telemetry["total_cards"],
             "unique_cards": telemetry["unique_cards"],
             "total_value": telemetry["total_value"],
+            "foil_count": telemetry["foil_count"],
         }
 
     @staticmethod
@@ -351,11 +386,78 @@ class InventoryManager:
         return rows
 
     @staticmethod
+    def _get_user_deck_index(user_id: int) -> Dict[str, Any]:
+        """
+        Loads and caches parsed deck card allocations per user, invalidated automatically
+        by a lightweight single-row DeckAnalysis fingerprint query (count, max(updated_at), total json length).
+        """
+        if not user_id:
+            return {"by_match_key": {}, "exact_lower_names": set()}
+
+        if has_request_context():
+            req_cache = getattr(g, "_user_deck_index_cache", None)
+            if req_cache is None:
+                req_cache = {}
+                g._user_deck_index_cache = req_cache
+            if user_id in req_cache:
+                return req_cache[user_id]
+
+        fp_row = (
+            db.session.query(
+                func.count(DeckAnalysis.id),
+                func.max(DeckAnalysis.updated_at),
+                func.coalesce(func.sum(func.length(func.coalesce(DeckAnalysis.cards_data, ""))), 0),
+            )
+            .filter(DeckAnalysis.user_id == user_id)
+            .first()
+        )
+        fp = (int(fp_row[0] or 0), fp_row[1], int(fp_row[2] or 0)) if fp_row else (0, None, 0)
+
+        with _allocations_lock:
+            cached = _allocations_cache.get(user_id)
+            if cached and cached[0] == fp:
+                idx_data = cached[1]
+                if has_request_context():
+                    g._user_deck_index_cache[user_id] = idx_data
+                return idx_data
+
+        decks = DeckAnalysis.query.filter_by(user_id=user_id).options(
+            db.load_only(DeckAnalysis.id, DeckAnalysis.deck_name, DeckAnalysis.cards_data)
+        ).all()
+
+        by_match_key: Dict[str, List[Dict[str, Any]]] = {}
+        exact_lower_names: set[str] = set()
+
+        for d in decks:
+            for c in d.get_parsed_cards():
+                if isinstance(c, dict):
+                    c_name = (c.get("name") or "").strip()
+                    qty = max(1, int(c.get("quantity", 1)))
+                elif isinstance(c, str):
+                    c_name = c.strip()
+                    qty = 1
+                else:
+                    continue
+                if not c_name:
+                    continue
+                exact_lower_names.add(c_name.lower())
+                entry = {"deck_id": d.id, "deck_name": d.deck_name, "quantity": qty}
+                for k in get_card_match_keys(c_name):
+                    by_match_key.setdefault(k, []).append(entry)
+
+        idx_data = {"by_match_key": by_match_key, "exact_lower_names": exact_lower_names}
+        with _allocations_lock:
+            _allocations_cache[user_id] = (fp, idx_data)
+        if has_request_context():
+            g._user_deck_index_cache[user_id] = idx_data
+        return idx_data
+
+    @staticmethod
     def get_user_card_allocations(user_id: int, current_deck_id: Optional[int] = None) -> Dict[str, Dict[str, Any]]:
         """
         Scans all saved decks for the user to determine physical card allocations.
         Returns a mapping from lowercase card name (and match keys) to allocation info,
-        cached per-request context when available.
+        backed by per-process deck-fingerprint caching and per-request context caching.
         """
         if not user_id:
             return {}
@@ -369,43 +471,29 @@ class InventoryManager:
             if cache_key in alloc_cache:
                 return alloc_cache[cache_key]
 
+        idx_data = InventoryManager._get_user_deck_index(user_id)
         allocations: Dict[str, Dict[str, Any]] = {}
-        if not user_id:
-            return allocations
-
-        decks = DeckAnalysis.query.filter_by(user_id=user_id).options(
-            db.load_only(DeckAnalysis.id, DeckAnalysis.deck_name, DeckAnalysis.cards_data)
-        ).all()
-        for d in decks:
-            cards = d.get_parsed_cards()
-            is_current = (current_deck_id is not None and d.id == current_deck_id)
-            for c in cards:
-                c_name = c.get("name", "").strip()
-                if not c_name:
-                    continue
-                qty = max(1, int(c.get("quantity", 1)))
-                match_keys = get_card_match_keys(c_name)
-
-                deck_entry = {
-                    "deck_id": d.id,
-                    "deck_name": d.deck_name,
+        for k, entries in idx_data["by_match_key"].items():
+            total_alloc = 0
+            other_alloc = 0
+            decks_list = []
+            for e in entries:
+                is_current = (current_deck_id is not None and e["deck_id"] == current_deck_id)
+                qty = e["quantity"]
+                total_alloc += qty
+                if not is_current:
+                    other_alloc += qty
+                decks_list.append({
+                    "deck_id": e["deck_id"],
+                    "deck_name": e["deck_name"],
                     "quantity": qty,
                     "is_current": is_current,
-                }
-
-                for k in match_keys:
-                    if k not in allocations:
-                        allocations[k] = {
-                            "total_allocated": 0,
-                            "other_allocated": 0,
-                            "decks": [],
-                        }
-
-                    allocations[k]["total_allocated"] += qty
-                    if not is_current:
-                        allocations[k]["other_allocated"] += qty
-
-                    allocations[k]["decks"].append(deck_entry)
+                })
+            allocations[k] = {
+                "total_allocated": total_alloc,
+                "other_allocated": other_alloc,
+                "decks": decks_list,
+            }
 
         if has_request_context():
             alloc_cache = getattr(g, "_user_allocations_cache", None)
@@ -476,15 +564,27 @@ class InventoryManager:
             if cached and (now - cached[0] < 2.0):
                 return dict(cached[1])
 
-        total_cards = db.session.query(func.count(UserInventoryCard.id)).filter(UserInventoryCard.user_id == user_id).scalar() or 0
-        unresolved_count = db.session.query(func.count(UserInventoryCard.id)).filter(
-            UserInventoryCard.user_id == user_id,
-            or_(
-                UserInventoryCard.color_identity.is_(None),
-                UserInventoryCard.image_uri.is_(None),
-                UserInventoryCard.type_line.is_(None),
+        counts_row = db.session.query(
+            func.count(UserInventoryCard.id),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            or_(
+                                UserInventoryCard.color_identity.is_(None),
+                                UserInventoryCard.image_uri.is_(None),
+                                UserInventoryCard.type_line.is_(None),
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
             ),
-        ).scalar() or 0
+        ).filter(UserInventoryCard.user_id == user_id).first()
+        total_cards = int(counts_row[0] or 0) if counts_row else 0
+        unresolved_count = int(counts_row[1] or 0) if counts_row else 0
         enriched_count = max(0, total_cards - unresolved_count)
 
         with _enrichment_lock:
@@ -810,18 +910,7 @@ class InventoryManager:
         """Counts how many inventory cards for this user are currently allocated to any saved deck."""
         if not user_id:
             return 0
-        decks = DeckAnalysis.query.filter_by(user_id=user_id).options(
-            db.load_only(DeckAnalysis.id, DeckAnalysis.deck_name, DeckAnalysis.cards_data)
-        ).all()
-        names = set()
-        for d in decks:
-            for c in d.get_parsed_cards():
-                if isinstance(c, dict):
-                    n = c.get("name", "").strip()
-                    if n:
-                        names.add(n.lower())
-                elif isinstance(c, str) and c.strip():
-                    names.add(c.strip().lower())
+        names = self._get_user_deck_index(user_id)["exact_lower_names"]
         if not names:
             return 0
         return UserInventoryCard.query.filter(
@@ -876,18 +965,7 @@ class InventoryManager:
         if allocation == "ordered":
             query = query.filter(func.lower(func.coalesce(UserInventoryCard.binder_name, "")) == "ordered")
         elif allocation in ("allocated", "free"):
-            decks = DeckAnalysis.query.filter_by(user_id=user_id).options(
-            db.load_only(DeckAnalysis.id, DeckAnalysis.deck_name, DeckAnalysis.cards_data)
-        ).all()
-            allocated_names = set()
-            for d in decks:
-                for c in d.get_parsed_cards():
-                    if isinstance(c, dict):
-                        n = c.get("name", "").strip()
-                        if n:
-                            allocated_names.add(n.lower())
-                    elif isinstance(c, str) and c.strip():
-                        allocated_names.add(c.strip().lower())
+            allocated_names = self._get_user_deck_index(user_id)["exact_lower_names"]
 
             if allocation == "allocated":
                 if allocated_names:

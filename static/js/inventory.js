@@ -1,6 +1,24 @@
 let currentUploadTab = 'gdrive';
 let selectedFile = null;
+let pickedDriveFile = null;
+let driveAccessToken = null;
+let pickerApiLoaded = false;
 let isUploading = false;
+
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+
+function updateStartUploadButtonState() {
+    const btn = document.getElementById('btnStartUpload');
+    if (!btn || isUploading) return;
+    const ready = currentUploadTab === 'gdrive'
+        ? Boolean(pickedDriveFile && driveAccessToken)
+        : Boolean(selectedFile);
+    if (ready) {
+        btn.removeAttribute('disabled');
+    } else {
+        btn.setAttribute('disabled', 'true');
+    }
+}
 
 function switchUploadTab(tab) {
     currentUploadTab = tab;
@@ -16,7 +34,6 @@ function switchUploadTab(tab) {
         fileBtn.classList.add('border-transparent', 'text-[#94A3B8]');
         gdrivePanel.classList.remove('hidden');
         filePanel.classList.add('hidden');
-        handleGdriveInputChanged();
     } else {
         fileBtn.classList.add('border-[#10B981]', 'text-[#10B981]');
         fileBtn.classList.remove('border-transparent', 'text-[#94A3B8]');
@@ -24,24 +41,86 @@ function switchUploadTab(tab) {
         gdriveBtn.classList.add('border-transparent', 'text-[#94A3B8]');
         filePanel.classList.remove('hidden');
         gdrivePanel.classList.add('hidden');
-        if (selectedFile) {
-            document.getElementById('btnStartUpload').removeAttribute('disabled');
-        } else {
-            document.getElementById('btnStartUpload').setAttribute('disabled', 'true');
-        }
     }
+    updateStartUploadButtonState();
 }
 
-function handleGdriveInputChanged() {
-    if (isUploading) return;
-    const val = (document.getElementById('gdriveUrlInput') ? document.getElementById('gdriveUrlInput').value : '').trim();
-    const btn = document.getElementById('btnStartUpload');
-    if (currentUploadTab === 'gdrive') {
-        if (val.length > 0) {
-            btn.removeAttribute('disabled');
-        } else {
-            btn.setAttribute('disabled', 'true');
+function ensurePickerLoaded() {
+    return new Promise((resolve, reject) => {
+        if (pickerApiLoaded && window.google && window.google.picker) return resolve();
+        if (!window.gapi) return reject(new Error('Google API script not loaded yet. Please try again.'));
+        window.gapi.load('picker', {
+            callback: () => { pickerApiLoaded = true; resolve(); },
+            onerror: () => reject(new Error('Failed to load Google Picker.'))
+        });
+    });
+}
+
+function requestDriveToken(silent) {
+    const cfg = window.CHIMERA_DRIVE_PICKER || {};
+    return new Promise((resolve, reject) => {
+        if (!cfg.configured || !cfg.clientId) {
+            return reject(new Error('Google Drive Picker is not configured on the server.'));
         }
+        if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
+            return reject(new Error('Google Identity script not loaded yet. Please try again.'));
+        }
+        const tokenClient = window.google.accounts.oauth2.initTokenClient({
+            client_id: cfg.clientId,
+            scope: DRIVE_SCOPE,
+            hint: cfg.loginHint || undefined,
+            callback: (resp) => {
+                if (resp && resp.access_token) resolve(resp.access_token);
+                else reject(new Error((resp && (resp.error_description || resp.error)) || 'Google Drive authorization cancelled.'));
+            },
+            error_callback: (err) => reject(new Error((err && err.message) || 'Google auth popup blocked or closed.'))
+        });
+        tokenClient.requestAccessToken({ prompt: silent ? '' : 'consent' });
+    });
+}
+
+function setPickedDriveFile(doc) {
+    pickedDriveFile = { id: doc.id, name: doc.name || 'Drive CSV' };
+    const nameEl = document.getElementById('selectedDriveFileName');
+    const infoEl = document.getElementById('selectedDriveFileInfo');
+    if (nameEl) nameEl.innerText = pickedDriveFile.name;
+    if (infoEl) infoEl.classList.remove('hidden');
+    updateStartUploadButtonState();
+}
+
+function clearPickedDriveFile() {
+    pickedDriveFile = null;
+    driveAccessToken = null;
+    const infoEl = document.getElementById('selectedDriveFileInfo');
+    if (infoEl) infoEl.classList.add('hidden');
+    updateStartUploadButtonState();
+}
+
+async function openDrivePicker() {
+    const cfg = window.CHIMERA_DRIVE_PICKER || {};
+    if (!cfg.configured) {
+        showToast('Google Drive Picker is not configured on the server.', 'error');
+        return;
+    }
+    try {
+        const [token] = await Promise.all([requestDriveToken(false), ensurePickerLoaded()]);
+        driveAccessToken = token;
+        const view = new google.picker.DocsView(google.picker.ViewId.DOCS)
+            .setMimeTypes('text/csv,application/vnd.ms-excel,text/plain,application/vnd.google-apps.spreadsheet');
+        const picker = new google.picker.PickerBuilder()
+            .addView(view)
+            .setOAuthToken(token)
+            .setDeveloperKey(cfg.apiKey)
+            .setAppId(cfg.appId)
+            .setCallback((data) => {
+                if (data.action === google.picker.Action.PICKED && data.docs && data.docs.length) {
+                    setPickedDriveFile(data.docs[0]);
+                }
+            })
+            .build();
+        picker.setVisible(true);
+    } catch (err) {
+        showToast(err.message || 'Failed to open Google Drive Picker.', 'error');
     }
 }
 
@@ -53,27 +132,166 @@ function openUploadModal() {
 function closeUploadModal() {
     document.getElementById('uploadModal').classList.add('hidden');
     clearSelectedFile();
+    clearPickedDriveFile();
     document.getElementById('uploadProgressContainer').classList.add('hidden');
 }
 
-// Quick Sync Drive
-async function triggerQuickGdriveSync() {
-    if (isUploading) return;
-    const btn = document.getElementById('btnQuickGdriveSync');
-    const origHtml = btn ? btn.innerHTML : '';
-    if (btn) {
-        btn.setAttribute('disabled', 'true');
-        btn.innerHTML = '<span class="inline-block animate-spin mr-1">⟳</span> Syncing Drive...';
+function updateInventoryStatsFromResponse(data) {
+    if (!data) return;
+    const totalEl = document.getElementById('statTotalCards');
+    const uniqueEl = document.getElementById('statUniqueCards');
+    const valueEl = document.getElementById('statTotalValue');
+    const foilEl = document.getElementById('statFoilCards');
+    const allocEl = document.getElementById('statAllocatedCards');
+
+    if (totalEl && data.total_cards !== undefined) totalEl.innerText = data.total_cards;
+    if (uniqueEl && data.unique_cards !== undefined) uniqueEl.innerText = data.unique_cards;
+    if (valueEl && data.total_value !== undefined) valueEl.innerText = `$${Number(data.total_value || 0).toFixed(2)}`;
+    if (foilEl && data.foil_count !== undefined) foilEl.innerText = data.foil_count;
+    if (allocEl && data.allocated_cards !== undefined) allocEl.innerText = data.allocated_cards;
+
+    if (data.gdrive_file_id && window.CHIMERA_DRIVE_PICKER) {
+        window.CHIMERA_DRIVE_PICKER.savedFileId = data.gdrive_file_id;
+        if (data.gdrive_file_name) window.CHIMERA_DRIVE_PICKER.savedFileName = data.gdrive_file_name;
+    }
+}
+
+function refreshInventoryInPlace(data) {
+    updateInventoryStatsFromResponse(data);
+    const forceBox = document.getElementById('gdriveForceResync');
+    if (forceBox) forceBox.checked = false;
+    loadCardsPage(1);
+}
+
+function setUploadProgressStage(progressBar, percentText, statusText, message, complete = false) {
+    if (statusText) statusText.innerText = message;
+    if (percentText) percentText.innerText = complete ? "Done" : "Working...";
+    if (progressBar) {
+        if (complete) {
+            progressBar.classList.remove('animate-pulse');
+            progressBar.style.width = "100%";
+        } else {
+            progressBar.classList.add('animate-pulse');
+            progressBar.style.width = "100%";
+        }
+    }
+}
+
+async function handleInventoryImportResponse(resp, progressBar, percentText, statusText) {
+    setUploadProgressStage(progressBar, percentText, statusText, "Finalizing collection database records...", false);
+
+    let data = null;
+    const contentType = resp.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+        try {
+            data = await resp.json();
+        } catch (jsonErr) {
+            data = null;
+        }
     }
 
-    try {
+    if (!data) {
+        const rawText = await resp.text();
+        let errorMsg = `Server returned HTTP ${resp.status}`;
+        if (rawText.includes("<title>") && rawText.includes("</title>")) {
+            const match = rawText.match(/<title>([^<]+)<\/title>/i);
+            if (match) errorMsg = match[1].trim();
+        } else if (rawText && !rawText.trim().startsWith("<")) {
+            errorMsg = rawText.trim().slice(0, 160);
+        }
+        closeUploadModal();
+        showToast(`Sync Failed: ${errorMsg}`, "error");
+        return;
+    }
+
+    if (!resp.ok || data.error) {
+        closeUploadModal();
+        if (data.errors && data.errors.length > 0) {
+            openErrorModal(data.errors, `Ingestion Warning: ${data.error}`);
+        } else {
+            showToast(`Sync Failed: ${data.error || 'Server error'}`, "error");
+        }
+        return;
+    }
+
+    setUploadProgressStage(progressBar, percentText, statusText, "Processing complete!", true);
+    closeUploadModal();
+
+    if (data.unchanged) {
+        const forceBox = document.getElementById('gdriveForceResync');
+        if (forceBox) forceBox.checked = false;
+        showToast("Collection already up to date — no changes detected.", "info");
+        return;
+    }
+
+    const syncedCount = (data.added_count || 0) + (data.updated_count || 0);
+    showToast(`Synced ${syncedCount} cards into collection vault.`, "success");
+
+    if (data.errors && data.errors.length > 0) {
+        updateInventoryStatsFromResponse(data);
+        window.needsRefreshOnModalClose = true;
+        openErrorModal(data.errors, `Imported ${syncedCount} cards with ${data.errors.length} malformed rows skipped. Review the skipped rows below, then dismiss to view your updated vault:`);
+    } else {
+        refreshInventoryInPlace(data);
+    }
+}
+
+// Quick Sync Drive (re-uses saved Drive file ID via silent or fallback GIS token)
+async function triggerQuickGdriveSync() {
+    if (isUploading) return;
+    const cfg = window.CHIMERA_DRIVE_PICKER || {};
+    if (!cfg.configured || !cfg.savedFileId) {
         openUploadModal();
         switchUploadTab('gdrive');
-        await submitUpload();
+        return;
+    }
+
+    const quickBtn = document.getElementById('btnQuickGdriveSync');
+    const origHtml = quickBtn ? quickBtn.innerHTML : '';
+    if (quickBtn) {
+        quickBtn.setAttribute('disabled', 'true');
+        quickBtn.innerHTML = '<span class="inline-block animate-spin mr-1">⟳</span> Syncing Drive...';
+    }
+
+    isUploading = true;
+    const btn = document.getElementById('btnStartUpload');
+    const modeEl = document.querySelector('input[name="uploadMode"]:checked');
+    const mode = modeEl ? modeEl.value : 'replace';
+    const progressContainer = document.getElementById('uploadProgressContainer');
+    const progressBar = document.getElementById('uploadProgressBar');
+    const percentText = document.getElementById('uploadPercentText');
+    const statusText = document.getElementById('uploadStatusText');
+
+    try {
+        let token;
+        try {
+            token = await requestDriveToken(true);
+        } catch (_) {
+            token = await requestDriveToken(false);
+        }
+
+        openUploadModal();
+        switchUploadTab('gdrive');
+        btn.setAttribute('disabled', 'true');
+        progressContainer.classList.remove('hidden');
+        setUploadProgressStage(progressBar, percentText, statusText, `Downloading ${cfg.savedFileName || 'saved file'} from Google Drive...`, false);
+
+        const resp = await fetch("/api/inventory/import-drive", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ reuse_last: true, access_token: token, mode: mode, force: false })
+        });
+        await handleInventoryImportResponse(resp, progressBar, percentText, statusText);
+    } catch (err) {
+        closeUploadModal();
+        showToast(`Drive Sync Failed: ${err.message}`, "error");
     } finally {
-        if (btn) {
-            btn.removeAttribute('disabled');
-            btn.innerHTML = origHtml;
+        isUploading = false;
+        updateStartUploadButtonState();
+        progressContainer.classList.add('hidden');
+        if (quickBtn) {
+            quickBtn.removeAttribute('disabled');
+            quickBtn.innerHTML = origHtml;
         }
     }
 }
@@ -98,9 +316,9 @@ function openErrorModal(errors, summaryText) {
 
 function closeErrorModal() {
     document.getElementById('errorModal').classList.add('hidden');
-    if (window.needsReloadOnModalClose) {
-        window.needsReloadOnModalClose = false;
-        window.location.reload();
+    if (window.needsRefreshOnModalClose) {
+        window.needsRefreshOnModalClose = false;
+        refreshInventoryInPlace(null);
     }
 }
 
@@ -165,41 +383,38 @@ async function submitUpload() {
 
     btn.setAttribute('disabled', 'true');
     progressContainer.classList.remove('hidden');
-    progressBar.style.width = "20%";
-    percentText.innerText = "20%";
+    setUploadProgressStage(progressBar, percentText, statusText, "Preparing collection ingestion...", false);
 
     try {
         let resp;
         if (currentUploadTab === 'gdrive') {
-            const gdriveUrl = document.getElementById('gdriveUrlInput').value.trim();
-            if (!gdriveUrl) {
-                showToast("Please provide a Google Drive share link.", "error");
-                btn.removeAttribute('disabled');
-                progressContainer.classList.add('hidden');
+            if (!pickedDriveFile || !driveAccessToken) {
+                showToast("Please choose a file from Google Drive first.", "error");
                 return;
             }
 
-            statusText.innerText = "Connecting & downloading CSV from Google Drive...";
-            progressBar.style.width = "40%";
-            percentText.innerText = "40%";
+            setUploadProgressStage(progressBar, percentText, statusText, `Downloading ${pickedDriveFile.name} from Google Drive...`, false);
+            const forceResync = Boolean(document.getElementById('gdriveForceResync')?.checked);
 
-            resp = await fetch("/api/inventory/upload", {
+            resp = await fetch("/api/inventory/import-drive", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ gdrive_url: gdriveUrl, mode: mode })
+                body: JSON.stringify({
+                    file_id: pickedDriveFile.id,
+                    file_name: pickedDriveFile.name,
+                    access_token: driveAccessToken,
+                    mode: mode,
+                    force: forceResync
+                })
             });
 
         } else {
             if (!selectedFile) {
                 showToast("Please select a .CSV file to upload.", "error");
-                btn.removeAttribute('disabled');
-                progressContainer.classList.add('hidden');
                 return;
             }
 
-            statusText.innerText = "Reading CSV & resolving Scryfall metadata...";
-            progressBar.style.width = "50%";
-            percentText.innerText = "50%";
+            setUploadProgressStage(progressBar, percentText, statusText, "Uploading CSV & importing collection...", false);
 
             const formData = new FormData();
             formData.append("file", selectedFile);
@@ -211,68 +426,14 @@ async function submitUpload() {
             });
         }
 
-        progressBar.style.width = "90%";
-        percentText.innerText = "90%";
-        statusText.innerText = "Finalizing collection database records...";
-
-        // Parse response safely - handle both JSON and potential HTML error pages
-        let data = null;
-        const contentType = resp.headers.get("content-type") || "";
-        if (contentType.includes("application/json")) {
-            try {
-                data = await resp.json();
-            } catch (jsonErr) {
-                data = null;
-            }
-        }
-
-        if (!data) {
-            const rawText = await resp.text();
-            let errorMsg = `Server returned HTTP ${resp.status}`;
-            if (rawText.includes("<title>") && rawText.includes("</title>")) {
-                const match = rawText.match(/<title>([^<]+)<\/title>/i);
-                if (match) errorMsg = match[1].trim();
-            } else if (rawText && !rawText.trim().startsWith("<")) {
-                errorMsg = rawText.trim().slice(0, 160);
-            }
-            closeUploadModal();
-            showToast(`Sync Failed: ${errorMsg}`, "error");
-            return;
-        }
-
-        if (!resp.ok || data.error) {
-            closeUploadModal();
-            if (data.errors && data.errors.length > 0) {
-                openErrorModal(data.errors, `Ingestion Warning: ${data.error}`);
-            } else {
-                showToast(`Sync Failed: ${data.error || 'Server error'}`, "error");
-            }
-            return;
-        }
-
-        progressBar.style.width = "100%";
-        percentText.innerText = "100%";
-        statusText.innerText = "Processing complete!";
-
-        closeUploadModal();
-        showToast(`Synced ${data.added_count + data.updated_count} cards into collection vault.`, "success");
-
-        if (data.errors && data.errors.length > 0) {
-            window.needsReloadOnModalClose = true;
-            openErrorModal(data.errors, `Imported ${data.added_count + data.updated_count} cards with ${data.errors.length} malformed rows skipped. Review the skipped rows below, then dismiss to view your updated vault:`);
-        } else {
-            // Reload page to display new collection state
-            setTimeout(() => {
-                window.location.reload();
-            }, 500);
-        }
+        await handleInventoryImportResponse(resp, progressBar, percentText, statusText);
 
     } catch (err) {
         closeUploadModal();
         showToast(`Ingestion error: ${err.message}`, "error");
     } finally {
         isUploading = false;
-        btn.removeAttribute('disabled');
+        updateStartUploadButtonState();
         progressContainer.classList.add('hidden');
     }
 }

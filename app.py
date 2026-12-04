@@ -10,6 +10,7 @@ import threading
 import time
 import urllib.parse
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any, List, Union, Tuple, Set
@@ -66,6 +67,7 @@ from deck_analyzer import DeckAnalyzer
 from deck_comparator import DeckComparator
 from inventory_parser import ManaBoxInventoryParser, InventoryParseError
 from inventory_manager import InventoryManager
+from gdrive_picker import DriveClient, DrivePickerError
 from deck_upgrade_engine import DualTierUpgradeEngine
 from card_utils import fix_mojibake, strip_accents, get_card_match_keys, normalize_card_name, card_names_match
 from gemini_analyzer import (
@@ -106,7 +108,7 @@ logger = logging.getLogger(__name__)
 _deck_tactics_locks = defaultdict(threading.Lock)
 
 
-_SCHEMA_MIGRATION_VERSION = "2026-11-perf-v1"
+_SCHEMA_MIGRATION_VERSION = "2026-12-perf-v2"
 
 
 def _migrate_db_schema(app):
@@ -358,6 +360,7 @@ def _migrate_db_schema(app):
                     """))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_user_id ON user_inventory_card (user_id)"))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_name ON user_inventory_card (name)"))
+                    conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_user_lname ON user_inventory_card (user_id, lower(name))"))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_scryfall_id ON user_inventory_card (scryfall_id)"))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_user_cid ON user_inventory_card (user_id, color_identity)"))
                     inv_cols = [r[1] for r in conn.execute(db.text("PRAGMA table_info(user_inventory_card)")).fetchall()]
@@ -366,6 +369,12 @@ def _migrate_db_schema(app):
                     user_cols = [r[1] for r in conn.execute(db.text("PRAGMA table_info(user)")).fetchall()]
                     if "inventory_gdrive_url" not in user_cols:
                         conn.execute(db.text("ALTER TABLE user ADD COLUMN inventory_gdrive_url TEXT"))
+                    if "inventory_gdrive_file_id" not in user_cols:
+                        conn.execute(db.text("ALTER TABLE user ADD COLUMN inventory_gdrive_file_id VARCHAR(128)"))
+                    if "inventory_gdrive_file_name" not in user_cols:
+                        conn.execute(db.text("ALTER TABLE user ADD COLUMN inventory_gdrive_file_name VARCHAR(255)"))
+                    if "inventory_gdrive_sha256" not in user_cols:
+                        conn.execute(db.text("ALTER TABLE user ADD COLUMN inventory_gdrive_sha256 VARCHAR(64)"))
                     if "api_token" not in user_cols:
                         conn.execute(db.text("ALTER TABLE user ADD COLUMN api_token VARCHAR(64)"))
                     conn.execute(db.text("""
@@ -458,6 +467,9 @@ def _migrate_db_schema(app):
                         conn.execute(db.text("ALTER TABLE vendor_price ADD COLUMN IF NOT EXISTS search_url TEXT"))
                         conn.execute(db.text("ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS discord_webhook_url VARCHAR(500)"))
                         conn.execute(db.text("ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS inventory_gdrive_url TEXT"))
+                        conn.execute(db.text("ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS inventory_gdrive_file_id VARCHAR(128)"))
+                        conn.execute(db.text("ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS inventory_gdrive_file_name VARCHAR(255)"))
+                        conn.execute(db.text("ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS inventory_gdrive_sha256 VARCHAR(64)"))
                         conn.execute(db.text("ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS api_token VARCHAR(64)"))
                         conn.execute(db.text("""
                             CREATE TABLE IF NOT EXISTS microcenter_item (
@@ -570,6 +582,8 @@ def _migrate_db_schema(app):
                         """))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_user_id ON user_inventory_card (user_id)"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_name ON user_inventory_card (name)"))
+                        conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_user_lname ON user_inventory_card (user_id, lower(name))"))
+                        conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_lname_img ON user_inventory_card (lower(name)) WHERE image_uri IS NOT NULL"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_scryfall_id ON user_inventory_card (scryfall_id)"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_user_cid ON user_inventory_card (user_id, color_identity)"))
                         conn.execute(db.text("ALTER TABLE user_inventory_card ADD COLUMN IF NOT EXISTS enrichment_attempts INTEGER DEFAULT 0"))
@@ -7602,11 +7616,22 @@ def create_app(test_config=None):
         user = get_current_user()
         telemetry = inventory_manager.get_collection_telemetry(user.id)
         telemetry["allocated_cards"] = inventory_manager.get_allocated_cards_count(user.id)
+        picker_client_id = app.config.get("GOOGLE_PICKER_CLIENT_ID", "")
+        picker_api_key = app.config.get("GOOGLE_PICKER_API_KEY", "")
+        picker_app_id = app.config.get("GOOGLE_PICKER_APP_ID", "")
+        drive_picker_configured = bool(picker_client_id and picker_api_key and picker_app_id)
         log_activity("PAGE_VIEW", details="Accessed Collection Inventory Dashboard", user=user)
         return render_template(
             "inventory.html",
             inventory=telemetry,
             saved_gdrive_url=user.inventory_gdrive_url or "",
+            saved_gdrive_file_id=user.inventory_gdrive_file_id or "",
+            saved_gdrive_file_name=user.inventory_gdrive_file_name or "",
+            drive_picker_configured=drive_picker_configured,
+            google_picker_client_id=picker_client_id,
+            google_picker_api_key=picker_api_key,
+            google_picker_app_id=picker_app_id,
+            user_email=user.email or "",
             active_tab="inventory",
         )
 
@@ -7649,57 +7674,56 @@ def create_app(test_config=None):
         return jsonify({
             "success": True,
             "saved_gdrive_url": user.inventory_gdrive_url or "",
+            "saved_gdrive_file_id": user.inventory_gdrive_file_id or "",
+            "saved_gdrive_file_name": user.inventory_gdrive_file_name or "",
             **summary
         })
 
-    @app.route("/api/inventory/upload", methods=["POST"])
-    @login_required
-    def api_inventory_upload():
-        """Parses ManaBox CSV and updates user's collection in replace or merge mode."""
-        user = get_current_user()
-        mode = request.form.get("mode", "replace").strip().lower()
-        if mode not in ("replace", "merge"):
-            mode = "replace"
+    def _parse_bool_flag(val: Any) -> bool:
+        if isinstance(val, bool):
+            return val
+        if val is None:
+            return False
+        return str(val).strip().lower() in ("1", "true", "yes", "on")
 
-        # Check for Google Drive URL parameter first
-        gdrive_url = request.form.get("gdrive_url")
-        if request.is_json:
-            data = request.get_json(silent=True) or {}
-            if not gdrive_url:
-                gdrive_url = data.get("gdrive_url")
-            mode = data.get("mode", mode)
-        if not gdrive_url and request.args.get("gdrive_url"):
-            gdrive_url = request.args.get("gdrive_url")
+    def _unchanged_inventory_response(
+        user: User,
+        mode: str,
+        extra_response: Optional[Dict[str, Any]] = None,
+    ):
+        """Returns fast 200 payload when downloaded Drive CSV hash matches the last replace sync."""
+        telemetry = inventory_manager.get_collection_telemetry(user.id)
+        allocated_cards = inventory_manager.get_allocated_cards_count(user.id)
+        payload: Dict[str, Any] = {
+            "success": True,
+            "unchanged": True,
+            "mode": mode,
+            "added_count": 0,
+            "updated_count": 0,
+            **telemetry,
+            "allocated_cards": allocated_cards,
+            "errors": [],
+            "errors_count": 0,
+            "parsed_rows": 0,
+        }
+        if extra_response:
+            payload.update(extra_response)
+        return jsonify(payload)
 
-        csv_content = ""
-        if gdrive_url and gdrive_url.strip():
-            gdrive_url = gdrive_url.strip()
-            try:
-                csv_content = ManaBoxInventoryParser.download_gdrive_csv(gdrive_url)
-                # Persist to user profile for future 1-click syncs
-                user.inventory_gdrive_url = gdrive_url
-                db.session.commit()
-            except InventoryParseError as e:
-                return jsonify({"error": str(e), "errors": []}), 400
-            except Exception as e:
-                logger.error(f"Error downloading CSV from Google Drive: {e}", exc_info=True)
-                return jsonify({"error": f"Failed to download file from Google Drive: {str(e)}", "errors": []}), 400
-        elif "file" in request.files:
-            file_obj = request.files["file"]
-            if file_obj and file_obj.filename:
-                try:
-                    csv_content = file_obj.read().decode("utf-8-sig", errors="replace")
-                except Exception as e:
-                    return jsonify({"error": f"Failed to read uploaded file: {str(e)}"}), 400
-        elif request.is_json:
-            data = request.get_json(silent=True) or {}
-            csv_content = data.get("csv_content", "")
-            mode = data.get("mode", mode)
-        else:
-            csv_content = request.form.get("csv_content", "")
-
-        if not csv_content or not csv_content.strip():
-            return jsonify({"error": "No CSV content, file, or Google Drive link provided for upload."}), 400
+    def _import_csv_for_user(
+        user: User,
+        csv_content: str,
+        mode: str,
+        activity_action: str,
+        source_label: str,
+        extra_response: Optional[Dict[str, Any]] = None,
+        content_hash: Optional[str] = None,
+        is_gdrive_source: bool = False,
+    ):
+        """Parses ManaBox CSV content, imports into user inventory, logs activity, and returns JSON response."""
+        normalized_mode = (mode or "replace").strip().lower()
+        if normalized_mode not in ("replace", "merge"):
+            normalized_mode = "replace"
 
         try:
             parsed = ManaBoxInventoryParser.parse(csv_content)
@@ -7723,8 +7747,11 @@ def create_app(test_config=None):
             import_result = inventory_manager.import_inventory(
                 user_id=user.id,
                 parsed_cards=valid_cards,
-                mode=mode,
+                mode=normalized_mode,
             )
+            if normalized_mode == "replace":
+                user.inventory_gdrive_sha256 = content_hash if is_gdrive_source else None
+                db.session.commit()
         except Exception as e:
             logger.error(f"Error importing collection cards for user {user.id}: {e}", exc_info=True)
             try:
@@ -7735,21 +7762,131 @@ def create_app(test_config=None):
 
         try:
             log_activity(
-                "INVENTORY_IMPORT",
-                details=f"Imported {import_result['added_count'] + import_result['updated_count']} cards ({mode} mode) with {len(errors)} row errors",
+                activity_action,
+                details=f"{source_label}: Imported {import_result['added_count'] + import_result['updated_count']} cards ({normalized_mode} mode) with {len(errors)} row errors",
                 user=user,
             )
         except Exception as e:
-            logger.warning(f"Failed to record inventory import activity log: {e}")
+            logger.warning(f"Failed to record inventory import activity log ({activity_action}): {e}")
 
-        return jsonify({
+        allocated_cards = inventory_manager.get_allocated_cards_count(user.id)
+        payload = {
             "success": True,
+            "unchanged": False,
             **import_result,
-            "gdrive_url": user.inventory_gdrive_url or "",
+            "allocated_cards": allocated_cards,
             "errors": errors,
             "errors_count": len(errors),
             "parsed_rows": parsed.get("total_rows", 0),
-        })
+        }
+        if extra_response:
+            payload.update(extra_response)
+        return jsonify(payload)
+
+    def _run_gdrive_inventory_sync(
+        user: User,
+        gdrive_url: str,
+        mode: str,
+        force: bool = False,
+        activity_action: str = "INVENTORY_GDRIVE_SYNC",
+    ):
+        """Downloads CSV from a Google Drive link, skips DB rewrite if SHA-256 matches, otherwise imports."""
+        normalized_mode = (mode or "replace").strip().lower()
+        if normalized_mode not in ("replace", "merge"):
+            normalized_mode = "replace"
+
+        try:
+            csv_content, content_hash = ManaBoxInventoryParser.download_gdrive_csv_with_hash(gdrive_url)
+        except InventoryParseError as e:
+            return jsonify({"error": str(e), "errors": []}), 400
+        except Exception as e:
+            logger.error(f"Error downloading CSV from Google Drive: {e}", exc_info=True)
+            return jsonify({"error": f"Failed to download file from Google Drive: {str(e)}", "errors": []}), 400
+
+        if user.inventory_gdrive_url != gdrive_url:
+            user.inventory_gdrive_url = gdrive_url
+            db.session.commit()
+
+        if (
+            normalized_mode == "replace"
+            and not force
+            and user.inventory_gdrive_sha256
+            and user.inventory_gdrive_sha256 == content_hash
+        ):
+            return _unchanged_inventory_response(
+                user,
+                normalized_mode,
+                extra_response={"gdrive_url": gdrive_url},
+            )
+
+        return _import_csv_for_user(
+            user=user,
+            csv_content=csv_content,
+            mode=normalized_mode,
+            activity_action=activity_action,
+            source_label="Google Drive Link",
+            extra_response={"gdrive_url": gdrive_url},
+            content_hash=content_hash,
+            is_gdrive_source=True,
+        )
+
+    @app.route("/api/inventory/upload", methods=["POST"])
+    @login_required
+    def api_inventory_upload():
+        """Parses ManaBox CSV and updates user's collection in replace or merge mode."""
+        user = get_current_user()
+        mode = request.form.get("mode", "replace").strip().lower()
+        if mode not in ("replace", "merge"):
+            mode = "replace"
+
+        data = request.get_json(silent=True) or {} if request.is_json else {}
+        gdrive_url = request.form.get("gdrive_url") or data.get("gdrive_url") or request.args.get("gdrive_url")
+        if data.get("mode"):
+            mode = str(data.get("mode")).strip().lower()
+            if mode not in ("replace", "merge"):
+                mode = "replace"
+        force = _parse_bool_flag(
+            request.form.get("force") if "force" in request.form else (
+                data.get("force") if "force" in data else request.args.get("force")
+            )
+        )
+
+        if gdrive_url and str(gdrive_url).strip():
+            return _run_gdrive_inventory_sync(
+                user=user,
+                gdrive_url=str(gdrive_url).strip(),
+                mode=mode,
+                force=force,
+                activity_action="INVENTORY_IMPORT",
+            )
+
+        csv_content = ""
+        source_label = "CSV Upload"
+        if "file" in request.files:
+            file_obj = request.files["file"]
+            if file_obj and file_obj.filename:
+                try:
+                    csv_content = file_obj.read().decode("utf-8-sig", errors="replace")
+                    source_label = f"Local CSV ({file_obj.filename})"
+                except Exception as e:
+                    return jsonify({"error": f"Failed to read uploaded file: {str(e)}"}), 400
+        elif request.is_json:
+            csv_content = data.get("csv_content", "")
+        else:
+            csv_content = request.form.get("csv_content", "")
+
+        if not csv_content or not csv_content.strip():
+            return jsonify({"error": "No CSV content, file, or Google Drive link provided for upload."}), 400
+
+        return _import_csv_for_user(
+            user=user,
+            csv_content=csv_content,
+            mode=mode,
+            activity_action="INVENTORY_IMPORT",
+            source_label=source_label,
+            extra_response={"gdrive_url": user.inventory_gdrive_url or ""},
+            is_gdrive_source=False,
+        )
 
     @app.route("/api/inventory/sync-gdrive", methods=["POST"])
     @login_required
@@ -7761,74 +7898,94 @@ def create_app(test_config=None):
         mode = (data.get("mode") or request.form.get("mode") or "replace").strip().lower()
         if mode not in ("replace", "merge"):
             mode = "replace"
+        force = _parse_bool_flag(
+            data.get("force") if "force" in data else (
+                request.form.get("force") if "force" in request.form else request.args.get("force")
+            )
+        )
 
-        if not gdrive_url or not gdrive_url.strip():
+        if not gdrive_url or not str(gdrive_url).strip():
             return jsonify({
                 "error": "No Google Drive link found. Please provide a Google Drive share link to your ManaBox CSV."
             }), 400
 
-        gdrive_url = gdrive_url.strip()
+        return _run_gdrive_inventory_sync(
+            user=user,
+            gdrive_url=str(gdrive_url).strip(),
+            mode=mode,
+            force=force,
+            activity_action="INVENTORY_GDRIVE_SYNC",
+        )
+
+    @app.route("/api/inventory/import-drive", methods=["POST"])
+    @login_required
+    def api_inventory_import_drive():
+        """Imports a ManaBox CSV or Google Sheet picked via Google Picker (drive.file scope)."""
+        user = get_current_user()
+        data = request.get_json(silent=True) or {}
+        token = str(data.get("access_token") or "").strip()
+        mode = str(data.get("mode") or "replace").strip().lower()
+        if mode not in ("replace", "merge"):
+            mode = "replace"
+        file_id = str(data.get("file_id") or "").strip()
+        file_name = str(data.get("file_name") or "").strip()
+        reuse_last = str(data.get("reuse_last") or "").strip().lower() in ("1", "true", "yes")
+        force = _parse_bool_flag(data.get("force"))
+
+        if reuse_last and not file_id:
+            file_id = (user.inventory_gdrive_file_id or "").strip()
+            if not file_name:
+                file_name = (user.inventory_gdrive_file_name or "").strip()
+
+        if not file_id:
+            return jsonify({"error": "No Google Drive file selected.", "errors": []}), 400
+
+        picker_client_id = app.config.get("GOOGLE_PICKER_CLIENT_ID", "")
+        if not picker_client_id:
+            return jsonify({"error": "Google Drive Picker is not configured on the server.", "errors": []}), 503
+
+        client = DriveClient()
+        try:
+            client.verify_token(token, picker_client_id)
+        except DrivePickerError as e:
+            return jsonify({"error": str(e), "errors": []}), 401
 
         try:
-            csv_content = ManaBoxInventoryParser.download_gdrive_csv(gdrive_url)
-        except InventoryParseError as e:
+            meta = client.get_metadata(file_id, token)
+            csv_content = client.download_csv_text(file_id, meta.get("mimeType"), token)
+        except DrivePickerError as e:
             return jsonify({"error": str(e), "errors": []}), 400
         except Exception as e:
-            logger.error(f"Error downloading CSV from Google Drive: {e}", exc_info=True)
+            logger.error(f"Error downloading file from Google Drive Picker API: {e}", exc_info=True)
             return jsonify({"error": f"Failed to download file from Google Drive: {str(e)}", "errors": []}), 400
 
-        user.inventory_gdrive_url = gdrive_url
+        user.inventory_gdrive_file_id = file_id[:128]
+        user.inventory_gdrive_file_name = (meta.get("name") or file_name or "Drive CSV")[:255]
         db.session.commit()
 
-        try:
-            parsed = ManaBoxInventoryParser.parse(csv_content)
-        except InventoryParseError as e:
-            return jsonify({"error": str(e), "errors": []}), 400
-        except Exception as e:
-            logger.error(f"Error parsing inventory CSV: {e}", exc_info=True)
-            return jsonify({"error": f"CSV parse error: {str(e)}", "errors": []}), 400
+        content_hash = ManaBoxInventoryParser.compute_content_hash(csv_content)
+        extra_resp = {
+            "gdrive_file_id": user.inventory_gdrive_file_id,
+            "gdrive_file_name": user.inventory_gdrive_file_name,
+        }
+        if (
+            mode == "replace"
+            and not force
+            and user.inventory_gdrive_sha256
+            and user.inventory_gdrive_sha256 == content_hash
+        ):
+            return _unchanged_inventory_response(user, mode, extra_response=extra_resp)
 
-        valid_cards = parsed.get("valid_cards", [])
-        errors = parsed.get("errors", [])
-
-        if not valid_cards:
-            return jsonify({
-                "error": "No valid cards could be parsed from the Google Drive CSV file.",
-                "errors": errors,
-                "total_rows": parsed.get("total_rows", 0),
-            }), 400
-
-        try:
-            import_result = inventory_manager.import_inventory(
-                user_id=user.id,
-                parsed_cards=valid_cards,
-                mode=mode,
-            )
-        except Exception as e:
-            logger.error(f"Error importing collection cards from Google Drive for user {user.id}: {e}", exc_info=True)
-            try:
-                db.session.rollback()
-            except Exception:
-                pass
-            return jsonify({"error": f"Failed to persist collection into database: {str(e)}", "errors": []}), 500
-
-        try:
-            log_activity(
-                "INVENTORY_GDRIVE_SYNC",
-                details=f"Synced {import_result['added_count'] + import_result['updated_count']} cards from Google Drive ({mode} mode) with {len(errors)} row errors",
-                user=user,
-            )
-        except Exception as e:
-            logger.warning(f"Failed to record inventory gdrive sync activity log: {e}")
-
-        return jsonify({
-            "success": True,
-            **import_result,
-            "gdrive_url": gdrive_url,
-            "errors": errors,
-            "errors_count": len(errors),
-            "parsed_rows": parsed.get("total_rows", 0),
-        })
+        return _import_csv_for_user(
+            user=user,
+            csv_content=csv_content,
+            mode=mode,
+            activity_action="INVENTORY_GDRIVE_PICKER_IMPORT",
+            source_label=f"Google Drive ({user.inventory_gdrive_file_name})",
+            extra_response=extra_resp,
+            content_hash=content_hash,
+            is_gdrive_source=True,
+        )
 
     @app.route("/api/inventory/card/<int:card_id>", methods=["DELETE"])
     @login_required
@@ -7841,6 +7998,7 @@ def create_app(test_config=None):
 
         card_name = card.name
         db.session.delete(card)
+        user.inventory_gdrive_sha256 = None
         db.session.commit()
         log_activity("INVENTORY_DELETE", details=f"Removed '{card_name}' from collection", user=user)
         return jsonify({"success": True, "message": f"Removed '{card_name}' from your collection."})
@@ -7851,6 +8009,7 @@ def create_app(test_config=None):
         """Clears all inventory cards for the current user."""
         user = get_current_user()
         count = UserInventoryCard.query.filter_by(user_id=user.id).delete()
+        user.inventory_gdrive_sha256 = None
         db.session.commit()
         log_activity("INVENTORY_CLEAR", details=f"Cleared {count} items from collection", user=user)
         return jsonify({"success": True, "message": f"Successfully cleared {count} collection entries."})
@@ -8095,37 +8254,54 @@ def create_app(test_config=None):
             "deck_format": entry.deck_format or ("pauper_commander" if entry.is_pauper_commander else "commander"),
         }
 
-        # Scryfall metadata enrichment
-        try:
-            card_names = [c["name"] for c in cards]
-            scryfall_map, _ = scryfall_provider.get_cards_collection(card_names)
-        except Exception as e:
-            logger.warning(f"Failed to fetch Scryfall metadata for tactics generation: {e}")
-            scryfall_map = {}
-
-        # If combos section, look up EDHREC known combos for grounding if commander exists
+        # Scryfall metadata enrichment + optional EDHREC combo grounding (fetched concurrently)
+        card_names = [c["name"] for c in cards]
+        scryfall_map = {}
         extra_context = ""
+
+        def _fetch_scryfall():
+            res_map, _ = scryfall_provider.get_cards_collection(card_names)
+            return res_map
+
         if section == "combos" and entry.commander_name:
+            current_edhrec_provider = getattr(app, "edhrec_provider", edhrec_provider)
+            current_upgrade_engine = getattr(app, "upgrade_engine", upgrade_engine)
+            commander_name_str = entry.commander_name
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                scry_future = pool.submit(_fetch_scryfall)
+                edh_future = pool.submit(current_edhrec_provider.get_commander_data, commander_name_str)
+
+                try:
+                    scryfall_map = scry_future.result()
+                except Exception as e:
+                    logger.warning(f"Failed to fetch Scryfall metadata for tactics generation: {e}")
+                    scryfall_map = {}
+
+                try:
+                    edh_data = edh_future.result()
+                    if edh_data and edh_data.get("combos"):
+                        eval_res = current_upgrade_engine.evaluate_combos(
+                            combos=edh_data.get("combos", []),
+                            deck_cards=cards,
+                            user_inventory=[],
+                        )
+                        assembled = eval_res.get("assembled", [])
+                        near = eval_res.get("near_combos", [])
+                        if assembled:
+                            as_lines = [f"- {c.get('name', 'Combo')}: cards [{', '.join(c.get('cards', []))}] -> {c.get('results', '')}" for c in assembled[:5]]
+                            extra_context += "Known 100% assembled combos in deck from Commander Spellbook:\n" + "\n".join(as_lines) + "\n"
+                        if near:
+                            nr_lines = [f"- {c.get('name', 'Near Combo')}: has [{', '.join(c.get('cards_in_deck', []))}], needs [{', '.join(c.get('cards_missing', []))}] -> {c.get('results', '')}" for c in near[:5]]
+                            extra_context += "Known near combos missing 1 card from Commander Spellbook:\n" + "\n".join(nr_lines) + "\n"
+                except Exception as e:
+                    logger.info(f"Skipping EDHREC combo grounding for tactics: {e}")
+        else:
             try:
-                current_edhrec_provider = getattr(app, "edhrec_provider", edhrec_provider)
-                current_upgrade_engine = getattr(app, "upgrade_engine", upgrade_engine)
-                edh_data = current_edhrec_provider.get_commander_data(entry.commander_name)
-                if edh_data and edh_data.get("combos"):
-                    eval_res = current_upgrade_engine.evaluate_combos(
-                        combos=edh_data.get("combos", []),
-                        deck_cards=cards,
-                        user_inventory=[],
-                    )
-                    assembled = eval_res.get("assembled", [])
-                    near = eval_res.get("near_combos", [])
-                    if assembled:
-                        as_lines = [f"- {c.get('name', 'Combo')}: cards [{', '.join(c.get('cards', []))}] -> {c.get('results', '')}" for c in assembled[:5]]
-                        extra_context += "Known 100% assembled combos in deck from Commander Spellbook:\n" + "\n".join(as_lines) + "\n"
-                    if near:
-                        nr_lines = [f"- {c.get('name', 'Near Combo')}: has [{', '.join(c.get('cards_in_deck', []))}], needs [{', '.join(c.get('cards_missing', []))}] -> {c.get('results', '')}" for c in near[:5]]
-                        extra_context += "Known near combos missing 1 card from Commander Spellbook:\n" + "\n".join(nr_lines) + "\n"
+                scryfall_map = _fetch_scryfall()
             except Exception as e:
-                logger.info(f"Skipping EDHREC combo grounding for tactics: {e}")
+                logger.warning(f"Failed to fetch Scryfall metadata for tactics generation: {e}")
+                scryfall_map = {}
 
         try:
             analyzer = GeminiAnalyzer(api_key=effective_key, model=model)
@@ -9194,6 +9370,8 @@ if __name__ == "__main__":
     import webbrowser
 
     port = int(os.getenv("PORT", 5050))
+    debug = os.getenv("FLASK_DEBUG", "0").strip().lower() in ("1", "true", "yes")
+    host = os.getenv("HOST", "127.0.0.1" if debug else "0.0.0.0")
     url = f"http://localhost:{port}"
     app = _get_default_app()
 
@@ -9204,10 +9382,9 @@ if __name__ == "__main__":
         except Exception:
             pass
 
-    # When Flask debug mode is active, Werkzeug spawns a child process.
-    # WERKZEUG_RUN_MAIN is set to "true" in the child process, so we only open the browser once.
-    if os.environ.get("WERKZEUG_RUN_MAIN") == "true" or not app.debug:
+    # When Flask debug reloader is active, Werkzeug spawns a child process with WERKZEUG_RUN_MAIN="true".
+    if not debug or os.environ.get("WERKZEUG_RUN_MAIN") == "true":
         threading.Thread(target=_open_browser, daemon=True).start()
 
-    print(f"Starting Chimaera on {url}")
-    app.run(host="0.0.0.0", port=port, debug=True)
+    print(f"Starting Chimaera on {url} (debug={debug}, host={host})")
+    app.run(host=host, port=port, debug=debug, threaded=True, use_reloader=debug)

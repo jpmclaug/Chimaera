@@ -5,6 +5,7 @@ and generates structured row-by-row validation error reports.
 """
 
 import csv
+import hashlib
 import html
 import io
 import logging
@@ -111,7 +112,8 @@ class ManaBoxInventoryParser:
 
         session = requests.Session()
         session.headers.update({
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Chimaera/1.0"
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Chimaera/1.0",
+            "Accept-Encoding": "gzip, deflate",
         })
 
         content_str = None
@@ -124,7 +126,6 @@ class ManaBoxInventoryParser:
             candidate_urls.extend([
                 f"https://drive.usercontent.google.com/download?id={file_id}&export=download&authuser=0&confirm=t",
                 f"https://drive.google.com/uc?export=download&id={file_id}&confirm=t",
-                f"https://docs.google.com/spreadsheets/d/{file_id}/export?format=csv",
             ])
 
             last_err = None
@@ -192,6 +193,17 @@ class ManaBoxInventoryParser:
             raise InventoryParseError("The downloaded Google Drive file is empty.")
 
         return content_str
+
+    @staticmethod
+    def compute_content_hash(csv_content: str) -> str:
+        """Computes a deterministic SHA-256 hex digest of CSV content for unchanged-sync detection."""
+        return hashlib.sha256((csv_content or "").encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def download_gdrive_csv_with_hash(url_or_id: str, timeout: int = 45) -> Tuple[str, str]:
+        """Downloads CSV from Google Drive and returns (csv_content, sha256_hex)."""
+        content = ManaBoxInventoryParser.download_gdrive_csv(url_or_id, timeout=timeout)
+        return content, ManaBoxInventoryParser.compute_content_hash(content)
 
     @staticmethod
     def normalize_card_name(name: str) -> str:

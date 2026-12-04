@@ -12,6 +12,7 @@ from inventory_manager import InventoryManager
 from deck_upgrade_engine import DualTierUpgradeEngine, COMMANDER_BANNED_CARDS, CURATED_UPGRADES
 from providers.scryfall import ScryfallProvider
 from card_classifier import MTGCardClassifier
+from gdrive_picker import DriveClient, DrivePickerError, SHEET_MIME, MAX_DOWNLOAD_BYTES
 
 
 class InventoryAndUpgradeTestSuite(unittest.TestCase):
@@ -662,18 +663,146 @@ class InventoryAndUpgradeTestSuite(unittest.TestCase):
             self.assertEqual(cards[0].name, "Smothering Tithe")
 
     def test_inventory_view_renders_upload_modal(self):
-        """Tests that /inventory renders with valid uploadModal and Google Drive controls."""
+        """Tests that /inventory renders uploadModal with Drive Picker or not-configured notice."""
         self.login_as()
-        resp = self.client.get("/inventory")
-        self.assertEqual(resp.status_code, 200)
-        html_text = resp.get_data(as_text=True)
 
-        # Verify uploadModal is rendered properly as a real tag, not commented out
-        self.assertIn('<div id="uploadModal"', html_text)
-        self.assertIn('id="gdriveUrlInput"', html_text)
-        self.assertIn('id="btnStartUpload"', html_text)
-        self.assertIn('id="dropZone"', html_text)
-        self.assertNotIn('<!-- ====================================================================<div id="uploadModal"', html_text)
+        # 1. Unconfigured state
+        with patch.dict(self.app.config, {
+            "GOOGLE_PICKER_CLIENT_ID": "",
+            "GOOGLE_PICKER_API_KEY": "",
+            "GOOGLE_PICKER_APP_ID": "",
+        }):
+            resp = self.client.get("/inventory")
+            self.assertEqual(resp.status_code, 200)
+            html_text = resp.get_data(as_text=True)
+
+            self.assertIn('<div id="uploadModal"', html_text)
+            self.assertIn('id="driveNotConfiguredNotice"', html_text)
+            self.assertIn('id="btnStartUpload"', html_text)
+            self.assertIn('id="dropZone"', html_text)
+            self.assertNotIn('id="gdriveUrlInput"', html_text)
+            self.assertNotIn('<!-- ====================================================================<div id="uploadModal"', html_text)
+
+        # 2. Configured state
+        with patch.dict(self.app.config, {
+            "GOOGLE_PICKER_CLIENT_ID": "test-client-id.apps.googleusercontent.com",
+            "GOOGLE_PICKER_API_KEY": "test-api-key",
+            "GOOGLE_PICKER_APP_ID": "1234567890",
+        }):
+            resp = self.client.get("/inventory")
+            self.assertEqual(resp.status_code, 200)
+            html_text = resp.get_data(as_text=True)
+
+            self.assertIn('id="btnDrivePicker"', html_text)
+            self.assertIn('https://accounts.google.com/gsi/client', html_text)
+            self.assertIn('https://apis.google.com/js/api.js', html_text)
+            self.assertNotIn('id="gdriveUrlInput"', html_text)
+
+    @patch("gdrive_picker.DriveClient.download_csv_text")
+    @patch("gdrive_picker.DriveClient.get_metadata")
+    @patch("gdrive_picker.DriveClient.verify_token")
+    def test_api_inventory_import_drive_success(self, mock_verify, mock_meta, mock_download):
+        """Tests /api/inventory/import-drive imports cards and persists file_id/file_name without storing token."""
+        user = self.login_as()
+        mock_meta.return_value = {"id": "drive-file-123", "name": "ManaBox_Collection.csv", "mimeType": "text/csv"}
+        mock_download.return_value = "Name,Quantity,Set code\nRhystic Study,1,PCY\n"
+
+        with patch.dict(self.app.config, {"GOOGLE_PICKER_CLIENT_ID": "picker-client-id"}):
+            resp = self.client.post(
+                "/api/inventory/import-drive",
+                json={
+                    "file_id": "drive-file-123",
+                    "file_name": "ManaBox_Collection.csv",
+                    "access_token": "ya29.secret-token-never-saved",
+                    "mode": "replace",
+                },
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["success"])
+        self.assertEqual(data["added_count"], 1)
+        self.assertEqual(data["gdrive_file_id"], "drive-file-123")
+        self.assertEqual(data["gdrive_file_name"], "ManaBox_Collection.csv")
+        mock_verify.assert_called_once_with("ya29.secret-token-never-saved", "picker-client-id")
+
+        with self.app.app_context():
+            db_user = db.session.get(User, user.id)
+            self.assertEqual(db_user.inventory_gdrive_file_id, "drive-file-123")
+            self.assertEqual(db_user.inventory_gdrive_file_name, "ManaBox_Collection.csv")
+            cards = UserInventoryCard.query.filter_by(user_id=user.id).all()
+            self.assertEqual(len(cards), 1)
+            self.assertEqual(cards[0].name, "Rhystic Study")
+
+    @patch("gdrive_picker.DriveClient.verify_token")
+    def test_api_inventory_import_drive_token_error(self, mock_verify):
+        """Tests /api/inventory/import-drive returns 401 when token verification fails."""
+        self.login_as()
+        mock_verify.side_effect = DrivePickerError("Google access token audience mismatch.")
+
+        with patch.dict(self.app.config, {"GOOGLE_PICKER_CLIENT_ID": "picker-client-id"}):
+            resp = self.client.post(
+                "/api/inventory/import-drive",
+                json={"file_id": "drive-file-123", "access_token": "bad-token"},
+            )
+
+        self.assertEqual(resp.status_code, 401)
+        self.assertIn("audience mismatch", resp.get_json()["error"])
+
+    def test_api_inventory_import_drive_reuse_last_no_saved_file(self):
+        """Tests reuse_last=True returns 400 when user has no saved Drive file_id."""
+        user = self.login_as()
+        with self.app.app_context():
+            db_user = db.session.get(User, user.id)
+            db_user.inventory_gdrive_file_id = None
+            db_user.inventory_gdrive_file_name = None
+            db.session.commit()
+
+        with patch.dict(self.app.config, {"GOOGLE_PICKER_CLIENT_ID": "picker-client-id"}):
+            resp = self.client.post(
+                "/api/inventory/import-drive",
+                json={"reuse_last": True, "access_token": "ya29.tok"},
+            )
+
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("No Google Drive file selected", resp.get_json()["error"])
+
+    @patch("gdrive_picker.DriveClient.download_csv_text")
+    @patch("gdrive_picker.DriveClient.get_metadata")
+    @patch("gdrive_picker.DriveClient.verify_token")
+    def test_api_inventory_import_drive_reuse_last_success(self, mock_verify, mock_meta, mock_download):
+        """Tests reuse_last=True uses the saved inventory_gdrive_file_id."""
+        user = self.login_as()
+        with self.app.app_context():
+            db_user = db.session.get(User, user.id)
+            db_user.inventory_gdrive_file_id = "saved-drive-id-999"
+            db_user.inventory_gdrive_file_name = "Saved.csv"
+            db.session.commit()
+
+        mock_meta.return_value = {"id": "saved-drive-id-999", "name": "Saved.csv", "mimeType": "text/csv"}
+        mock_download.return_value = "Name,Quantity,Set code\nCyclonic Rift,1,RTR\n"
+
+        with patch.dict(self.app.config, {"GOOGLE_PICKER_CLIENT_ID": "picker-client-id"}):
+            resp = self.client.post(
+                "/api/inventory/import-drive",
+                json={"reuse_last": True, "access_token": "ya29.tok", "mode": "replace"},
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["success"])
+        self.assertEqual(data["added_count"], 1)
+        mock_meta.assert_called_once_with("saved-drive-id-999", "ya29.tok")
+
+    def test_api_inventory_import_drive_unconfigured(self):
+        """Tests /api/inventory/import-drive returns 503 when picker client ID is not configured."""
+        self.login_as()
+        with patch.dict(self.app.config, {"GOOGLE_PICKER_CLIENT_ID": ""}):
+            resp = self.client.post(
+                "/api/inventory/import-drive",
+                json={"file_id": "drive-file-123", "access_token": "ya29.tok"},
+            )
+        self.assertEqual(resp.status_code, 503)
 
     def test_api_deck_add_card(self):
         """Tests tactical direct card addition to a deck via POST /api/deck/<id>/add-card."""
@@ -1385,6 +1514,310 @@ class InventoryAndUpgradeTestSuite(unittest.TestCase):
         self.assertIn("Bad Creature A", cuts)
         self.assertIn("Bad Creature B", cuts)
         self.assertIn("Bad Creature C", cuts)
+
+
+class DriveClientTestSuite(unittest.TestCase):
+    """Unit tests for gdrive_picker.DriveClient HTTP calls and error handling."""
+
+    def test_verify_token_success_and_failures(self):
+        session = MagicMock()
+        client = DriveClient(session=session)
+
+        # Missing token
+        with self.assertRaises(DrivePickerError):
+            client.verify_token("", "client-1")
+
+        # Non-200 response
+        bad_resp = MagicMock(status_code=400)
+        session.get.return_value = bad_resp
+        with self.assertRaises(DrivePickerError):
+            client.verify_token("tok", "client-1")
+
+        # Audience mismatch
+        mismatch_resp = MagicMock(status_code=200)
+        mismatch_resp.json.return_value = {"aud": "other-client"}
+        session.get.return_value = mismatch_resp
+        with self.assertRaises(DrivePickerError):
+            client.verify_token("tok", "client-1")
+
+        # Success
+        ok_resp = MagicMock(status_code=200)
+        ok_resp.json.return_value = {"aud": "client-1"}
+        session.get.return_value = ok_resp
+        client.verify_token("tok", "client-1")
+
+    def test_get_metadata_error_mapping(self):
+        session = MagicMock()
+        client = DriveClient(session=session)
+
+        session.get.return_value = MagicMock(status_code=404)
+        with self.assertRaises(DrivePickerError) as ctx404:
+            client.get_metadata("f1", "tok")
+        self.assertIn("not found", str(ctx404.exception).lower())
+
+        session.get.return_value = MagicMock(status_code=403)
+        with self.assertRaises(DrivePickerError) as ctx403:
+            client.get_metadata("f1", "tok")
+        self.assertIn("permission denied", str(ctx403.exception).lower())
+
+        ok_resp = MagicMock(status_code=200)
+        ok_resp.json.return_value = {"id": "f1", "name": "deck.csv", "mimeType": "text/csv"}
+        session.get.return_value = ok_resp
+        self.assertEqual(client.get_metadata("f1", "tok")["name"], "deck.csv")
+
+    def test_download_csv_text_csv_and_sheet_and_size_cap(self):
+        session = MagicMock()
+        client = DriveClient(session=session)
+
+        # Regular CSV uses ?alt=media
+        csv_resp = MagicMock(status_code=200)
+        csv_resp.iter_content.return_value = [b"\xef\xbb\xbfName,Quantity\n", b"Sol Ring,1\n"]
+        csv_resp.__enter__ = MagicMock(return_value=csv_resp)
+        csv_resp.__exit__ = MagicMock(return_value=False)
+        session.get.return_value = csv_resp
+
+        text = client.download_csv_text("file-1", "text/csv", "tok")
+        self.assertEqual(text, "Name,Quantity\nSol Ring,1\n")
+        self.assertEqual(session.get.call_args.kwargs["params"], {"alt": "media"})
+        self.assertTrue(session.get.call_args.args[0].endswith("/files/file-1"))
+
+        # Google Sheet uses /export?mimeType=text/csv
+        sheet_resp = MagicMock(status_code=200)
+        sheet_resp.iter_content.return_value = [b"Name,Quantity\nCommand Tower,1\n"]
+        sheet_resp.__enter__ = MagicMock(return_value=sheet_resp)
+        sheet_resp.__exit__ = MagicMock(return_value=False)
+        session.get.return_value = sheet_resp
+
+        sheet_text = client.download_csv_text("sheet-1", SHEET_MIME, "tok")
+        self.assertEqual(sheet_text, "Name,Quantity\nCommand Tower,1\n")
+        self.assertEqual(session.get.call_args.kwargs["params"], {"mimeType": "text/csv"})
+        self.assertTrue(session.get.call_args.args[0].endswith("/files/sheet-1/export"))
+
+        # Sheet 403 gives 10 MB export hint
+        sheet_403 = MagicMock(status_code=403)
+        sheet_403.__enter__ = MagicMock(return_value=sheet_403)
+        sheet_403.__exit__ = MagicMock(return_value=False)
+        session.get.return_value = sheet_403
+        with self.assertRaises(DrivePickerError) as ctx_sheet:
+            client.download_csv_text("sheet-1", SHEET_MIME, "tok")
+        self.assertIn("10 MB", str(ctx_sheet.exception))
+
+        # Size cap enforcement
+        big_resp = MagicMock(status_code=200)
+        big_resp.iter_content.return_value = [b"x" * (MAX_DOWNLOAD_BYTES + 1)]
+        big_resp.__enter__ = MagicMock(return_value=big_resp)
+        big_resp.__exit__ = MagicMock(return_value=False)
+        session.get.return_value = big_resp
+        with self.assertRaises(DrivePickerError) as ctx_big:
+            client.download_csv_text("file-1", "text/csv", "tok")
+        self.assertIn("maximum allowed size", str(ctx_big.exception).lower())
+
+
+class InventoryOptimizationTestSuite(unittest.TestCase):
+    """Tests for Phase 2 Drive SHA-256 hash-skip, allocation cache invalidation, and SQLite migrations."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = create_app({
+            "TESTING": True,
+            "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
+            "SQLALCHEMY_ENGINE_OPTIONS": {},
+            "DISCORD_WEBHOOK_URL": "",
+            "ADMIN_EMAIL": "jpmclaug@gmail.com",
+        })
+        cls.client = cls.app.test_client()
+        with cls.app.app_context():
+            db.create_all()
+
+    def _login(self, email="opt_tester@chimera.local"):
+        with self.app.app_context():
+            allowed = AllowedEmail.get_by_email(email)
+            if not allowed:
+                db.session.add(AllowedEmail(email=email, is_admin=False, notes="Opt Test", added_by="TestSuite"))
+                db.session.commit()
+            user = User.query.filter_by(email=email).first()
+            if not user:
+                user = User(email=email, name="OptTester", is_active=True)
+                db.session.add(user)
+                db.session.commit()
+            user.inventory_gdrive_url = None
+            user.inventory_gdrive_file_id = None
+            user.inventory_gdrive_file_name = None
+            user.inventory_gdrive_sha256 = None
+            db.session.commit()
+            with self.client.session_transaction() as sess:
+                sess["user_id"] = user.id
+                sess["user_email"] = user.email
+                sess["is_admin"] = False
+            return user
+
+    def setUp(self):
+        with self.app.app_context():
+            UserInventoryCard.query.delete()
+            DeckAnalysis.query.delete()
+            db.session.commit()
+
+    @patch("inventory_parser.ManaBoxInventoryParser.download_gdrive_csv")
+    def test_sync_gdrive_hash_skip_force_and_invalidation(self, mock_download):
+        """Identical Drive CSV skips DB rewrite; force=True, local upload, delete, and clear invalidate hash."""
+        user = self._login()
+        gdrive_url = "https://drive.google.com/file/d/hash-skip-test-1234567890123456/view"
+        sample_csv = "Name,Quantity,Set code\nSol Ring,2,C21\nRhystic Study,1,PCY\n"
+        mock_download.return_value = sample_csv
+
+        # 1. First sync imports all rows and records SHA-256
+        r1 = self.client.post("/api/inventory/sync-gdrive", json={"gdrive_url": gdrive_url, "mode": "replace"})
+        self.assertEqual(r1.status_code, 200)
+        d1 = r1.get_json()
+        self.assertTrue(d1["success"])
+        self.assertFalse(d1["unchanged"])
+        self.assertEqual(d1["added_count"], 2)
+
+        with self.app.app_context():
+            db_user = db.session.get(User, user.id)
+            self.assertEqual(db_user.inventory_gdrive_sha256, ManaBoxInventoryParser.compute_content_hash(sample_csv))
+
+        # 2. Second sync with identical content skips import
+        with patch("inventory_manager.InventoryManager.import_inventory") as mock_import:
+            r2 = self.client.post("/api/inventory/sync-gdrive", json={"mode": "replace"})
+            self.assertEqual(r2.status_code, 200)
+            d2 = r2.get_json()
+            self.assertTrue(d2["success"])
+            self.assertTrue(d2["unchanged"])
+            self.assertEqual(d2["added_count"], 0)
+            self.assertEqual(d2["total_cards"], 3)
+            mock_import.assert_not_called()
+
+        # 3. force=True bypasses hash-skip and re-imports
+        r3 = self.client.post("/api/inventory/sync-gdrive", json={"mode": "replace", "force": True})
+        self.assertEqual(r3.status_code, 200)
+        d3 = r3.get_json()
+        self.assertFalse(d3["unchanged"])
+        self.assertEqual(d3["added_count"], 2)
+
+        # 4. Local replace upload clears SHA-256 so next Drive sync re-imports
+        r4 = self.client.post("/api/inventory/upload", json={"csv_content": "Name,Quantity\nForest,1\n", "mode": "replace"})
+        self.assertEqual(r4.status_code, 200)
+        with self.app.app_context():
+            self.assertIsNone(db.session.get(User, user.id).inventory_gdrive_sha256)
+
+        r5 = self.client.post("/api/inventory/sync-gdrive", json={"mode": "replace"})
+        self.assertEqual(r5.status_code, 200)
+        self.assertFalse(r5.get_json()["unchanged"])
+
+        # 5. Deleting a card or clearing inventory clears SHA-256
+        with self.app.app_context():
+            card = UserInventoryCard.query.filter_by(user_id=user.id).first()
+            cid = card.id
+        r_del = self.client.delete(f"/api/inventory/card/{cid}")
+        self.assertEqual(r_del.status_code, 200)
+        with self.app.app_context():
+            self.assertIsNone(db.session.get(User, user.id).inventory_gdrive_sha256)
+
+        # Re-sync to repopulate hash, then test /api/inventory/clear
+        r6 = self.client.post("/api/inventory/sync-gdrive", json={"mode": "replace"})
+        self.assertFalse(r6.get_json()["unchanged"])
+        r_clr = self.client.post("/api/inventory/clear")
+        self.assertEqual(r_clr.status_code, 200)
+        with self.app.app_context():
+            self.assertIsNone(db.session.get(User, user.id).inventory_gdrive_sha256)
+
+    @patch("gdrive_picker.DriveClient.download_csv_text")
+    @patch("gdrive_picker.DriveClient.get_metadata")
+    @patch("gdrive_picker.DriveClient.verify_token")
+    def test_import_drive_picker_hash_skip_and_force(self, mock_verify, mock_meta, mock_download):
+        """Google Picker /api/inventory/import-drive skips unchanged CSV and respects force=True."""
+        self._login()
+        mock_meta.return_value = {"id": "picker-id-1", "name": "Vault.csv", "mimeType": "text/csv"}
+        mock_download.return_value = "Name,Quantity,Set code\nArcane Signet,1,ELD\n"
+
+        with patch.dict(self.app.config, {"GOOGLE_PICKER_CLIENT_ID": "picker-client-id"}):
+            r1 = self.client.post(
+                "/api/inventory/import-drive",
+                json={"file_id": "picker-id-1", "access_token": "tok", "mode": "replace"},
+            )
+            self.assertEqual(r1.status_code, 200)
+            self.assertFalse(r1.get_json()["unchanged"])
+            self.assertEqual(r1.get_json()["added_count"], 1)
+
+            with patch("inventory_manager.InventoryManager.import_inventory") as mock_import:
+                r2 = self.client.post(
+                    "/api/inventory/import-drive",
+                    json={"reuse_last": True, "access_token": "tok", "mode": "replace"},
+                )
+                self.assertEqual(r2.status_code, 200)
+                self.assertTrue(r2.get_json()["unchanged"])
+                mock_import.assert_not_called()
+
+            r3 = self.client.post(
+                "/api/inventory/import-drive",
+                json={"reuse_last": True, "access_token": "tok", "mode": "replace", "force": True},
+            )
+            self.assertEqual(r3.status_code, 200)
+            self.assertFalse(r3.get_json()["unchanged"])
+            self.assertEqual(r3.get_json()["added_count"], 1)
+
+    def test_allocation_cache_invalidation_on_deck_change(self):
+        """Per-process allocation cache invalidates automatically when deck cards_data/updated_at changes."""
+        user = self._login()
+        manager = InventoryManager()
+
+        with self.app.app_context():
+            deck = DeckAnalysis(
+                user_id=user.id,
+                deck_name="Cache Deck",
+                commander_name="Atraxa",
+                cards_data=json.dumps([{"name": "Sol Ring", "quantity": 1}]),
+            )
+            db.session.add(deck)
+            db.session.commit()
+
+            alloc1 = manager.get_user_card_allocations(user.id)
+            self.assertIn("sol ring", alloc1)
+            self.assertNotIn("arcane signet", alloc1)
+
+            # Second call with same deck fingerprint hits cache
+            with patch.object(DeckAnalysis, "get_parsed_cards", side_effect=AssertionError("Should hit cache")):
+                alloc_cached = manager.get_user_card_allocations(user.id)
+                self.assertIn("sol ring", alloc_cached)
+
+            # Mutate deck cards -> fingerprint changes -> cache invalidates cleanly
+            deck.cards_data = json.dumps([
+                {"name": "Sol Ring", "quantity": 1},
+                {"name": "Arcane Signet", "quantity": 1},
+            ])
+            db.session.commit()
+
+            alloc2 = manager.get_user_card_allocations(user.id)
+            self.assertIn("arcane signet", alloc2)
+            self.assertEqual(alloc2["arcane signet"]["total_allocated"], 1)
+
+    def test_sqlite_migration_idempotent_sha256_and_index(self):
+        """create_app/_migrate_db_schema idempotently creates inventory_gdrive_sha256 and idx_inventory_user_lname."""
+        import tempfile
+        import os
+
+        fd, db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        try:
+            uri = f"sqlite:///{db_path}"
+            app1 = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": uri, "SQLALCHEMY_ENGINE_OPTIONS": {}})
+            # Re-run create_app on same SQLite file to verify idempotency
+            app2 = create_app({"TESTING": True, "SQLALCHEMY_DATABASE_URI": uri, "SQLALCHEMY_ENGINE_OPTIONS": {}})
+            with app2.app_context():
+                user_cols = [r[1] for r in db.session.execute(db.text("PRAGMA table_info(user)")).fetchall()]
+                self.assertIn("inventory_gdrive_sha256", user_cols)
+                idx_rows = db.session.execute(db.text("PRAGMA index_list(user_inventory_card)")).fetchall()
+                idx_names = [r[1] for r in idx_rows]
+                self.assertIn("idx_inventory_user_lname", idx_names)
+                db.engine.dispose()
+            with app1.app_context():
+                db.engine.dispose()
+        finally:
+            try:
+                os.remove(db_path)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":
