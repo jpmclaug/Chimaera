@@ -107,11 +107,15 @@ async function openDrivePicker() {
         driveAccessToken = token;
         const view = new google.picker.DocsView(google.picker.ViewId.DOCS)
             .setMimeTypes('text/csv,application/vnd.ms-excel,text/plain,application/vnd.google-apps.spreadsheet');
+        const pickerWidth = Math.max(300, Math.min(window.innerWidth - 16, 1051));
+        const pickerHeight = Math.max(400, Math.min(window.innerHeight - 32, 650));
         const picker = new google.picker.PickerBuilder()
             .addView(view)
             .setOAuthToken(token)
             .setDeveloperKey(cfg.apiKey)
             .setAppId(cfg.appId)
+            .setOrigin(window.location.origin)
+            .setSize(pickerWidth, pickerHeight)
             .setCallback((data) => {
                 if (data.action === google.picker.Action.PICKED && data.docs && data.docs.length) {
                     setPickedDriveFile(data.docs[0]);
