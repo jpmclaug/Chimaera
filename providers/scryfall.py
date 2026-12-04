@@ -743,6 +743,7 @@ class ScryfallProvider:
                     formatted_prints.append({
                         "id": card.get("id"),
                         "name": card.get("name"),
+                        "flavor_name": card.get("flavor_name"),
                         "set_code": card.get("set", "").upper(),
                         "set_name": card.get("set_name", ""),
                         "collector_number": card.get("collector_number", ""),
@@ -827,9 +828,18 @@ class ScryfallProvider:
             "product_url": purchase_url,
         }
 
-    def get_cheapest_tcgplayer_price(self, card_name: str, finish: str = "nonfoil") -> dict | None:
+    def get_cheapest_tcgplayer_price(
+        self,
+        card_name: str,
+        finish: str = "nonfoil",
+        exclude_reskins: bool = True,
+    ) -> dict | None:
         """
         Finds the lowest TCGplayer market price across all printings/versions of a card.
+        When exclude_reskins is True (default), Universes Beyond / Secret Lair reskin
+        printings (those with a Scryfall `flavor_name`, such as Star Trek Stardates
+        'Khan, Engineered Evil' for Sheoldred, the Apocalypse) are excluded from the
+        baseline unless no regular printing has a valid price.
         """
         if not card_name:
             return None
@@ -837,7 +847,10 @@ class ScryfallProvider:
         prints = self.search_card_prints(card_name)
         finish = (finish or "nonfoil").lower()
 
+        reskin_set_codes = {"SDS"}
+
         valid_prints = []
+        non_reskin_prints = []
         for p in prints:
             prices = p.get("prices", {})
             price_val = None
@@ -863,19 +876,26 @@ class ScryfallProvider:
                 try:
                     num_p = float(price_val)
                     if num_p > 0:
-                        valid_prints.append({
+                        entry = {
                             "print": p,
                             "price": num_p,
-                        })
+                        }
+                        valid_prints.append(entry)
+                        is_reskin = bool(p.get("flavor_name")) or (
+                            (p.get("set_code") or "").upper() in reskin_set_codes
+                        )
+                        if not is_reskin:
+                            non_reskin_prints.append(entry)
                 except (ValueError, TypeError):
                     pass
 
         encoded_name = urllib.parse.quote(card_name)
         search_fallback_url = f"https://www.tcgplayer.com/search/magic/product?q={encoded_name}"
 
-        if valid_prints:
-            valid_prints.sort(key=lambda x: x["price"])
-            best = valid_prints[0]
+        pool = non_reskin_prints if (exclude_reskins and non_reskin_prints) else valid_prints
+        if pool:
+            pool.sort(key=lambda x: x["price"])
+            best = pool[0]
             best_print = best["print"]
             purchase_url = best_print.get("tcgplayer_url") or search_fallback_url
             set_tag = best_print.get("set_code", "").upper()

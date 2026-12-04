@@ -65,6 +65,31 @@ UNIVERSES_WITHIN_ALIASES: Dict[str, str] = {
 
 
 
+RESKIN_SET_MARKERS: Tuple[str, ...] = (
+    "star trek",
+)
+
+
+def is_reskin_tcg_product(prod: Dict[str, Any]) -> bool:
+    """
+    Returns True if a TCGplayer product dict represents a Universes Beyond / Secret Lair
+    reskin printing (e.g., 'Khan, Engineered Evil - Sheoldred, the Apocalypse (Borderless)'
+    in 'Star Trek: Stardates') that should be ignored when evaluating regular printings.
+    """
+    if not isinstance(prod, dict):
+        return False
+    set_name = str(prod.get("setName") or "").strip().lower()
+    if set_name and any(marker in set_name for marker in RESKIN_SET_MARKERS):
+        return True
+    prod_name = str(prod.get("productName") or "").strip()
+    # Reskin products on TCGplayer use '<Flavor Name> - <Canonical Name> (<Treatment>)'
+    if " - " in prod_name:
+        left, right = prod_name.split(" - ", 1)
+        if left.strip() and right.strip():
+            return True
+    return False
+
+
 class TCGplayerLotProvider:
     """
     Scans TCGplayer marketplace listings to discover single sellers holding
@@ -241,7 +266,29 @@ class TCGplayerLotProvider:
         if not data or not data.get("results"):
             return []
 
-        products = data["results"][0].get("results", [])
+        products = [
+            p for p in data["results"][0].get("results", [])
+            if not is_reskin_tcg_product(p)
+        ]
+        if not products:
+            return []
+
+        # Guard against a stale reskin-poisoned anchor_market_price (e.g. $67.58 Star Trek reskin)
+        # clamping regular non-reskin printings ($103+) down.
+        non_reskin_markets = []
+        for p in products:
+            try:
+                mp = float(p.get("marketPrice") or 0.0)
+                if mp > 0:
+                    non_reskin_markets.append(mp)
+            except (ValueError, TypeError):
+                pass
+        effective_anchor_baseline = anchor_market_price
+        if non_reskin_markets and anchor_market_price and anchor_market_price > 0:
+            min_non_reskin_market = min(non_reskin_markets)
+            if anchor_market_price < min_non_reskin_market * 0.75:
+                effective_anchor_baseline = min_non_reskin_market
+
         candidates = []
         seen_sellers: Set[str] = set()
         deep_listing_fetches = 0
@@ -301,7 +348,7 @@ class TCGplayerLotProvider:
                     market_price=prod_m_price,
                     target_price=anchor_target_price,
                     tolerance_mode=tolerance_mode,
-                    baseline_cheapest_market=anchor_market_price,
+                    baseline_cheapest_market=effective_anchor_baseline,
                 )
 
                 if qualifies:
@@ -323,7 +370,7 @@ class TCGplayerLotProvider:
                             "printing": listing.get("printing", "Normal"),
                             "quantity": int(listing.get("quantity", 1)),
                             "marketPrice": prod_m_price,
-                            "baseMarketPrice": anchor_market_price or prod_m_price,
+                            "baseMarketPrice": effective_anchor_baseline or prod_m_price,
                             "priceLabel": label,
                             "deltaPct": delta_pct,
                         },
@@ -488,6 +535,8 @@ class TCGplayerLotProvider:
         seller_frequency: Dict[str, Dict[str, Any]] = {}
 
         for prod in products:
+            if is_reskin_tcg_product(prod):
+                continue
             for listing in prod.get("listings", []):
                 s_key = listing.get("sellerKey")
                 if not s_key:
@@ -825,6 +874,8 @@ class TCGplayerLotProvider:
             # and resolving Universes Within / parenthetical aliases)
             products_by_card: Dict[str, List[dict]] = {}
             for prod in products:
+                if is_reskin_tcg_product(prod):
+                    continue
                 prod_name = prod.get("productName", "")
                 norm_name = card_identity_key(prod_name)
                 if norm_name and norm_name in item_by_name:

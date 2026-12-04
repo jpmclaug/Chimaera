@@ -754,3 +754,117 @@ def test_borderless_showcase_and_dain_anchor_and_lot_matching(lot_provider):
     assert matched_names == {"Dáin's Company", "Dáin Ironfoot", "Dress Down"}
     assert "productName=Dain%27s+Company" in seller["multiCardSearchUrl"]
     assert "Borderless" not in seller["multiCardSearchUrl"]
+
+
+def test_is_reskin_tcg_product():
+    from providers.tcgplayer_lots import is_reskin_tcg_product
+
+    assert is_reskin_tcg_product({
+        "productName": "Khan, Engineered Evil - Sheoldred, the Apocalypse (Borderless)",
+        "setName": "Star Trek: Stardates",
+    }) is True
+    assert is_reskin_tcg_product({
+        "productName": "Sheoldred, the Apocalypse",
+        "setName": "Star Trek: Stardates",
+    }) is True
+    assert is_reskin_tcg_product({
+        "productName": "Sheoldred, the Apocalypse",
+        "setName": "Dominaria United",
+    }) is False
+    assert is_reskin_tcg_product({
+        "productName": "Sheoldred, the Apocalypse (Showcase)",
+        "setName": "Dominaria United",
+    }) is False
+    assert is_reskin_tcg_product({
+        "productName": "Jin-Gitaxias, Core Augur",
+        "setName": "New Phyrexia",
+    }) is False
+
+
+def test_discover_sellers_for_anchor_ignores_reskin_and_stale_baseline(lot_provider):
+    """
+    Ensures Star Trek reskin products are filtered out and a stale reskin-poisoned
+    anchor_market_price ($67.58) does not clamp regular DMU Sheoldred ($104.31) down.
+    """
+    def fake_post(url, payload, timeout=12.0):
+        if "/listings" in url:
+            if "706216" in url:
+                return {"results": [{"results": [{"sellerKey": "reskin_seller", "sellerName": "Trek Cards", "price": 60.0, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"}]}]}
+            return {"results": [{"results": [{"sellerKey": "dmu_seller", "sellerName": "DMU Singles", "price": 98.0, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"}]}]}
+
+        return {
+            "results": [
+                {
+                    "results": [
+                        {
+                            "productId": 706216,
+                            "productName": "Khan, Engineered Evil - Sheoldred, the Apocalypse (Borderless)",
+                            "setName": "Star Trek: Stardates",
+                            "marketPrice": 67.97,
+                            "listings": [],
+                        },
+                        {
+                            "productId": 282800,
+                            "productName": "Sheoldred, the Apocalypse",
+                            "setName": "Dominaria United",
+                            "marketPrice": 104.31,
+                            "listings": [],
+                        },
+                    ]
+                }
+            ]
+        }
+
+    with patch.object(lot_provider, "_post_json", side_effect=fake_post):
+        candidates = lot_provider._discover_sellers_for_anchor(
+            anchor_card_name="Sheoldred, the Apocalypse",
+            anchor_target_price=None,
+            anchor_market_price=67.58,
+            tolerance_mode="decent_10",
+        )
+
+    assert len(candidates) == 1
+    assert candidates[0]["sellerKey"] == "dmu_seller"
+    assert candidates[0]["anchorListing"]["productId"] == 282800
+    assert candidates[0]["anchorListing"]["baseMarketPrice"] == 104.31
+
+
+def test_scryfall_cheapest_price_excludes_reskins():
+    from providers.scryfall import ScryfallProvider
+
+    sf = ScryfallProvider()
+    mock_prints = [
+        {
+            "id": "sds-1",
+            "name": "Sheoldred, the Apocalypse",
+            "flavor_name": "Khan, Engineered Evil",
+            "set_code": "SDS",
+            "set_name": "Stardates",
+            "prices": {"usd": "67.58", "usd_foil": None, "usd_etched": None},
+            "tcgplayer_url": "https://www.tcgplayer.com/product/706216",
+        },
+        {
+            "id": "dmu-1",
+            "name": "Sheoldred, the Apocalypse",
+            "flavor_name": None,
+            "set_code": "DMU",
+            "set_name": "Dominaria United",
+            "prices": {"usd": "104.50", "usd_foil": None, "usd_etched": None},
+            "tcgplayer_url": "https://www.tcgplayer.com/product/282800",
+        },
+    ]
+
+    with patch.object(sf, "search_card_prints", return_value=mock_prints):
+        res = sf.get_cheapest_tcgplayer_price("Sheoldred, the Apocalypse", finish="nonfoil")
+        assert res is not None
+        assert res["price"] == 104.50
+        assert "DMU" in res["condition"]
+
+        # When exclude_reskins=False, reskin is allowed
+        res_with_reskin = sf.get_cheapest_tcgplayer_price(
+            "Sheoldred, the Apocalypse", finish="nonfoil", exclude_reskins=False
+        )
+        assert res_with_reskin is not None
+        assert res_with_reskin["price"] == 67.58
+        assert "SDS" in res_with_reskin["condition"]
+
