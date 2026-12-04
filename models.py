@@ -1335,7 +1335,7 @@ class DeckAnalysis(db.Model):
     upgrades_json = deferred(db.Column(db.Text, nullable=True), group="ai_blobs")  # JSON string of dual-tier upgrade recommendations & cuts
     tactics_json = deferred(db.Column(db.Text, nullable=True), group="ai_blobs")  # JSON string of per-section Gemini Commander Tactics & fingerprints
     tactics_fingerprints = db.Column(db.Text, nullable=True)  # JSON mapping {"section_name": "decklist_fingerprint"}
-    model_used = db.Column(db.String(100), default="gemini-3.8-flash")
+    model_used = db.Column(db.String(100), default="gemini-4-hydrogen")
 
     # Lightweight length properties loaded with the row to avoid fetching blobs for flags
     _analysis_len = column_property(func.coalesce(func.length(analysis_json.expression), 0))
@@ -1880,7 +1880,7 @@ class SecretLairAnalysis(db.Model):
     banner_image = db.Column(db.Text, nullable=True)
     drops_data = db.Column(db.Text, nullable=True)  # JSON string of parsed drops, cards, and Scryfall valuations
     analysis_json = db.Column(db.Text, nullable=True)  # JSON string of Gemini tactical analysis and recommendations
-    model_used = db.Column(db.String(100), default="gemini-3.8-flash")
+    model_used = db.Column(db.String(100), default="gemini-4-hydrogen")
     target_deck_ids = db.Column(db.String(255), nullable=True)  # Comma-separated deck IDs evaluated
     created_at = db.Column(db.DateTime, default=utc_now, index=True)
     updated_at = db.Column(db.DateTime, default=utc_now, onupdate=utc_now)
@@ -1943,7 +1943,7 @@ class CardAddAnalysis(db.Model):
     input_text = db.Column(db.Text, nullable=True)
     cards_data = db.Column(db.Text, nullable=True)  # JSON string of parsed and enriched candidate cards
     analysis_json = db.Column(db.Text, nullable=True)  # JSON string of full analysis output (matrix, breakdowns, etc.)
-    model_used = db.Column(db.String(100), default="gemini-3.8-flash")
+    model_used = db.Column(db.String(100), default="gemini-4-hydrogen")
     target_deck_ids = db.Column(db.String(255), nullable=True)  # Comma-separated deck IDs evaluated
     created_at = db.Column(db.DateTime, default=utc_now, index=True)
     updated_at = db.Column(db.DateTime, default=utc_now, onupdate=utc_now)

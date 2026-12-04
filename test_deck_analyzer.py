@@ -550,33 +550,53 @@ class TestDeckAnalyzerRoutes(unittest.TestCase):
         self.assertEqual(parsed["cards"][1]["section"], "mainboard")
 
     def test_gemini_models_and_selection(self):
-        """Verifies GeminiAnalyzer, get_model_for_task, and endpoints strictly support only 3.8 Flash and 3.5 Flash-Lite."""
-        from gemini_analyzer import get_model_for_task
-        self.assertEqual(get_model_for_task("deck_analysis"), "gemini-3.8-flash")
+        """Verifies GeminiAnalyzer, get_model_for_task, and endpoints strictly support only Gemini 4 Hydrogen and 3.5 Flash-Lite."""
+        from gemini_analyzer import get_model_for_task, get_thinking_level_for_task
+        self.assertEqual(get_model_for_task("deck_analysis"), "gemini-4-hydrogen")
+        self.assertEqual(get_model_for_task("deck_tactics"), "gemini-4-hydrogen")
+        self.assertEqual(get_model_for_task("fleet_synergy"), "gemini-4-hydrogen")
+        self.assertEqual(get_model_for_task("card_ratings"), "gemini-3.5-flash-lite")
         self.assertEqual(get_model_for_task("card_evaluation"), "gemini-3.5-flash-lite")
         self.assertEqual(get_model_for_task("data_extraction"), "gemini-3.5-flash-lite")
         self.assertEqual(get_model_for_task("api_test"), "gemini-3.5-flash-lite")
         self.assertEqual(get_model_for_task("deck_analysis", preferred_model="gemini-3.5-flash-lite"), "gemini-3.5-flash-lite")
-        self.assertEqual(get_model_for_task("deck_analysis", preferred_model="gemini-3.7-flash"), "gemini-3.8-flash")
+        self.assertEqual(get_model_for_task("deck_analysis", preferred_model="gemini-3.7-flash"), "gemini-4-hydrogen")
+        self.assertEqual(get_model_for_task("deck_analysis", preferred_model="gemini-3.8-flash"), "gemini-4-hydrogen")
         self.assertEqual(get_model_for_task("card_evaluation", preferred_model="auto"), "gemini-3.5-flash-lite")
 
+        self.assertEqual(get_thinking_level_for_task("gemini-4-hydrogen", "deck_analysis"), "medium")
+        self.assertEqual(get_thinking_level_for_task("gemini-4-hydrogen", "deck_tactics"), "medium")
+        self.assertEqual(get_thinking_level_for_task("gemini-4-hydrogen", "fleet_synergy"), "medium")
+        self.assertEqual(get_thinking_level_for_task("gemini-4-hydrogen", "card_evaluation"), "low")
+        self.assertEqual(get_thinking_level_for_task("gemini-4-hydrogen", "api_test"), "low")
+        self.assertEqual(get_thinking_level_for_task("gemini-3.5-flash-lite", "api_test"), "minimal")
+        self.assertEqual(get_thinking_level_for_task("gemini-3.5-flash-lite", "data_extraction"), "minimal")
+        self.assertEqual(get_thinking_level_for_task("gemini-3.5-flash-lite", "card_ratings"), "minimal")
+        self.assertEqual(get_thinking_level_for_task("gemini-3.5-flash-lite", "card_evaluation"), "low")
+
         analyzer_default = GeminiAnalyzer(api_key="test_key")
-        self.assertEqual(analyzer_default.model, "gemini-3.8-flash")
+        self.assertEqual(analyzer_default.model, "gemini-4-hydrogen")
 
         analyzer_auto = GeminiAnalyzer(api_key="test_key", model="auto")
-        self.assertEqual(analyzer_auto.model, "gemini-3.8-flash")
+        self.assertEqual(analyzer_auto.model, "gemini-4-hydrogen")
+
+        analyzer_4 = GeminiAnalyzer(api_key="test_key", model="gemini-4-hydrogen")
+        self.assertEqual(analyzer_4.model, "gemini-4-hydrogen")
+
+        analyzer_4_alias = GeminiAnalyzer(api_key="test_key", model="gemini-4")
+        self.assertEqual(analyzer_4_alias.model, "gemini-4-hydrogen")
 
         analyzer_38 = GeminiAnalyzer(api_key="test_key", model="gemini-3.8-flash")
-        self.assertEqual(analyzer_38.model, "gemini-3.8-flash")
+        self.assertEqual(analyzer_38.model, "gemini-4-hydrogen")
 
         analyzer_38_alias = GeminiAnalyzer(api_key="test_key", model="3.8")
-        self.assertEqual(analyzer_38_alias.model, "gemini-3.8-flash")
+        self.assertEqual(analyzer_38_alias.model, "gemini-4-hydrogen")
 
         analyzer_37 = GeminiAnalyzer(api_key="test_key", model="gemini-3.7-flash")
-        self.assertEqual(analyzer_37.model, "gemini-3.8-flash")
+        self.assertEqual(analyzer_37.model, "gemini-4-hydrogen")
 
         analyzer_36 = GeminiAnalyzer(api_key="test_key", model="gemini-3.6-flash")
-        self.assertEqual(analyzer_36.model, "gemini-3.8-flash")
+        self.assertEqual(analyzer_36.model, "gemini-4-hydrogen")
 
         analyzer_35 = GeminiAnalyzer(api_key="test_key", model="gemini-3.5-flash")
         self.assertEqual(analyzer_35.model, "gemini-3.5-flash-lite")
@@ -587,15 +607,15 @@ class TestDeckAnalyzerRoutes(unittest.TestCase):
         models = GeminiAnalyzer.get_available_models("test_key")
         model_ids = [m["id"] for m in models]
         self.assertEqual(len(model_ids), 2)
-        self.assertEqual(model_ids, ["gemini-3.8-flash", "gemini-3.5-flash-lite"])
+        self.assertEqual(model_ids, ["gemini-4-hydrogen", "gemini-3.5-flash-lite"])
 
         self._login()
         resp = self.client.get("/api/deck/gemini-status")
         self.assertEqual(resp.status_code, 200)
         data = resp.get_json()
-        self.assertEqual(data["default_model"], "gemini-3.8-flash")
+        self.assertEqual(data["default_model"], "gemini-4-hydrogen")
         resp_model_ids = [m["id"] for m in data["supported_models"]]
-        self.assertEqual(resp_model_ids, ["gemini-3.8-flash", "gemini-3.5-flash-lite"])
+        self.assertEqual(resp_model_ids, ["gemini-4-hydrogen", "gemini-3.5-flash-lite"])
 
     @patch("gemini_analyzer.time.sleep")
     @patch("gemini_analyzer.requests.post")
@@ -1591,7 +1611,7 @@ class TestSecretLairAndCardEvaluatorModelRouting(unittest.TestCase):
 
     @patch("secret_lair_advisor.time.sleep")
     @patch("secret_lair_advisor.requests.post")
-    def test_secret_lair_fleet_synergy_routes_to_38_and_retries_same_model(self, mock_post, mock_sleep):
+    def test_secret_lair_fleet_synergy_routes_to_hydrogen_and_retries_same_model(self, mock_post, mock_sleep):
         from secret_lair_advisor import SecretLairGeminiAdvisor
         mock_503 = MagicMock()
         mock_503.status_code = 503
@@ -1607,10 +1627,13 @@ class TestSecretLairAndCardEvaluatorModelRouting(unittest.TestCase):
         advisor = SecretLairGeminiAdvisor(api_key="test_key", model="auto")
         sample_drop = [{"drop_name": "Test Drop", "cards": [{"canonical_name": "Sol Ring"}]}]
         res = advisor.analyze_fleet_synergy("Test Superdrop", sample_drop, [], [{"id": 1, "deck_name": "Test"}])
-        self.assertEqual(res["_model_used"], "gemini-3.8-flash")
+        self.assertEqual(res["_model_used"], "gemini-4-hydrogen")
         self.assertEqual(mock_post.call_count, 2)
         for call in mock_post.call_args_list:
-            self.assertIn("gemini-3.8-flash", call[0][0])
+            self.assertIn("gemini-4-hydrogen", call[0][0])
+            gen_cfg = call.kwargs["json"]["generationConfig"]
+            self.assertEqual(gen_cfg["thinkingConfig"], {"thinkingLevel": "medium"})
+            self.assertEqual(gen_cfg["responseMimeType"], "application/json")
 
     @patch("card_add_evaluator.time.sleep")
     @patch("card_add_evaluator.requests.post")
@@ -1638,6 +1661,35 @@ class TestSecretLairAndCardEvaluatorModelRouting(unittest.TestCase):
         self.assertEqual(mock_post.call_count, 2)
         for call in mock_post.call_args_list:
             self.assertIn("gemini-3.5-flash-lite", call[0][0])
+            self.assertEqual(call.kwargs["json"]["generationConfig"]["thinkingConfig"], {"thinkingLevel": "low"})
+
+        # Large batch (>5 cards) with model='auto' routes to gemini-4-hydrogen with thinkingLevel='low'
+        mock_post.reset_mock()
+        mock_post.side_effect = [mock_200]
+        large_cards = [{"canonical_name": f"Card {i}"} for i in range(6)]
+        res_large = evaluator.evaluate_with_gemini(
+            cards=large_cards,
+            decks=[{"id": 1, "deck_name": "Test Deck", "commander_name": "Ur-Dragon"}],
+            api_key="test_key",
+            model="auto",
+        )
+        self.assertEqual(res_large["_model_used"], "gemini-4-hydrogen")
+        self.assertIn("gemini-4-hydrogen", mock_post.call_args[0][0])
+        self.assertEqual(mock_post.call_args.kwargs["json"]["generationConfig"]["thinkingConfig"], {"thinkingLevel": "low"})
+
+        # model=None resolves DEFAULT_MODEL cleanly without NameError
+        import os as _os
+        mock_post.reset_mock()
+        mock_post.side_effect = [mock_200]
+        with patch.dict(_os.environ, {}, clear=False):
+            _os.environ.pop("GEMINI_DEFAULT_MODEL", None)
+            res_default = evaluator.evaluate_with_gemini(
+                cards=[{"canonical_name": "Sol Ring"}],
+                decks=[{"id": 1, "deck_name": "Test Deck", "commander_name": "Ur-Dragon"}],
+                api_key="test_key",
+                model=None,
+            )
+        self.assertEqual(res_default["_model_used"], "gemini-4-hydrogen")
 
 
 class TestSecretLairDropParsing(unittest.TestCase):
@@ -1900,7 +1952,7 @@ class TestCommanderTactics(unittest.TestCase):
             "example_keeps": [
                 {"hand": ["Sol Ring", "Forest", "Mana Crypt"], "verdict": "Keep", "reason": "Fast mana"}
             ],
-        }, "gemini-3.8-flash")
+        }, "gemini-4-hydrogen")
 
         analyzer = GeminiAnalyzer(api_key="valid_key")
         res = analyzer.generate_tactics_section(
@@ -1916,7 +1968,7 @@ class TestCommanderTactics(unittest.TestCase):
         )
 
         self.assertEqual(res["_section"], "opening_hand")
-        self.assertEqual(res["_model_used"], "gemini-3.8-flash")
+        self.assertEqual(res["_model_used"], "gemini-4-hydrogen")
 
         # Sol Ring is in deck -> in_deck is True
         # Mana Crypt is NOT in deck -> in_deck is False
@@ -1942,12 +1994,12 @@ class TestCommanderTactics(unittest.TestCase):
         mock_gen.return_value = {
             "summary": "Solid curve with counter backup.",
             "keep_criteria": ["Ramp + Interaction"],
-            "_model_used": "gemini-3.8-flash",
+            "_model_used": "gemini-4-hydrogen",
         }
 
         resp_post = self.client.post(
             f"/api/deck/{self.deck_id}/tactics/opening_hand",
-            json={"model": "gemini-3.8-flash"},
+            json={"model": "gemini-4-hydrogen"},
         )
         self.assertEqual(resp_post.status_code, 200)
         post_data = resp_post.get_json()
@@ -1981,7 +2033,7 @@ class TestCommanderTactics(unittest.TestCase):
         # 5. Regenerate opening_hand -> staleness cleared
         resp_post2 = self.client.post(
             f"/api/deck/{self.deck_id}/tactics/opening_hand",
-            json={"model": "gemini-3.8-flash"},
+            json={"model": "gemini-4-hydrogen"},
         )
         self.assertEqual(resp_post2.status_code, 200)
         self.assertFalse(resp_post2.get_json()["status"]["stale"])

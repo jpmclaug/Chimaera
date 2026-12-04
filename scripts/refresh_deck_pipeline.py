@@ -21,7 +21,7 @@ load_dotenv()
 from app import create_app
 from models import db, DeckAnalysis, SystemSetting, utc_now
 from deck_analyzer import DeckAnalyzer
-from gemini_analyzer import GeminiAnalyzer, GeminiAnalysisError
+from gemini_analyzer import DEFAULT_MODEL, GeminiAnalyzer, GeminiAnalysisError
 from providers.scryfall import ScryfallProvider
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -47,7 +47,7 @@ def refresh_all_decks(force_ai: bool = False, model_override: str | None = None)
         default_model = (
             model_override
             or SystemSetting.get_val("gemini_default_model")
-            or app.config.get("GEMINI_DEFAULT_MODEL", "gemini-3.8-flash")
+            or app.config.get("GEMINI_DEFAULT_MODEL", DEFAULT_MODEL)
         )
 
         logger.info(f"Gemini API Key present: {bool(effective_key)} | Effective Model: {default_model}")

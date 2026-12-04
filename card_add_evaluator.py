@@ -34,7 +34,14 @@ from deck_upgrade_engine import (
     PAUPER_COMMANDER_BANNED_CARDS,
     DualTierUpgradeEngine,
 )
-from gemini_analyzer import GEMINI_API_BASE, get_model_for_task
+from gemini_analyzer import (
+    DEFAULT_MODEL,
+    GEMINI_API_BASE,
+    GeminiAnalysisError,
+    extract_text_from_parts,
+    get_model_for_task,
+    get_thinking_level_for_task,
+)
 from providers.edhrec import EDHRECProvider
 from providers.scryfall import ScryfallProvider
 from secret_lair_advisor import (
@@ -888,7 +895,7 @@ class CardAddEvaluator:
 
         raw_model = model or os.getenv("GEMINI_DEFAULT_MODEL", DEFAULT_MODEL)
         if not raw_model or str(raw_model).strip().lower() in ("auto", "default", "none", ""):
-            target_model_base = "gemini-3.8-flash" if (len(cards) > 5 or len(decks) > 3) else get_model_for_task("card_evaluation")
+            target_model_base = DEFAULT_MODEL if (len(cards) > 5 or len(decks) > 3) else get_model_for_task("card_evaluation")
         else:
             target_model_base = get_model_for_task("card_evaluation", preferred_model=raw_model)
 
@@ -971,9 +978,10 @@ class CardAddEvaluator:
         clean_key = effective_key.strip()
         target_model = target_model_base
         url = f"{GEMINI_API_BASE}/{target_model}:generateContent?key={clean_key}"
-        gen_config = {"maxOutputTokens": 8192, "responseMimeType": "application/json"}
-        if "gemini-3" in target_model:
-            gen_config["thinkingConfig"] = {"thinkingLevel": "low"}
+        gen_config = {"maxOutputTokens": 16384, "responseMimeType": "application/json"}
+        thinking_level = get_thinking_level_for_task(target_model, "card_evaluation")
+        if thinking_level:
+            gen_config["thinkingConfig"] = {"thinkingLevel": thinking_level}
 
         payload = {
             "systemInstruction": {"parts": [{"text": system_instruction}]},
@@ -1011,7 +1019,11 @@ class CardAddEvaluator:
                         last_status = 200
                         continue
 
-                    raw_text = parts[0].get("text", "").strip()
+                    raw_text = extract_text_from_parts(parts)
+                    if not raw_text:
+                        last_err = "Empty text"
+                        last_status = 200
+                        continue
                     parsed = self._clean_and_parse_json(raw_text)
                     parsed["_model_used"] = target_model
                     parsed["_analyzed_at"] = datetime.now(timezone.utc).isoformat()

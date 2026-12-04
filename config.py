@@ -99,7 +99,7 @@ class Config:
 
     # Google Gemini AI Commander Deck Analyzer Configuration
     GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-    GEMINI_DEFAULT_MODEL = os.getenv("GEMINI_DEFAULT_MODEL", "gemini-3.8-flash").strip()
+    GEMINI_DEFAULT_MODEL = os.getenv("GEMINI_DEFAULT_MODEL", "gemini-4-hydrogen").strip()
 
     # Chimera Remote MCP Server Configuration (Google Gemini Connected Apps / Mobile)
     CHIMERA_API_KEY = os.getenv("CHIMERA_API_KEY", "").strip()

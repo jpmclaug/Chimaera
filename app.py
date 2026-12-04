@@ -74,6 +74,7 @@ from gemini_analyzer import (
     GeminiAnalyzer,
     GeminiAnalysisError,
     TACTICS_SECTIONS,
+    ALLOWED_MODEL_IDS as GEMINI_ALLOWED_MODEL_IDS,
     SUPPORTED_MODELS as GEMINI_SUPPORTED_MODELS,
     DEFAULT_MODEL as GEMINI_DEFAULT_MODEL,
 )
@@ -292,7 +293,7 @@ def _migrate_db_schema(app):
                             cards_data TEXT,
                             stats_json TEXT,
                             analysis_json TEXT,
-                            model_used VARCHAR(100) DEFAULT 'gemini-3.8-flash',
+                            model_used VARCHAR(100) DEFAULT 'gemini-4-hydrogen',
                             power_level FLOAT,
                             power_bracket VARCHAR(50),
                             archetype VARCHAR(100),
@@ -386,7 +387,7 @@ def _migrate_db_schema(app):
                             banner_image TEXT,
                             drops_data TEXT,
                             analysis_json TEXT,
-                            model_used VARCHAR(100) DEFAULT 'gemini-3.8-flash',
+                            model_used VARCHAR(100) DEFAULT 'gemini-4-hydrogen',
                             target_deck_ids VARCHAR(255),
                             created_at DATETIME,
                             updated_at DATETIME,
@@ -403,7 +404,7 @@ def _migrate_db_schema(app):
                             input_text TEXT,
                             cards_data TEXT,
                             analysis_json TEXT,
-                            model_used VARCHAR(100) DEFAULT 'gemini-3.8-flash',
+                            model_used VARCHAR(100) DEFAULT 'gemini-4-hydrogen',
                             target_deck_ids VARCHAR(255),
                             created_at DATETIME,
                             updated_at DATETIME,
@@ -527,7 +528,7 @@ def _migrate_db_schema(app):
                                 cards_data TEXT,
                                 stats_json TEXT,
                                 analysis_json TEXT,
-                                model_used VARCHAR(100) DEFAULT 'gemini-3.8-flash',
+                                model_used VARCHAR(100) DEFAULT 'gemini-4-hydrogen',
                                 power_level FLOAT,
                                 power_bracket VARCHAR(50),
                                 archetype VARCHAR(100),
@@ -596,7 +597,7 @@ def _migrate_db_schema(app):
                                 banner_image TEXT,
                                 drops_data TEXT,
                                 analysis_json TEXT,
-                                model_used VARCHAR(100) DEFAULT 'gemini-3.8-flash',
+                                model_used VARCHAR(100) DEFAULT 'gemini-4-hydrogen',
                                 target_deck_ids VARCHAR(255),
                                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -612,7 +613,7 @@ def _migrate_db_schema(app):
                                 input_text TEXT,
                                 cards_data TEXT,
                                 analysis_json TEXT,
-                                model_used VARCHAR(100) DEFAULT 'gemini-3.8-flash',
+                                model_used VARCHAR(100) DEFAULT 'gemini-4-hydrogen',
                                 target_deck_ids VARCHAR(255),
                                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -717,12 +718,12 @@ def _migrate_db_schema(app):
                         db.session.commit()
                         logger.info(f"Assigned {len(orphans)} legacy watchlist items to admin ({admin_email}).")
 
-                # Ensure default AI model is one of the two supported models (gemini-3.8-flash or gemini-3.5-flash-lite)
+                # Ensure default AI model is one of the two supported models (gemini-4-hydrogen or gemini-3.5-flash-lite)
                 try:
                     current_model = SystemSetting.get_val("gemini_default_model")
-                    if not current_model or current_model not in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
-                        SystemSetting.set_val("gemini_default_model", "gemini-3.8-flash")
-                        logger.info("Migrated default AI model in SystemSetting to gemini-3.8-flash.")
+                    if not current_model or current_model not in GEMINI_ALLOWED_MODEL_IDS:
+                        SystemSetting.set_val("gemini_default_model", GEMINI_DEFAULT_MODEL)
+                        logger.info(f"Migrated default AI model in SystemSetting to {GEMINI_DEFAULT_MODEL}.")
                 except Exception as model_mig_err:
                     logger.debug(f"Gemini default model migration check skipped: {model_mig_err}")
 
@@ -6469,7 +6470,7 @@ def create_app(test_config=None):
         api_key = str(data.get("api_key", "")).strip()
         default_model = SystemSetting.get_val("gemini_default_model") or app.config.get("GEMINI_DEFAULT_MODEL", GEMINI_DEFAULT_MODEL)
         raw_model = str(data.get("model") or default_model).strip()
-        model = raw_model if raw_model in ("gemini-3.8-flash", "gemini-3.5-flash-lite") else GEMINI_DEFAULT_MODEL
+        model = raw_model if raw_model in GEMINI_ALLOWED_MODEL_IDS else GEMINI_DEFAULT_MODEL
 
         if not api_key:
             return jsonify({"error": "API key cannot be blank."}), 400
@@ -6496,7 +6497,7 @@ def create_app(test_config=None):
 
         key_source = "env" if has_env else ("database" if has_db else "none")
         raw_default = SystemSetting.get_val("gemini_default_model") or app.config.get("GEMINI_DEFAULT_MODEL", GEMINI_DEFAULT_MODEL)
-        default_model = raw_default if raw_default in ("gemini-3.8-flash", "gemini-3.5-flash-lite") else GEMINI_DEFAULT_MODEL
+        default_model = raw_default if raw_default in GEMINI_ALLOWED_MODEL_IDS else GEMINI_DEFAULT_MODEL
         effective_key = app.config.get("GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY", "").strip() or (db_key.strip() if db_key else "")
         models = GeminiAnalyzer.get_available_models(effective_key) if (has_env or has_db) else GEMINI_SUPPORTED_MODELS
 

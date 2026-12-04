@@ -23,7 +23,9 @@ from gemini_analyzer import (
     MODEL_TIER_SEQUENCE,
     MODEL_FALLBACK_MAP,
     GeminiAnalysisError,
+    extract_text_from_parts,
     get_model_for_task,
+    get_thinking_level_for_task,
 )
 
 logger = logging.getLogger(__name__)
@@ -564,9 +566,13 @@ REQUIRED SCHEMA:
 }}
 Respond with JSON only. Do not wrap with markdown code fences.
 """
-        gen_config: dict = {"maxOutputTokens": 4096}
-        if "gemini-3" in target_model:
-            gen_config["thinkingConfig"] = {"thinkingLevel": "low"}
+        gen_config: dict = {
+            "maxOutputTokens": 8192,
+            "responseMimeType": "application/json",
+        }
+        thinking_level = get_thinking_level_for_task(target_model, "data_extraction")
+        if thinking_level:
+            gen_config["thinkingConfig"] = {"thinkingLevel": thinking_level}
 
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
@@ -578,7 +584,7 @@ Respond with JSON only. Do not wrap with markdown code fences.
                 if resp.status_code == 200:
                     candidates = resp.json().get("candidates", [])
                     if candidates:
-                        raw = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+                        raw = extract_text_from_parts(candidates[0].get("content", {}).get("parts", []))
                         clean = re.sub(r"^```(?:json)?\s*", "", raw.strip(), flags=re.IGNORECASE)
                         clean = re.sub(r"\s*```$", "", clean).strip()
                         parsed = json.loads(clean)
@@ -910,10 +916,12 @@ CRITICAL INSTRUCTION: Respond ONLY with a raw JSON object (no markdown surroundi
         url = f"{GEMINI_API_BASE}/{target_model}:generateContent?key={clean_key}"
 
         gen_config: dict = {
-            "maxOutputTokens": 8192,
+            "maxOutputTokens": 32768,
+            "responseMimeType": "application/json",
         }
-        if "gemini-3" in target_model:
-            gen_config["thinkingConfig"] = {"thinkingLevel": "low"}
+        thinking_level = get_thinking_level_for_task(target_model, "fleet_synergy")
+        if thinking_level:
+            gen_config["thinkingConfig"] = {"thinkingLevel": thinking_level}
 
         payload = {
             "contents": [
@@ -953,7 +961,11 @@ CRITICAL INSTRUCTION: Respond ONLY with a raw JSON object (no markdown surroundi
                         last_status = 200
                         continue
 
-                    raw_text = parts[0].get("text", "").strip()
+                    raw_text = extract_text_from_parts(parts)
+                    if not raw_text:
+                        last_err = "Empty text"
+                        last_status = 200
+                        continue
                     parsed = self._clean_and_parse_json(raw_text)
                     parsed["_model_used"] = target_model
                     parsed["_analyzed_at"] = datetime.now(timezone.utc).isoformat()

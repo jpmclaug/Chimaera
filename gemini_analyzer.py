@@ -56,67 +56,76 @@ def get_est_timestamp_str(dt_val: datetime | None = None) -> str:
 logger = logging.getLogger(__name__)
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-4-hydrogen"
 
 SUPPORTED_MODELS = [
     {
-        "id": "gemini-3.8-flash",
-        "name": "Gemini 3.8 Flash (Deeper Guidance)",
-        "description": "1M context flagship Flash model for deeper strategic guidance, deck analysis, and fleet synergy.",
+        "id": "gemini-4-hydrogen",
+        "name": "Gemini 4 Hydrogen (Deeper Guidance)",
+        "description": "1M unified context Gemini 4 model for deeper strategic guidance, deck analysis, tactics, and fleet synergy.",
     },
     {
         "id": "gemini-3.5-flash-lite",
         "name": "Gemini 3.5 Flash-Lite (Quick Analysis)",
-        "description": "Fastest, lowest-cost 3.5 model for quick tactical analysis and high-throughput evaluations.",
+        "description": "Fastest, lowest-cost model for parallel card ratings, quick tactical evaluations, extractions, and API pings.",
     },
 ]
 
 MODEL_TIER_SEQUENCE = [
-    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
 ]
 
 ALLOWED_MODEL_IDS = {m["id"] for m in SUPPORTED_MODELS}
 
 TASK_MODEL_MAP = {
-    "deck_analysis": "gemini-3.8-flash",
-    "deck_tactics": "gemini-3.8-flash",
-    "fleet_synergy": "gemini-3.8-flash",
+    "deck_analysis": "gemini-4-hydrogen",
+    "deck_tactics": "gemini-4-hydrogen",
+    "fleet_synergy": "gemini-4-hydrogen",
+    "card_ratings": "gemini-3.5-flash-lite",
     "card_evaluation": "gemini-3.5-flash-lite",
     "data_extraction": "gemini-3.5-flash-lite",
     "api_test": "gemini-3.5-flash-lite",
 }
 
 MODEL_FALLBACK_MAP = {
-    "gemini-3.8": "gemini-3.8-flash",
-    "gemini-3.8-pro": "gemini-3.8-flash",
-    "3.8": "gemini-3.8-flash",
-    "gemini-3.7-flash": "gemini-3.8-flash",
-    "gemini-3.7": "gemini-3.8-flash",
-    "3.7": "gemini-3.8-flash",
-    "gemini-3.6-flash": "gemini-3.8-flash",
-    "gemini-3.6": "gemini-3.8-flash",
+    "gemini-4": "gemini-4-hydrogen",
+    "gemini-4-hydrogen": "gemini-4-hydrogen",
+    "gemini-4-flash": "gemini-4-hydrogen",
+    "4": "gemini-4-hydrogen",
+    "hydrogen": "gemini-4-hydrogen",
+    "gemini-3.8-flash": "gemini-4-hydrogen",
+    "gemini-3.8": "gemini-4-hydrogen",
+    "gemini-3.8-pro": "gemini-4-hydrogen",
+    "3.8": "gemini-4-hydrogen",
+    "gemini-3.7-flash": "gemini-4-hydrogen",
+    "gemini-3.7": "gemini-4-hydrogen",
+    "3.7": "gemini-4-hydrogen",
+    "gemini-3.6-flash": "gemini-4-hydrogen",
+    "gemini-3.6": "gemini-4-hydrogen",
     "gemini-3.5-flash": "gemini-3.5-flash-lite",
     "gemini-3.5": "gemini-3.5-flash-lite",
     "3.5": "gemini-3.5-flash-lite",
     "3.5-lite": "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite": "gemini-3.5-flash-lite",
-    "gemini-2.5-pro": "gemini-3.8-flash",
-    "gemini-3.1-pro-preview": "gemini-3.8-flash",
-    "gemini-2.5-flash": "gemini-3.8-flash",
+    "gemini-2.5-pro": "gemini-4-hydrogen",
+    "gemini-3.1-pro-preview": "gemini-4-hydrogen",
+    "gemini-2.5-flash": "gemini-4-hydrogen",
     "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
-    "gemini-2.0-flash": "gemini-3.8-flash",
+    "gemini-2.0-flash": "gemini-4-hydrogen",
     "gemini-2.0-flash-lite": "gemini-3.5-flash-lite",
-    "gemini-1.5-pro": "gemini-3.8-flash",
+    "gemini-1.5-pro": "gemini-4-hydrogen",
     "gemini-1.5-flash": "gemini-3.5-flash-lite",
-    "gemini-pro": "gemini-3.8-flash",
+    "gemini-pro": "gemini-4-hydrogen",
 }
+
+DEEPER_GUIDANCE_TASKS = {"deck_analysis", "deck_tactics", "fleet_synergy"}
 
 
 def get_model_for_task(task_type: str, preferred_model: str | None = None) -> str:
     """
     Resolves the appropriate Gemini model (strictly one of the two supported models:
-    gemini-3.8-flash for deeper guidance or gemini-3.5-flash-lite for quick analysis).
+    gemini-4-hydrogen for deeper guidance or gemini-3.5-flash-lite for quick analysis).
     - If preferred_model is 'auto', None, or empty, routes to the task-optimized model.
     - Otherwise, honors explicit user model selection (mapping legacy aliases to supported models).
     """
@@ -126,6 +135,27 @@ def get_model_for_task(task_type: str, preferred_model: str | None = None) -> st
         if resolved in ALLOWED_MODEL_IDS:
             return resolved
     return TASK_MODEL_MAP.get(task_type, DEFAULT_MODEL)
+
+
+def get_thinking_level_for_task(model: str, task_type: str = "deck_analysis") -> str | None:
+    """Returns optimal thinkingLevel for Gemini 3/4 models without sending unsupported 'minimal' to Gemini 4."""
+    if "gemini-4" in model:
+        return "medium" if task_type in DEEPER_GUIDANCE_TASKS else "low"
+    if "gemini-3" in model:
+        if "flash-lite" in model and task_type in ("api_test", "data_extraction", "card_ratings"):
+            return "minimal"
+        return "low"
+    return None
+
+
+def extract_text_from_parts(parts: list[dict]) -> str:
+    """Extracts final answer text from generateContent parts, skipping any thought parts."""
+    text_chunks = [
+        p.get("text", "")
+        for p in (parts or [])
+        if isinstance(p, dict) and not p.get("thought") and p.get("text")
+    ]
+    return "".join(text_chunks).strip()
 
 
 TACTICS_SECTIONS = {
@@ -452,10 +482,11 @@ class GeminiAnalyzer:
         test_model = get_model_for_task("api_test", preferred_model=model)
         url = f"{GEMINI_API_BASE}/{test_model}:generateContent?key={clean_key}"
         gen_config: dict = {
-            "maxOutputTokens": 10,
+            "maxOutputTokens": 256 if "gemini-4" in test_model else 64,
         }
-        if "gemini-3" in test_model:
-            gen_config["thinkingConfig"] = {"thinkingLevel": "low"}
+        thinking_level = get_thinking_level_for_task(test_model, "api_test")
+        if thinking_level:
+            gen_config["thinkingConfig"] = {"thinkingLevel": thinking_level}
 
         payload = {
             "contents": [
@@ -753,7 +784,7 @@ CRITICAL INSTRUCTION: You must respond ONLY with a raw JSON object adhering stri
                 system_instruction=ctx["system_instruction"],
                 user_prompt=user_prompt,
                 task_type="deck_analysis",
-                max_output_tokens=16384,
+                max_output_tokens=32768,
                 preferred_model=target_model,
                 response_schema=FULL_DECK_SCHEMA,
             )
@@ -787,6 +818,7 @@ TARGET CARDS TO RATE (output one card_ratings entry per card listed here, and NO
 
 Respond ONLY with a raw JSON object matching {{"card_ratings": [...]}}."""
 
+        rating_model = get_model_for_task("card_ratings")
         t_start = time.monotonic()
         with ThreadPoolExecutor(max_workers=4) as pool:
             core_future = pool.submit(
@@ -794,7 +826,7 @@ Respond ONLY with a raw JSON object matching {{"card_ratings": [...]}}."""
                 ctx["system_instruction"],
                 core_prompt,
                 "deck_analysis",
-                8192,
+                32768,
                 target_model,
                 DECK_CORE_SCHEMA,
             )
@@ -803,9 +835,9 @@ Respond ONLY with a raw JSON object matching {{"card_ratings": [...]}}."""
                     self._call_gemini_json,
                     ctx["system_instruction"],
                     _make_ratings_prompt(chunk),
-                    "deck_analysis",
-                    8192,
-                    target_model,
+                    "card_ratings",
+                    16384,
+                    rating_model,
                     CARD_RATINGS_SCHEMA,
                 )
                 for chunk in chunks
@@ -832,7 +864,8 @@ Respond ONLY with a raw JSON object matching {{"card_ratings": [...]}}."""
 
         logger.info(
             f"Parallel deck analysis finished in {time.monotonic() - t_start:.2f}s "
-            f"(1 core + {len(chunks)} rating chunks, {len(merged_ratings)}/{len(unique_cards)} cards rated)."
+            f"(1 core on {model_used} + {len(chunks)} rating chunks on {rating_model}, "
+            f"{len(merged_ratings)}/{len(unique_cards)} cards rated)."
         )
         parsed_json["card_ratings"] = merged_ratings
         return self._finalize_analysis(parsed_json, ctx, model_used)
@@ -842,7 +875,7 @@ Respond ONLY with a raw JSON object matching {{"card_ratings": [...]}}."""
         system_instruction: str,
         user_prompt: str,
         task_type: str = "deck_analysis",
-        max_output_tokens: int = 16384,
+        max_output_tokens: int = 32768,
         preferred_model: str | None = None,
         response_schema: dict | None = None,
         read_timeout: int | None = None,
@@ -868,8 +901,9 @@ Respond ONLY with a raw JSON object matching {{"card_ratings": [...]}}."""
         }
         if response_schema:
             base_gen_config["responseJsonSchema"] = response_schema
-        if "gemini-3" in target_model:
-            base_gen_config["thinkingConfig"] = {"thinkingLevel": "low"}
+        thinking_level = get_thinking_level_for_task(target_model, task_type)
+        if thinking_level:
+            base_gen_config["thinkingConfig"] = {"thinkingLevel": thinking_level}
 
         model_payload = {
             "contents": [
@@ -881,7 +915,7 @@ Respond ONLY with a raw JSON object matching {{"card_ratings": [...]}}."""
             "generationConfig": base_gen_config,
         }
 
-        effective_read_timeout = read_timeout if read_timeout is not None else (90 if "gemini-3.8" in target_model else 45)
+        effective_read_timeout = read_timeout if read_timeout is not None else (90 if "flash-lite" not in target_model else 45)
         max_retries = 2
         last_err = ""
         last_status = 0
@@ -922,7 +956,11 @@ Respond ONLY with a raw JSON object matching {{"card_ratings": [...]}}."""
                         last_status = 200
                         continue
 
-                    raw_text = content_parts[0].get("text", "").strip()
+                    raw_text = extract_text_from_parts(content_parts)
+                    if not raw_text:
+                        last_err = "Gemini response contained empty text."
+                        last_status = 200
+                        continue
                     try:
                         parsed_json = self._clean_and_parse_json(raw_text)
                     except GeminiAnalysisError as parse_err:
@@ -938,6 +976,7 @@ Respond ONLY with a raw JSON object matching {{"card_ratings": [...]}}."""
                         logger.info(
                             f"Gemini '{task_type}' ({target_model}) completed in {elapsed_s:.2f}s "
                             f"[prompt={usage.get('promptTokenCount', '?')}, "
+                            f"cached={usage.get('cachedContentTokenCount', 0)}, "
                             f"output={usage.get('candidatesTokenCount', '?')}, "
                             f"thoughts={usage.get('thoughtsTokenCount', 0)}]"
                         )
@@ -1332,7 +1371,7 @@ Respond ONLY with valid JSON:
             system_instruction=system_instruction,
             user_prompt=user_prompt,
             task_type="deck_tactics",
-            max_output_tokens=8192,
+            max_output_tokens=32768,
             preferred_model=preferred_model or self.model,
             response_schema=TACTICS_SCHEMAS.get(section),
         )

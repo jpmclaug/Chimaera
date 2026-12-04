@@ -3275,7 +3275,7 @@ function renderAiAnalysis(analysis) {
 
     const modelBadge = document.getElementById('aiActiveModelBadge');
     if (modelBadge && activeDeck) {
-        modelBadge.innerText = activeDeck.model_used || (analysis && analysis._model_used) || 'gemini-3.8-flash';
+        modelBadge.innerText = activeDeck.model_used || (analysis && analysis._model_used) || 'gemini-4-hydrogen';
     }
 
     // Win conditions
@@ -3703,7 +3703,7 @@ async function runAiAnalysisOnSavedDeck(callingBtn = null) {
     // Determine model from rerun selector if available, or savedDeckAiModel
     const rerunSelect = document.getElementById('rerunDeckAiModel');
     const initSelect = document.getElementById('savedDeckAiModel');
-    const model = (rerunSelect && rerunSelect.value) || (initSelect && initSelect.value) || 'gemini-3.8-flash';
+    const model = (rerunSelect && rerunSelect.value) || (initSelect && initSelect.value) || 'gemini-4-hydrogen';
 
     const triggerButtons = [
         document.getElementById('runSavedAiBtn'),
@@ -4870,7 +4870,7 @@ function closeApiKeyModal() { document.getElementById('geminiApiKeyModal').class
 async function saveApiKeyFromModal() {
     const key = document.getElementById('modalGeminiApiKey').value.trim();
     const modelSelect = document.getElementById('modalGeminiModel');
-    const model = modelSelect ? modelSelect.value : 'gemini-3.8-flash';
+    const model = modelSelect ? modelSelect.value : 'gemini-4-hydrogen';
     const btn = document.getElementById('modalSaveKeyBtn');
     btn.disabled = true;
     btn.innerText = "Verifying...";
@@ -5976,7 +5976,7 @@ function renderTacticsCard(secKey, entry, isStale) {
     }
 
     const data = entry.data;
-    const modelUsed = entry.model_used || 'gemini-3.8-flash';
+    const modelUsed = entry.model_used || 'gemini-4-hydrogen';
     const genDate = entry.generated_at ? formatRelativeDate(entry.generated_at) : 'Recent';
 
     const headerHtml = `
@@ -6370,7 +6370,7 @@ function renderCommanderUsageBody(data) {
 async function generateTacticsSection(secKey) {
     if (!activeDeck || !activeDeck.id) return;
     const modelSelect = document.getElementById('tacticsAiModel');
-    const model = (modelSelect && modelSelect.value) || 'gemini-3.8-flash';
+    const model = (modelSelect && modelSelect.value) || 'gemini-4-hydrogen';
 
     const cardEl = document.getElementById(`tactic-card-${secKey}`);
     if (cardEl) {

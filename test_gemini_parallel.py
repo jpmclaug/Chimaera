@@ -18,6 +18,7 @@ from gemini_analyzer import (
     CARD_RATINGS_SCHEMA,
     FULL_DECK_SCHEMA,
     TACTICS_SCHEMAS,
+    extract_text_from_parts,
 )
 
 
@@ -125,7 +126,7 @@ class TestGeminiParallelAndSchemas(unittest.TestCase):
 
         mock_post.side_effect = fake_post
 
-        analyzer = GeminiAnalyzer(api_key="test_key", model="gemini-3.8-flash")
+        analyzer = GeminiAnalyzer(api_key="test_key", model="gemini-4-hydrogen")
         result = analyzer.analyze_deck(deck_data)
 
         self.assertEqual(mock_post.call_count, 4)  # 1 core + 3 chunks (35 + 35 + 5)
@@ -134,7 +135,30 @@ class TestGeminiParallelAndSchemas(unittest.TestCase):
         # Off-color Lightning Bolt (R) should still be filtered out against [W, U, B, G]
         self.assertEqual(len(result["upgrades"]), 1)
         self.assertEqual(result["upgrades"][0]["card_in"], "Doubling Season")
-        self.assertEqual(result["_model_used"], "gemini-3.8-flash")
+        self.assertEqual(result["_model_used"], "gemini-4-hydrogen")
+
+        # Verify hybrid parallel routing: core uses gemini-4-hydrogen (medium thinking),
+        # while the 3 rating chunks offload to gemini-3.5-flash-lite (minimal thinking).
+        core_calls = []
+        rating_calls = []
+        for c in mock_post.call_args_list:
+            c_url = c[0][0]
+            c_cfg = c.kwargs["json"]["generationConfig"]
+            if c_cfg.get("responseJsonSchema") == DECK_CORE_SCHEMA:
+                core_calls.append((c_url, c_cfg))
+            else:
+                rating_calls.append((c_url, c_cfg))
+
+        self.assertEqual(len(core_calls), 1)
+        self.assertIn("gemini-4-hydrogen", core_calls[0][0])
+        self.assertEqual(core_calls[0][1]["thinkingConfig"], {"thinkingLevel": "medium"})
+        self.assertEqual(core_calls[0][1]["maxOutputTokens"], 32768)
+
+        self.assertEqual(len(rating_calls), 3)
+        for r_url, r_cfg in rating_calls:
+            self.assertIn("gemini-3.5-flash-lite", r_url)
+            self.assertEqual(r_cfg["thinkingConfig"], {"thinkingLevel": "minimal"})
+            self.assertEqual(r_cfg["maxOutputTokens"], 16384)
 
     @patch("gemini_analyzer.requests.post")
     def test_partial_rating_chunk_failure_still_returns_core_and_surviving_ratings(self, mock_post):
@@ -176,7 +200,7 @@ class TestGeminiParallelAndSchemas(unittest.TestCase):
 
         mock_post.side_effect = fake_post
 
-        analyzer = GeminiAnalyzer(api_key="test_key", model="gemini-3.8-flash")
+        analyzer = GeminiAnalyzer(api_key="test_key", model="gemini-4-hydrogen")
         result = analyzer.analyze_deck(deck_data)
         self.assertEqual(result["archetype"], "Control")
         self.assertEqual(len(result["card_ratings"]), 1)
@@ -208,7 +232,7 @@ class TestGeminiParallelAndSchemas(unittest.TestCase):
         """Read timeouts must fail immediately without retrying the full prompt."""
         mock_post.side_effect = requests.Timeout("Read timed out")
 
-        analyzer = GeminiAnalyzer(api_key="test_key", model="gemini-3.8-flash")
+        analyzer = GeminiAnalyzer(api_key="test_key", model="gemini-4-hydrogen")
         with self.assertRaises(GeminiAnalysisError) as ctx:
             analyzer.analyze_deck(self._make_deck(2))
 
@@ -231,7 +255,7 @@ class TestGeminiParallelAndSchemas(unittest.TestCase):
         }
         mock_post.return_value = resp
 
-        analyzer = GeminiAnalyzer(api_key="test_key", model="gemini-3.8-flash")
+        analyzer = GeminiAnalyzer(api_key="test_key", model="gemini-4-hydrogen")
         with self.assertRaises(GeminiAnalysisError) as ctx:
             analyzer.analyze_deck(self._make_deck(2))
 
@@ -257,7 +281,7 @@ class TestGeminiParallelAndSchemas(unittest.TestCase):
             "cut_recommendations": [],
         })
 
-        analyzer = GeminiAnalyzer(api_key="test_key", model="gemini-3.8-flash")
+        analyzer = GeminiAnalyzer(api_key="test_key", model="gemini-4-hydrogen")
         analyzer.analyze_deck(self._make_deck(5))
         sent_cfg = mock_post.call_args.kwargs["json"]["generationConfig"]
         self.assertEqual(sent_cfg["responseJsonSchema"], FULL_DECK_SCHEMA)
@@ -274,6 +298,33 @@ class TestGeminiParallelAndSchemas(unittest.TestCase):
         analyzer.generate_tactics_section("opening_hand", self._make_deck(5))
         tactics_cfg = mock_post.call_args.kwargs["json"]["generationConfig"]
         self.assertEqual(tactics_cfg["responseJsonSchema"], TACTICS_SCHEMAS["opening_hand"])
+        self.assertEqual(tactics_cfg["thinkingConfig"], {"thinkingLevel": "medium"})
+
+    @patch("gemini_analyzer.requests.post")
+    def test_extract_text_from_parts_skips_thought_parts(self, mock_post):
+        """Thought parts emitted before the JSON answer must be skipped cleanly."""
+        parts = [
+            {"thought": True, "text": "Internal reasoning {not valid json"},
+            {"text": '{"deck_name": "Thought Skip", "commander": ["Sol"], "color_identity": [], '
+                     '"archetype": "Aggro", "estimated_power_level": 6.0, "power_bracket": "Focused (5-6)", '
+                     '"overall_summary": "Fast", "mana_base_analysis": "Clean", "key_synergies": [], '
+                     '"win_conditions": [], "card_ratings": [], "upgrades": [], "cut_recommendations": []}'},
+        ]
+        self.assertTrue(extract_text_from_parts(parts).startswith('{"deck_name": "Thought Skip"'))
+
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.headers = {}
+        resp.json.return_value = {
+            "candidates": [{"finishReason": "STOP", "content": {"parts": parts}}],
+            "usageMetadata": {"promptTokenCount": 5000, "cachedContentTokenCount": 4096, "candidatesTokenCount": 120, "thoughtsTokenCount": 45},
+        }
+        mock_post.return_value = resp
+
+        analyzer = GeminiAnalyzer(api_key="test_key", model="gemini-4-hydrogen")
+        res = analyzer.analyze_deck(self._make_deck(2))
+        self.assertEqual(res["deck_name"], "Thought Skip")
+        self.assertEqual(res["_model_used"], "gemini-4-hydrogen")
 
 
 if __name__ == "__main__":
