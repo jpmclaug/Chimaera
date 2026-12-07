@@ -66,7 +66,12 @@ class Config:
         SQLALCHEMY_ENGINE_OPTIONS = {
             "pool_pre_ping": True,
             "pool_recycle": 300,
+            "pool_size": int(os.getenv("DB_POOL_SIZE", 2)),
+            "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", 3)),
         }
+
+    RUN_DB_MIGRATIONS_ON_BOOT = os.getenv("RUN_DB_MIGRATIONS_ON_BOOT", "true").strip().lower() in ("true", "1", "yes")
+    AUTO_RESUME_ENRICHMENT_ON_BOOT = os.getenv("AUTO_RESUME_ENRICHMENT_ON_BOOT", "false").strip().lower() in ("true", "1", "yes")
 
     # Notifications & Background Job Settings
     PORT = int(os.getenv("PORT", 5050))

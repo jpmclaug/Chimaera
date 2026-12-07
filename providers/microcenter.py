@@ -307,7 +307,9 @@ class MicrocenterProvider:
             err_msg = "No products could be scraped from MicroCenter (Cloudflare challenge or connection error)."
             logger.warning(f"MicroCenter sync: {err_msg}")
             try:
-                SystemSetting.set_val("microcenter_last_scan_status", f"Failed: {err_msg}")
+                prev_status = SystemSetting.get_val("microcenter_last_scan_status") or ""
+                if not prev_status.startswith("Failed:"):
+                    SystemSetting.set_val("microcenter_last_scan_status", f"Failed: {err_msg}")
             except Exception:
                 pass
             return {
@@ -328,13 +330,38 @@ class MicrocenterProvider:
         low_stock_alerts = []
         scraped_skus = set()
 
+        all_scraped_skus = [item_data.get("sku") for item_data in scraped_products if item_data.get("sku")]
+        existing_items = MicrocenterItem.query.filter(
+            db.or_(
+                MicrocenterItem.store_id == self.store_id,
+                MicrocenterItem.sku.in_(all_scraped_skus),
+            )
+        ).all()
+        existing_by_sku = {it.sku: it for it in existing_items}
+
+        latest_hist_by_item = {}
+        existing_ids = [it.id for it in existing_items]
+        if existing_ids:
+            hist_rows = (
+                MicrocenterHistory.query.filter(MicrocenterHistory.item_id.in_(existing_ids))
+                .order_by(
+                    MicrocenterHistory.item_id.asc(),
+                    MicrocenterHistory.recorded_at.desc(),
+                    MicrocenterHistory.id.desc(),
+                )
+                .all()
+            )
+            for h in hist_rows:
+                if h.item_id not in latest_hist_by_item:
+                    latest_hist_by_item[h.item_id] = h
+
         for item_data in scraped_products:
             sku = item_data.get("sku")
             if not sku:
                 continue
             scraped_skus.add(sku)
 
-            existing = MicrocenterItem.query.filter_by(sku=sku).first()
+            existing = existing_by_sku.get(sku)
             new_price = float(item_data.get("price", 0.0))
             new_orig_price = item_data.get("original_price")
             new_in_stock = bool(item_data.get("in_stock", True))
@@ -439,12 +466,8 @@ class MicrocenterProvider:
                 existing.last_scanned_at = now
                 existing.is_active = True
 
-                # Check if we should record a historical snapshot
-                latest_hist = (
-                    MicrocenterHistory.query.filter_by(item_id=existing.id)
-                    .order_by(MicrocenterHistory.recorded_at.desc())
-                    .first()
-                )
+                # Check if we should record a historical snapshot (preloaded in 1 query)
+                latest_hist = latest_hist_by_item.get(existing.id)
 
                 should_record_hist = False
                 if price_changed or stock_changed or not latest_hist:
@@ -474,16 +497,13 @@ class MicrocenterProvider:
 
                 updated_count += 1
 
-        # Check for unlisted items from previous scans
-        unlisted_items = MicrocenterItem.query.filter(
-            MicrocenterItem.store_id == self.store_id,
-            ~MicrocenterItem.sku.in_(scraped_skus)
-        ).all()
-        for unlisted in unlisted_items:
-            unlisted.in_stock = False
-            unlisted.stock_count = 0
-            unlisted.stock_text = "Out of Stock / Unlisted"
-            unlisted.last_scanned_at = now
+        # Check for unlisted items from previous scans (computed from preloaded rows)
+        for existing_item in existing_items:
+            if existing_item.store_id == self.store_id and existing_item.sku not in scraped_skus:
+                existing_item.in_stock = False
+                existing_item.stock_count = 0
+                existing_item.stock_text = "Out of Stock / Unlisted"
+                existing_item.last_scanned_at = now
 
         db.session.commit()
 
@@ -515,16 +535,21 @@ class MicrocenterProvider:
                     except Exception as e:
                         logger.error(f"Failed to dispatch MicroCenter low stock alert for {ls_item.name}: {e}")
 
-        # Update telemetry in SystemSetting
+        # Update telemetry in SystemSetting in a single batch transaction
         total_tracked = MicrocenterItem.query.filter_by(store_id=self.store_id).count()
         in_stock_tracked = MicrocenterItem.query.filter_by(store_id=self.store_id, in_stock=True).count()
-        SystemSetting.record_successful_run("microcenter", dt=now)
-        SystemSetting.set_val("microcenter_item_count", total_tracked)
-        SystemSetting.set_val("microcenter_in_stock_count", in_stock_tracked)
-        SystemSetting.set_val("microcenter_price_changes_count", len(price_changes))
-        SystemSetting.set_val(
-            "microcenter_last_scan_status",
-            f"Charlotte store scan complete: {len(scraped_products)} items scanned, {len(price_changes)} price changes, {len(restocks)} restocks."
+        SystemSetting.record_successful_run(
+            "microcenter",
+            dt=now,
+            extra_updates={
+                "microcenter_item_count": total_tracked,
+                "microcenter_in_stock_count": in_stock_tracked,
+                "microcenter_price_changes_count": len(price_changes),
+                "microcenter_last_scan_status": (
+                    f"Charlotte store scan complete: {len(scraped_products)} items scanned, "
+                    f"{len(price_changes)} price changes, {len(restocks)} restocks."
+                ),
+            },
         )
 
         return {

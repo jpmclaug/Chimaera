@@ -761,7 +761,7 @@ class SystemSetting(db.Model):
 
     _cache: dict[str, tuple[float, str | None]] = {}
     _cache_lock = threading.Lock()
-    _CACHE_TTL = 60.0
+    _CACHE_TTL = 300.0
 
     @classmethod
     def _use_cache(cls) -> bool:
@@ -896,11 +896,18 @@ class SystemSetting(db.Model):
                 cls._cache[k] = (now_ts, sv)
 
     @classmethod
-    def record_successful_run(cls, process_name: str, dt: datetime | None = None, max_keep: int = 10) -> list[str]:
+    def record_successful_run(
+        cls,
+        process_name: str,
+        dt: datetime | None = None,
+        max_keep: int = 10,
+        extra_updates: dict[str, any] | None = None,
+    ) -> list[str]:
         """
         Records a successful run timestamp for the given process ('microcenter' or 'registry').
         Maintains a JSON list of ISO timestamp strings ordered from newest to oldest.
-        Also updates the legacy single-timestamp setting ('microcenter_last_scan_time' or 'last_poll_time').
+        Also updates the legacy single-timestamp setting ('microcenter_last_scan_time' or 'last_poll_time')
+        plus any optional extra_updates in a single batch transaction.
         Returns the updated list of recent ISO timestamp strings.
         """
         if dt is None:
@@ -938,9 +945,14 @@ class SystemSetting(db.Model):
         # Limit to max_keep
         trimmed = existing[:max_keep]
 
-        # Save both keys
-        cls.set_val(list_key, json.dumps(trimmed))
-        cls.set_val(legacy_key, iso_str)
+        # Save both keys (plus any extra telemetry updates) in a single batch transaction
+        updates = {
+            list_key: json.dumps(trimmed),
+            legacy_key: iso_str,
+        }
+        if extra_updates:
+            updates.update(extra_updates)
+        cls.set_many(updates)
         return trimmed
 
     @classmethod

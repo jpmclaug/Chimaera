@@ -109,7 +109,51 @@ logger = logging.getLogger(__name__)
 _deck_tactics_locks = defaultdict(threading.Lock)
 
 
-_SCHEMA_MIGRATION_VERSION = "2026-12-perf-v2"
+class _CachedUser:
+    """Lightweight detached snapshot of scalar User attributes for TTL auth caching."""
+
+    __slots__ = (
+        "id",
+        "email",
+        "name",
+        "picture",
+        "is_admin",
+        "is_active",
+        "discord_webhook_url",
+        "inventory_gdrive_url",
+        "inventory_gdrive_file_id",
+        "inventory_gdrive_file_name",
+        "inventory_gdrive_sha256",
+        "api_token",
+        "created_at",
+        "last_login",
+    )
+
+    def __init__(self, **kwargs):
+        for slot in self.__slots__:
+            setattr(self, slot, kwargs.get(slot))
+
+    @classmethod
+    def from_orm(cls, user_obj: User) -> "_CachedUser":
+        return cls(
+            id=user_obj.id,
+            email=user_obj.email,
+            name=user_obj.name,
+            picture=user_obj.picture,
+            is_admin=bool(user_obj.is_admin),
+            is_active=bool(user_obj.is_active),
+            discord_webhook_url=user_obj.discord_webhook_url,
+            inventory_gdrive_url=user_obj.inventory_gdrive_url,
+            inventory_gdrive_file_id=user_obj.inventory_gdrive_file_id,
+            inventory_gdrive_file_name=user_obj.inventory_gdrive_file_name,
+            inventory_gdrive_sha256=user_obj.inventory_gdrive_sha256,
+            api_token=user_obj.api_token,
+            created_at=user_obj.created_at,
+            last_login=user_obj.last_login,
+        )
+
+
+_SCHEMA_MIGRATION_VERSION = "2026-12-neon-opt-v1"
 
 
 def _migrate_db_schema(app):
@@ -581,11 +625,11 @@ def _migrate_db_schema(app):
                                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                             )
                         """))
-                        conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_user_id ON user_inventory_card (user_id)"))
-                        conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_name ON user_inventory_card (name)"))
+                        conn.execute(db.text("DROP INDEX IF EXISTS idx_inventory_user_id"))
+                        conn.execute(db.text("DROP INDEX IF EXISTS idx_inventory_name"))
+                        conn.execute(db.text("DROP INDEX IF EXISTS idx_inventory_lname_img"))
+                        conn.execute(db.text("DROP INDEX IF EXISTS idx_inventory_scryfall_id"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_user_lname ON user_inventory_card (user_id, lower(name))"))
-                        conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_lname_img ON user_inventory_card (lower(name)) WHERE image_uri IS NOT NULL"))
-                        conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_scryfall_id ON user_inventory_card (scryfall_id)"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_inventory_user_cid ON user_inventory_card (user_id, color_identity)"))
                         conn.execute(db.text("ALTER TABLE user_inventory_card ADD COLUMN IF NOT EXISTS enrichment_attempts INTEGER DEFAULT 0"))
                         conn.execute(db.text("""
@@ -675,57 +719,58 @@ def _migrate_db_schema(app):
                 except Exception as pg_err:
                     logger.warning(f"PostgreSQL migration check skipped or timed out: {pg_err}")
 
-            # Bootstrap Initial Primary Admin
-            admin_email = (app.config.get("ADMIN_EMAIL") or "jpmclaug@gmail.com").strip().lower()
-            if admin_email:
-                allowed = AllowedEmail.get_by_email(admin_email)
-                if not allowed:
-                    allowed = AllowedEmail(
-                        email=admin_email,
-                        notes="Primary System Administrator (Bootstrap)",
-                        is_admin=True,
-                        added_by="System Bootstrap",
-                    )
-                    db.session.add(allowed)
-                    db.session.commit()
-                else:
-                    if not allowed.is_admin:
-                        allowed.is_admin = True
+            if not skip_ddl or app.config.get("TESTING"):
+                # Bootstrap Initial Primary Admin
+                admin_email = (app.config.get("ADMIN_EMAIL") or "jpmclaug@gmail.com").strip().lower()
+                if admin_email:
+                    allowed = AllowedEmail.get_by_email(admin_email)
+                    if not allowed:
+                        allowed = AllowedEmail(
+                            email=admin_email,
+                            notes="Primary System Administrator (Bootstrap)",
+                            is_admin=True,
+                            added_by="System Bootstrap",
+                        )
+                        db.session.add(allowed)
                         db.session.commit()
+                    else:
+                        if not allowed.is_admin:
+                            allowed.is_admin = True
+                            db.session.commit()
 
-                admin_user = User.query.filter(db.func.lower(User.email) == admin_email).first()
-                if not admin_user:
-                    admin_user = User(
-                        email=admin_email,
-                        name="Primary Administrator",
-                        is_admin=True,
-                        is_active=True,
-                    )
-                    db.session.add(admin_user)
-                    db.session.commit()
-                else:
-                    if not admin_user.is_admin:
-                        admin_user.is_admin = True
-                        admin_user.is_active = True
+                    admin_user = User.query.filter(db.func.lower(User.email) == admin_email).first()
+                    if not admin_user:
+                        admin_user = User(
+                            email=admin_email,
+                            name="Primary Administrator",
+                            is_admin=True,
+                            is_active=True,
+                        )
+                        db.session.add(admin_user)
                         db.session.commit()
+                    else:
+                        if not admin_user.is_admin:
+                            admin_user.is_admin = True
+                            admin_user.is_active = True
+                            db.session.commit()
 
-                # Assign any orphan cards to the primary administrator
-                if admin_user.id:
-                    orphans = WatchlistItem.query.filter(WatchlistItem.user_id.is_(None)).all()
-                    if orphans:
-                        for card in orphans:
-                            card.user_id = admin_user.id
-                        db.session.commit()
-                        logger.info(f"Assigned {len(orphans)} legacy watchlist items to admin ({admin_email}).")
+                    # Assign any orphan cards to the primary administrator
+                    if admin_user.id:
+                        orphans = WatchlistItem.query.filter(WatchlistItem.user_id.is_(None)).all()
+                        if orphans:
+                            for card in orphans:
+                                card.user_id = admin_user.id
+                            db.session.commit()
+                            logger.info(f"Assigned {len(orphans)} legacy watchlist items to admin ({admin_email}).")
 
-                # Ensure default AI model is one of the two supported models (gemini-4-hydrogen or gemini-3.5-flash-lite)
-                try:
-                    current_model = SystemSetting.get_val("gemini_default_model")
-                    if not current_model or current_model not in GEMINI_ALLOWED_MODEL_IDS:
-                        SystemSetting.set_val("gemini_default_model", GEMINI_DEFAULT_MODEL)
-                        logger.info(f"Migrated default AI model in SystemSetting to {GEMINI_DEFAULT_MODEL}.")
-                except Exception as model_mig_err:
-                    logger.debug(f"Gemini default model migration check skipped: {model_mig_err}")
+                    # Ensure default AI model is one of the two supported models (gemini-4-hydrogen or gemini-3.5-flash-lite)
+                    try:
+                        current_model = SystemSetting.get_val("gemini_default_model")
+                        if not current_model or current_model not in GEMINI_ALLOWED_MODEL_IDS:
+                            SystemSetting.set_val("gemini_default_model", GEMINI_DEFAULT_MODEL)
+                            logger.info(f"Migrated default AI model in SystemSetting to {GEMINI_DEFAULT_MODEL}.")
+                    except Exception as model_mig_err:
+                        logger.debug(f"Gemini default model migration check skipped: {model_mig_err}")
 
             if not skip_ddl:
                 try:
@@ -788,6 +833,13 @@ def create_app(test_config=None):
     if test_config:
         app.config.update(test_config)
 
+    # SQLite StaticPool/NullPool does not accept QueuePool args (pool_size, max_overflow)
+    if str(app.config.get("SQLALCHEMY_DATABASE_URI", "")).startswith("sqlite"):
+        eng_opts = dict(app.config.get("SQLALCHEMY_ENGINE_OPTIONS") or {})
+        eng_opts.pop("pool_size", None)
+        eng_opts.pop("max_overflow", None)
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = eng_opts
+
     # Enable Gzip / Brotli HTTP response compression when available
     try:
         from flask_compress import Compress
@@ -824,10 +876,21 @@ def create_app(test_config=None):
     app.inventory_manager = inventory_manager
     app.card_add_evaluator = card_add_evaluator
 
-    with app.app_context():
-        db.create_all()
-        _migrate_db_schema(app)
-        logger.info("Database initialized successfully.")
+    if app.config.get("TESTING") or app.config.get("RUN_DB_MIGRATIONS_ON_BOOT", True):
+        with app.app_context():
+            db.create_all()
+            _migrate_db_schema(app)
+            logger.info("Database initialized successfully.")
+    else:
+        logger.info("Skipping boot-time db.create_all() / schema migration (RUN_DB_MIGRATIONS_ON_BOOT=false).")
+
+    @app.cli.command("init-db")
+    def init_db_command():
+        """Create tables and run schema migrations on demand."""
+        with app.app_context():
+            db.create_all()
+            _migrate_db_schema(app)
+            logger.info("On-demand init-db completed.")
 
     # ---------------------------------------------------------
     # Authentication & Activity Telemetry Helpers
@@ -853,9 +916,11 @@ def create_app(test_config=None):
         while True:
             batch = []
             try:
-                first = _activity_queue.get(timeout=1.0)
+                first = _activity_queue.get(timeout=5.0)
                 batch.append(first)
-                while len(batch) < 25:
+                # Brief coalesce window so bursts of PAGE_VIEW writes share a single commit
+                time.sleep(0.25)
+                while len(batch) < 50:
                     try:
                         batch.append(_activity_queue.get_nowait())
                     except queue.Empty:
@@ -952,13 +1017,56 @@ def create_app(test_config=None):
                 pass
             return None
 
-    def get_current_user():
-        """Resolves the active user from session."""
+    _user_auth_cache: dict[int, tuple[float, _CachedUser]] = {}
+    _user_auth_cache_lock = threading.Lock()
+    _USER_AUTH_CACHE_TTL = 180.0
+
+    def _invalidate_user_cache(user_id: int | None = None) -> None:
+        with _user_auth_cache_lock:
+            if user_id is None:
+                _user_auth_cache.clear()
+            else:
+                _user_auth_cache.pop(user_id, None)
+
+    def get_current_user(attached: bool = False):
+        """Resolves the active user from session, using a short TTL scalar cache for read paths."""
         user_id = session.get("user_id")
         if not user_id:
             return None
-        if not hasattr(g, "current_user") or g.current_user is None or g.current_user.id != user_id:
-            g.current_user = db.session.get(User, user_id)
+
+        if attached:
+            cur = getattr(g, "current_user", None)
+            if cur is None or cur.id != user_id or not isinstance(cur, User):
+                g.current_user = db.session.get(User, user_id)
+            return g.current_user
+
+        cur = getattr(g, "current_user", None)
+        if cur is not None and cur.id == user_id:
+            return cur
+
+        use_cache = (
+            not app.config.get("TESTING")
+            or bool(app.config.get("ENABLE_USER_AUTH_CACHE_IN_TESTS", False))
+        )
+        if use_cache:
+            now_mono = time.monotonic()
+            with _user_auth_cache_lock:
+                entry = _user_auth_cache.get(user_id)
+                if entry and (now_mono - entry[0]) < _USER_AUTH_CACHE_TTL:
+                    g.current_user = entry[1]
+                    return g.current_user
+
+            orm_user = db.session.get(User, user_id)
+            if orm_user is None:
+                g.current_user = None
+                return None
+            cached_user = _CachedUser.from_orm(orm_user)
+            with _user_auth_cache_lock:
+                _user_auth_cache[user_id] = (time.monotonic(), cached_user)
+            g.current_user = cached_user
+            return g.current_user
+
+        g.current_user = db.session.get(User, user_id)
         return g.current_user
 
     def login_required(f):
@@ -967,6 +1075,7 @@ def create_app(test_config=None):
         def decorated_function(*args, **kwargs):
             user = get_current_user()
             if not user or not user.is_active:
+                _invalidate_user_cache(session.get("user_id"))
                 session.clear()
                 if request.path.startswith("/api/"):
                     return jsonify({"error": "Authentication required. Session expired or unauthorized."}), 401
@@ -980,6 +1089,7 @@ def create_app(test_config=None):
         def decorated_function(*args, **kwargs):
             user = get_current_user()
             if not user or not user.is_active:
+                _invalidate_user_cache(session.get("user_id"))
                 session.clear()
                 if request.path.startswith("/api/"):
                     return jsonify({"error": "Authentication required."}), 401
@@ -1308,6 +1418,7 @@ def create_app(test_config=None):
                 user.is_admin = bool(is_primary or (allowed_entry and allowed_entry.is_admin))
                 user.last_login = datetime.now(timezone.utc)
                 db.session.commit()
+            _invalidate_user_cache(user.id)
 
             if not user.is_active:
                 logger.warning(f"Login attempt by suspended user account: {email}")
@@ -1376,6 +1487,7 @@ def create_app(test_config=None):
             user.last_login = datetime.now(timezone.utc)
             user.is_admin = bool(is_primary or (allowed_entry and allowed_entry.is_admin))
             db.session.commit()
+        _invalidate_user_cache(user.id)
 
         if not user.is_active:
             log_activity(
@@ -1404,6 +1516,7 @@ def create_app(test_config=None):
         current = get_current_user()
         if current:
             log_activity("LOGOUT", details=f"Session terminated for {current.email}", user=current)
+            _invalidate_user_cache(current.id)
         session.clear()
         flash("SYSTEM LOGOUT // Tactical session terminated.", "info")
         return redirect(url_for("login_page"))
@@ -1519,6 +1632,8 @@ def create_app(test_config=None):
             existing_user.is_active = True
 
         db.session.commit()
+        if existing_user:
+            _invalidate_user_cache(existing_user.id)
         log_activity("ADMIN_ACTION", details=f"Authorized whitelist email: '{email}' (Admin: {is_admin_grant})", user=current_admin)
         return jsonify({
             "message": f"Authorized '{email}' for Chimaera access.",
@@ -1550,6 +1665,8 @@ def create_app(test_config=None):
             u.is_admin = False
 
         db.session.commit()
+        if u:
+            _invalidate_user_cache(u.id)
         log_activity("ADMIN_ACTION", details=f"Revoked access clearance for '{revoked_email}'", user=current_admin)
         return jsonify({"message": f"Revoked authorization for '{revoked_email}'."})
 
@@ -1572,6 +1689,8 @@ def create_app(test_config=None):
             u.is_admin = entry.is_admin
 
         db.session.commit()
+        if u:
+            _invalidate_user_cache(u.id)
         status_label = "ADMINISTRATOR" if entry.is_admin else "OPERATOR"
         log_activity("ADMIN_ACTION", details=f"Updated clearance for '{entry.email}' to {status_label}", user=current_admin)
         return jsonify({
@@ -1594,6 +1713,7 @@ def create_app(test_config=None):
 
         target_user.is_active = not target_user.is_active
         db.session.commit()
+        _invalidate_user_cache(target_user.id)
 
         status_label = "ACTIVE" if target_user.is_active else "SUSPENDED"
         log_activity("ADMIN_ACTION", details=f"Updated user status for '{target_user.email}' to {status_label}", user=current_admin)
@@ -1667,6 +1787,11 @@ def create_app(test_config=None):
             active_tab="settings",
         )
 
+    @app.route("/healthz")
+    def healthz():
+        """DB-free liveness probe for Cloud Run and uptime monitors."""
+        return jsonify({"status": "ok"}), 200
+
     # ---------------------------------------------------------
     # PWA & Mobile Web App Asset Routes
     # ---------------------------------------------------------
@@ -1707,24 +1832,13 @@ def create_app(test_config=None):
             return watchlist_items
 
         try:
-            inv_rows = inventory_manager.get_owned_rows(user_id)
-            if not inv_rows:
+            owned_map, binder_names_map = inventory_manager.get_owned_maps(user_id)
+            if not owned_map:
                 for item in watchlist_items:
                     item.in_binder = False
                     item.binder_count = 0
                     item.binder_names = []
             else:
-                owned_map: Dict[str, int] = defaultdict(int)
-                binder_names_map: Dict[str, set] = defaultdict(set)
-
-                for c_name, c_qty, c_binder in inv_rows:
-                    qty = max(1, int(c_qty or 1))
-                    b_name = c_binder.strip() if c_binder else ""
-                    for k in get_card_match_keys(c_name):
-                        owned_map[k] += qty
-                        if b_name:
-                            binder_names_map[k].add(b_name)
-
                 for item in watchlist_items:
                     item_keys = get_card_match_keys(item.name)
                     count = max([owned_map.get(k, 0) for k in item_keys] or [0])
@@ -3975,13 +4089,18 @@ def create_app(test_config=None):
                             progress_cb=_on_progress,
                         )
                         now = utc_now()
-                        recent_times = SystemSetting.record_successful_run("registry", dt=now)
                         deals_found = sum(1 for s in results if s.get("is_deal"))
-                        SystemSetting.set_val("last_poll_count", len(results))
-                        SystemSetting.set_val("last_poll_deals", deals_found)
-                        SystemSetting.set_val(
-                            "last_poll_status",
-                            f"Surveillance cycle complete: {len(results)} targets monitored, {deals_found} active deals triggered."
+                        recent_times = SystemSetting.record_successful_run(
+                            "registry",
+                            dt=now,
+                            extra_updates={
+                                "last_poll_count": len(results),
+                                "last_poll_deals": deals_found,
+                                "last_poll_status": (
+                                    f"Surveillance cycle complete: {len(results)} targets monitored, "
+                                    f"{deals_found} active deals triggered."
+                                ),
+                            },
                         )
                         u_obj = db.session.get(User, uid)
                         log_activity("PRICE_REFRESH", details=f"Refreshed all {len(results)} targets", user=u_obj)
@@ -4014,13 +4133,18 @@ def create_app(test_config=None):
         items = WatchlistItem.query.filter_by(user_id=user_id).all()
         results = deal_engine.poll_user_cards(items, notify=True)
         now = utc_now()
-        recent_times = SystemSetting.record_successful_run("registry", dt=now)
         deals_found = sum(1 for s in results if s.get("is_deal"))
-        SystemSetting.set_val("last_poll_count", len(results))
-        SystemSetting.set_val("last_poll_deals", deals_found)
-        SystemSetting.set_val(
-            "last_poll_status",
-            f"Surveillance cycle complete: {len(results)} targets monitored, {deals_found} active deals triggered."
+        recent_times = SystemSetting.record_successful_run(
+            "registry",
+            dt=now,
+            extra_updates={
+                "last_poll_count": len(results),
+                "last_poll_deals": deals_found,
+                "last_poll_status": (
+                    f"Surveillance cycle complete: {len(results)} targets monitored, "
+                    f"{deals_found} active deals triggered."
+                ),
+            },
         )
         log_activity("PRICE_REFRESH", details=f"Refreshed all {len(results)} targets", user=user)
         return jsonify({
@@ -4063,12 +4187,17 @@ def create_app(test_config=None):
             now = utc_now()
             all_user_items = WatchlistItem.query.filter_by(user_id=user.id).all()
             deals_found = sum(1 for it in all_user_items if it.is_deal)
-            SystemSetting.record_successful_run("registry", dt=now)
-            SystemSetting.set_val("last_poll_count", len(all_user_items))
-            SystemSetting.set_val("last_poll_deals", deals_found)
-            SystemSetting.set_val(
-                "last_poll_status",
-                f"Surveillance cycle complete: {len(all_user_items)} targets monitored, {deals_found} active deals triggered."
+            SystemSetting.record_successful_run(
+                "registry",
+                dt=now,
+                extra_updates={
+                    "last_poll_count": len(all_user_items),
+                    "last_poll_deals": deals_found,
+                    "last_poll_status": (
+                        f"Surveillance cycle complete: {len(all_user_items)} targets monitored, "
+                        f"{deals_found} active deals triggered."
+                    ),
+                },
             )
             log_activity("PRICE_REFRESH", details=f"Refreshed all {len(all_user_items)} targets (batched)", user=user)
 
@@ -4186,6 +4315,8 @@ def create_app(test_config=None):
         VendorPrice.query.filter_by(watchlist_id=item.id).delete(synchronize_session=False)
         db.session.delete(item)
         db.session.commit()
+        if add_to_inventory:
+            inventory_manager.bump_inventory_version(user.id)
 
         msg = f"Acquired '{card_name}' in person!"
         if add_to_inventory:
@@ -5123,7 +5254,7 @@ def create_app(test_config=None):
     @login_required
     def get_user_settings():
         """Returns the authenticated user's profile and notification settings."""
-        user = get_current_user()
+        user = get_current_user(attached=True)
         return jsonify({
             "user": user.to_dict(),
             "discord_webhook_url": user.discord_webhook_url,
@@ -5134,7 +5265,7 @@ def create_app(test_config=None):
     @login_required
     def update_user_discord_webhook():
         """Updates or clears the authenticated user's private Discord Webhook URL."""
-        user = get_current_user()
+        user = get_current_user(attached=True)
         data = request.get_json(silent=True) or {}
         raw_url = data.get("discord_webhook_url")
 
@@ -5147,6 +5278,7 @@ def create_app(test_config=None):
             user.discord_webhook_url = None
 
         db.session.commit()
+        _invalidate_user_cache(user.id)
         log_activity("SETTINGS_UPDATE", details="Updated Discord Webhook configuration", user=user)
         return jsonify({
             "message": "Discord webhook configuration saved successfully.",
@@ -7753,6 +7885,7 @@ def create_app(test_config=None):
             if normalized_mode == "replace":
                 user.inventory_gdrive_sha256 = content_hash if is_gdrive_source else None
                 db.session.commit()
+                _invalidate_user_cache(user.id)
         except Exception as e:
             logger.error(f"Error importing collection cards for user {user.id}: {e}", exc_info=True)
             try:
@@ -7807,6 +7940,7 @@ def create_app(test_config=None):
         if user.inventory_gdrive_url != gdrive_url:
             user.inventory_gdrive_url = gdrive_url
             db.session.commit()
+            _invalidate_user_cache(user.id)
 
         if (
             normalized_mode == "replace"
@@ -7835,7 +7969,7 @@ def create_app(test_config=None):
     @login_required
     def api_inventory_upload():
         """Parses ManaBox CSV and updates user's collection in replace or merge mode."""
-        user = get_current_user()
+        user = get_current_user(attached=True)
         mode = request.form.get("mode", "replace").strip().lower()
         if mode not in ("replace", "merge"):
             mode = "replace"
@@ -7893,7 +8027,7 @@ def create_app(test_config=None):
     @login_required
     def api_inventory_sync_gdrive():
         """Synchronizes collection inventory from saved or provided Google Drive CSV link."""
-        user = get_current_user()
+        user = get_current_user(attached=True)
         data = request.get_json(silent=True) or {}
         gdrive_url = data.get("gdrive_url") or request.form.get("gdrive_url") or user.inventory_gdrive_url
         mode = (data.get("mode") or request.form.get("mode") or "replace").strip().lower()
@@ -7922,7 +8056,7 @@ def create_app(test_config=None):
     @login_required
     def api_inventory_import_drive():
         """Imports a ManaBox CSV or Google Sheet picked via Google Picker (drive.file scope)."""
-        user = get_current_user()
+        user = get_current_user(attached=True)
         data = request.get_json(silent=True) or {}
         token = str(data.get("access_token") or "").strip()
         mode = str(data.get("mode") or "replace").strip().lower()
@@ -7963,6 +8097,7 @@ def create_app(test_config=None):
         user.inventory_gdrive_file_id = file_id[:128]
         user.inventory_gdrive_file_name = (meta.get("name") or file_name or "Drive CSV")[:255]
         db.session.commit()
+        _invalidate_user_cache(user.id)
 
         content_hash = ManaBoxInventoryParser.compute_content_hash(csv_content)
         extra_resp = {
@@ -7992,7 +8127,7 @@ def create_app(test_config=None):
     @login_required
     def api_inventory_delete_card(card_id: int):
         """Deletes a single card from the user's inventory."""
-        user = get_current_user()
+        user = get_current_user(attached=True)
         card = db.session.get(UserInventoryCard, card_id)
         if not card or card.user_id != user.id:
             return jsonify({"error": "Card not found in your inventory."}), 404
@@ -8001,6 +8136,8 @@ def create_app(test_config=None):
         db.session.delete(card)
         user.inventory_gdrive_sha256 = None
         db.session.commit()
+        _invalidate_user_cache(user.id)
+        inventory_manager.bump_inventory_version(user.id)
         log_activity("INVENTORY_DELETE", details=f"Removed '{card_name}' from collection", user=user)
         return jsonify({"success": True, "message": f"Removed '{card_name}' from your collection."})
 
@@ -8008,10 +8145,12 @@ def create_app(test_config=None):
     @login_required
     def api_inventory_clear():
         """Clears all inventory cards for the current user."""
-        user = get_current_user()
+        user = get_current_user(attached=True)
         count = UserInventoryCard.query.filter_by(user_id=user.id).delete()
         user.inventory_gdrive_sha256 = None
         db.session.commit()
+        _invalidate_user_cache(user.id)
+        inventory_manager.bump_inventory_version(user.id)
         log_activity("INVENTORY_CLEAR", details=f"Cleared {count} items from collection", user=user)
         return jsonify({"success": True, "message": f"Successfully cleared {count} collection entries."})
 
@@ -9276,10 +9415,11 @@ def create_app(test_config=None):
     @login_required
     def gemini_hub_page():
         """Renders the Gemini Mobile App & Cloud Run MCP Integration Hub."""
-        user = get_current_user()
+        user = get_current_user(attached=True)
         if not user.api_token:
             user.ensure_api_token()
             db.session.commit()
+            _invalidate_user_cache(user.id)
 
         base_url = _get_external_base_url()
         mcp_url = f"{base_url}/mcp?token={user.api_token}"
@@ -9300,9 +9440,10 @@ def create_app(test_config=None):
     @login_required
     def api_regenerate_user_token():
         """Regenerates the authenticated user's MCP API token."""
-        user = get_current_user()
+        user = get_current_user(attached=True)
         new_token = user.regenerate_api_token()
         db.session.commit()
+        _invalidate_user_cache(user.id)
         log_activity("MCP_TOKEN_REGENERATED", details="Regenerated Gemini Mobile MCP API token", user=user)
         base_url = _get_external_base_url()
         return jsonify({
@@ -9332,8 +9473,10 @@ def create_app(test_config=None):
 
     app._attach_ownership_and_allocations = _attach_ownership_and_allocations
     app._compute_fleet_stats = _compute_fleet_stats
+    app._invalidate_user_cache = _invalidate_user_cache
+    app._user_auth_cache = _user_auth_cache
 
-    if not app.config.get("TESTING"):
+    if not app.config.get("TESTING") and app.config.get("AUTO_RESUME_ENRICHMENT_ON_BOOT", False):
         try:
             def _auto_resume():
                 with app.app_context():

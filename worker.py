@@ -52,15 +52,18 @@ def setup_signal_handlers():
     signal.signal(signal.SIGTERM, signal_handler)
 
 
-def run_worker_cycle(deal_engine: DealEngine, notify: bool = True) -> dict:
+def run_worker_cycle(deal_engine: DealEngine, notify: bool = True, once_mode: bool = False) -> dict:
     """Executes a single surveillance sweep across all watchlist targets."""
     start_time = datetime.now(timezone.utc)
     logger.info("Executing surveillance cycle across monitored target registry...")
-    
+
     try:
-        # Update worker heartbeat in DB
-        SystemSetting.set_val("worker_heartbeat", start_time.isoformat())
-        SystemSetting.set_val("worker_status", "running")
+        # In --once cron mode, defer DB telemetry writes until after scraping so Neon isn't woken early
+        if not once_mode:
+            SystemSetting.set_many({
+                "worker_heartbeat": start_time.isoformat(),
+                "worker_status": "running",
+            })
 
         results = deal_engine.poll_all_cards(notify=notify)
 
@@ -75,14 +78,20 @@ def run_worker_cycle(deal_engine: DealEngine, notify: bool = True) -> dict:
                 logger.error(f"Error syncing MicroCenter in worker cycle: {mc_err}")
 
         duration = (datetime.now(timezone.utc) - start_time).total_seconds()
-        
+
         deals_count = sum(1 for r in results if r.get("is_deal"))
         logger.info(
             f"Surveillance cycle completed in {duration:.2f}s: "
             f"{len(results)} targets scanned, {deals_count} active deals detected."
         )
 
-        SystemSetting.set_val("worker_status", "idle")
+        if once_mode:
+            SystemSetting.set_many({
+                "worker_heartbeat": datetime.now(timezone.utc).isoformat(),
+                "worker_status": "idle",
+            })
+        else:
+            SystemSetting.set_val("worker_status", "idle")
         return {
             "success": True,
             "count": len(results),
@@ -93,8 +102,10 @@ def run_worker_cycle(deal_engine: DealEngine, notify: bool = True) -> dict:
     except Exception as e:
         logger.error(f"Error during surveillance cycle: {e}", exc_info=True)
         try:
-            SystemSetting.set_val("worker_status", "error")
-            SystemSetting.set_val("last_poll_status", f"Worker error: {str(e)}")
+            SystemSetting.set_many({
+                "worker_status": "error",
+                "last_poll_status": f"Worker error: {str(e)}",
+            })
         except Exception:
             pass
         return {"success": False, "error": str(e)}
@@ -149,11 +160,24 @@ def main():
         # Single cycle mode
         if args.once:
             logger.info("Operating Mode: SINGLE SWEEP (--once)")
-            res = run_worker_cycle(deal_engine, notify=notify)
+            res = run_worker_cycle(deal_engine, notify=notify, once_mode=True)
             sys.exit(0 if res.get("success") else 1)
 
         # Continuous daemon mode
-        logger.info("Operating Mode: CONTINUOUS DAEMON (Adaptive Database Cadence)")
+        is_neon_db = "neon.tech" in (Config.SQLALCHEMY_DATABASE_URI or "").lower()
+        if is_neon_db:
+            logger.warning(
+                "Continuous daemon mode detected against Neon Postgres! "
+                "Periodic DB polling prevents Neon scale-to-zero; prefer `python worker.py --once` via cron."
+            )
+        import os as _os
+        default_idle_sleep = 300 if is_neon_db else 30
+        try:
+            idle_sleep_seconds = max(30, int(_os.getenv("WORKER_IDLE_SLEEP_SECONDS", default_idle_sleep)))
+        except (ValueError, TypeError):
+            idle_sleep_seconds = default_idle_sleep
+
+        logger.info(f"Operating Mode: CONTINUOUS DAEMON (Adaptive Database Cadence, idle_sleep={idle_sleep_seconds}s)")
         SystemSetting.set_val("worker_status", "online")
 
         last_run_timestamp = 0.0
@@ -200,18 +224,16 @@ def main():
                     should_run = True
 
                 if should_run:
-                    run_worker_cycle(deal_engine, notify=notify)
+                    run_worker_cycle(deal_engine, notify=notify, once_mode=False)
                     last_run_timestamp = time.time()
                     last_heartbeat_timestamp = time.time()
-                elif (current_time - last_heartbeat_timestamp) >= 60.0:
-                    # Throttle worker heartbeat to at most once every 60 seconds to save egress/writes
+                elif (current_time - last_heartbeat_timestamp) >= max(60.0, float(idle_sleep_seconds)):
+                    # Throttle worker heartbeat to reduce Neon wakeups/writes
                     SystemSetting.set_val("worker_heartbeat", datetime.now(timezone.utc).isoformat())
                     last_heartbeat_timestamp = current_time
 
-            # Sleep in responsive 1-second ticks up to 30 seconds to allow graceful shutdown
-            # and reduce database polling query frequency from every 5s to every 30s
-            sleep_slice = 30
-            for _ in range(int(sleep_slice)):
+            # Sleep in responsive 1-second ticks to allow graceful shutdown
+            for _ in range(int(idle_sleep_seconds)):
                 if not running:
                     break
                 time.sleep(1)

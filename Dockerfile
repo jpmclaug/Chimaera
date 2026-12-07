@@ -4,7 +4,9 @@ FROM python:3.11-slim
 # Prevent Python from writing .pyc files and buffer stdout/stderr
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=8080
+    PORT=8080 \
+    RUN_DB_MIGRATIONS_ON_BOOT=false \
+    AUTO_RESUME_ENRICHMENT_ON_BOOT=false
 
 WORKDIR /app
 

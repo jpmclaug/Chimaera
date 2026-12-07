@@ -7,8 +7,9 @@ import json
 import logging
 import time
 import threading
+from collections import defaultdict
 from typing import Dict, Any, List, Optional, Tuple
-from flask import g, has_request_context
+from flask import current_app, g, has_app_context, has_request_context
 from sqlalchemy import func, case, or_, and_, distinct
 from models import db, UserInventoryCard, DeckAnalysis, utc_now
 from providers.scryfall import ScryfallProvider
@@ -21,6 +22,10 @@ _enrichment_status: Dict[int, Dict[str, Any]] = {}
 _enrichment_lock = threading.Lock()
 _inventory_versions: Dict[int, int] = {}
 _status_cache: Dict[int, Any] = {}
+_owned_rows_cache: Dict[int, Tuple[float, int, List[Tuple[str, int, Optional[str]]]]] = {}
+_owned_maps_cache: Dict[int, Tuple[float, int, Tuple[Dict[str, int], Dict[str, Any]]]] = {}
+_OWNED_CACHE_TTL = 180.0
+_ENRICHMENT_STATUS_CACHE_TTL = 15.0
 _allocations_cache: Dict[int, Tuple[Tuple[int, Any, int], Dict[str, Any]]] = {}
 _allocations_lock = threading.Lock()
 
@@ -360,10 +365,19 @@ class InventoryManager:
         return f"{c_name}::{c_set}::{c_col}::{c_foil}"
 
     @staticmethod
-    def get_owned_rows(user_id: int) -> List[Tuple[str, int, Optional[str]]]:
+    def _use_cross_request_cache() -> bool:
+        try:
+            if has_app_context() and current_app.config.get("TESTING"):
+                return bool(current_app.config.get("ENABLE_INVENTORY_CACHE_IN_TESTS", False))
+        except Exception:
+            pass
+        return True
+
+    @classmethod
+    def get_owned_rows(cls, user_id: int) -> List[Tuple[str, int, Optional[str]]]:
         """
         Retrieves lightweight (name, quantity, binder_name) tuples for a user's collection,
-        avoiding heavy columns like oracle_text and image_uri, cached per request context.
+        avoiding heavy columns like oracle_text and image_uri, cached per request and across requests.
         """
         if not user_id:
             return []
@@ -375,15 +389,79 @@ class InventoryManager:
             if user_id in cache:
                 return cache[user_id]
 
+        use_cross_cache = cls._use_cross_request_cache()
+        version = cls.get_inventory_version(user_id)
+        if use_cross_cache:
+            now_mono = time.monotonic()
+            with _enrichment_lock:
+                entry = _owned_rows_cache.get(user_id)
+                if entry and entry[1] == version and (now_mono - entry[0]) < _OWNED_CACHE_TTL:
+                    rows = entry[2]
+                    if has_request_context():
+                        g._owned_rows_cache[user_id] = rows
+                    return rows
+
         rows = db.session.query(
             UserInventoryCard.name,
             UserInventoryCard.quantity,
             UserInventoryCard.binder_name
         ).filter(UserInventoryCard.user_id == user_id).all()
 
+        if use_cross_cache:
+            with _enrichment_lock:
+                _owned_rows_cache[user_id] = (time.monotonic(), version, rows)
+
         if has_request_context():
             g._owned_rows_cache[user_id] = rows
         return rows
+
+    @classmethod
+    def get_owned_maps(cls, user_id: int) -> Tuple[Dict[str, int], Dict[str, set]]:
+        """
+        Returns precomputed (owned_map, binder_names_map) keyed by get_card_match_keys,
+        cached per request and across requests (invalidated on inventory mutations).
+        """
+        if not user_id:
+            return {}, {}
+
+        if has_request_context():
+            cache = getattr(g, "_owned_maps_cache", None)
+            if cache is None:
+                cache = {}
+                g._owned_maps_cache = cache
+            if user_id in cache:
+                return cache[user_id]
+
+        use_cross_cache = cls._use_cross_request_cache()
+        version = cls.get_inventory_version(user_id)
+        if use_cross_cache:
+            now_mono = time.monotonic()
+            with _enrichment_lock:
+                entry = _owned_maps_cache.get(user_id)
+                if entry and entry[1] == version and (now_mono - entry[0]) < _OWNED_CACHE_TTL:
+                    maps = entry[2]
+                    if has_request_context():
+                        g._owned_maps_cache[user_id] = maps
+                    return maps
+
+        inv_rows = cls.get_owned_rows(user_id)
+        owned_map: Dict[str, int] = defaultdict(int)
+        binder_names_map: Dict[str, set] = defaultdict(set)
+        for c_name, c_qty, c_binder in inv_rows:
+            qty = max(1, int(c_qty or 1))
+            b_name = c_binder.strip() if c_binder else ""
+            for k in get_card_match_keys(c_name):
+                owned_map[k] += qty
+                if b_name:
+                    binder_names_map[k].add(b_name)
+
+        maps = (dict(owned_map), dict(binder_names_map))
+        if use_cross_cache:
+            with _enrichment_lock:
+                _owned_maps_cache[user_id] = (time.monotonic(), version, maps)
+        if has_request_context():
+            g._owned_maps_cache[user_id] = maps
+        return maps
 
     @staticmethod
     def _get_user_deck_index(user_id: int) -> Dict[str, Any]:
@@ -541,8 +619,14 @@ class InventoryManager:
             return
         with _enrichment_lock:
             _inventory_versions[user_id] = _inventory_versions.get(user_id, 0) + 1
-            if user_id in _status_cache:
-                del _status_cache[user_id]
+            _status_cache.pop(user_id, None)
+            _owned_rows_cache.pop(user_id, None)
+            _owned_maps_cache.pop(user_id, None)
+        if has_request_context():
+            for attr in ("_owned_rows_cache", "_owned_maps_cache"):
+                req_c = getattr(g, attr, None)
+                if isinstance(req_c, dict):
+                    req_c.pop(user_id, None)
 
     @classmethod
     def get_inventory_version(cls, user_id: int) -> int:
@@ -561,7 +645,26 @@ class InventoryManager:
         now = time.time()
         with _enrichment_lock:
             cached = _status_cache.get(user_id)
-            if cached and (now - cached[0] < 2.0):
+            active = _enrichment_status.get(user_id, {})
+            is_running = bool(active.get("is_running", False))
+            if cached and (is_running or (now - cached[0] < _ENRICHMENT_STATUS_CACHE_TTL)):
+                if is_running:
+                    processed = active.get("processed", 0)
+                    total_job = active.get("total", cached[1].get("unresolved_count", 0))
+                    updated = active.get("updated", 0)
+                    pct = round((processed / total_job) * 100.0, 1) if total_job > 0 else cached[1].get("percent", 0.0)
+                    live = dict(cached[1])
+                    live.update({
+                        "is_running": True,
+                        "job_total": total_job,
+                        "job_processed": processed,
+                        "job_updated": updated,
+                        "percent": pct,
+                        "started_at": active.get("started_at"),
+                        "finished_at": active.get("finished_at"),
+                        "error": active.get("error"),
+                    })
+                    return live
                 return dict(cached[1])
 
         counts_row = db.session.query(
