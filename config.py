@@ -10,6 +10,8 @@ class Config:
 
     SECRET_KEY = os.getenv("SECRET_KEY", "chimera-dev-secret-key-mtg")
     PERMANENT_SESSION_LIFETIME = timedelta(days=30)
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = "Lax"
 
 
     # Neon Postgres connection string (e.g. postgresql://... or postgresql+psycopg://...)

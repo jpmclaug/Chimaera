@@ -3,7 +3,7 @@
  * Accelerates mobile load times via Cache-First static asset & Scryfall card thumbnail caching,
  * while keeping HTML navigations and live pricing API requests strictly Network-First.
  */
-const STATIC_CACHE = "chimaera-static-v5";
+const STATIC_CACHE = "chimaera-static-v6";
 const ART_CACHE = "chimaera-art-v3";
 const MAX_ART_ENTRIES = 1000;
 let isTrimming = false;
@@ -24,9 +24,9 @@ self.addEventListener("activate", (event) => {
         );
         if (self.registration && self.registration.navigationPreload) {
             try {
-                await self.registration.navigationPreload.enable();
+                await self.registration.navigationPreload.disable();
             } catch (_) {
-                // Ignore if navigation preload cannot be enabled
+                // Ignore if navigation preload cannot be disabled
             }
         }
         await self.clients.claim();
@@ -73,21 +73,18 @@ self.addEventListener("fetch", (event) => {
     const req = event.request;
     if (req.method !== "GET") return;
 
-    // 0. Navigation Preload for top-level HTML requests (Network-First)
-    if (req.mode === "navigate") {
-        event.respondWith((async () => {
-            try {
-                const preload = await event.preloadResponse;
-                if (preload) return preload;
-            } catch (_) {
-                // Fall through to normal fetch
-            }
-            return fetch(req);
-        })());
-        return;
-    }
+    // 0. Bypass Service Worker for all top-level HTML navigations (prevents OAuth 302 redirect failures)
+    if (req.mode === "navigate") return;
 
     const url = new URL(req.url);
+
+    // Explicitly bypass same-origin auth routes
+    if (
+        url.origin === self.location.origin &&
+        (url.pathname.startsWith("/auth/") || url.pathname === "/login" || url.pathname === "/logout")
+    ) {
+        return;
+    }
 
     // 1. Stale-While-Revalidate for Google Fonts stylesheet
     if (url.hostname === "fonts.googleapis.com") {

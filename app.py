@@ -28,6 +28,7 @@ from flask import (
 )
 import requests
 from apscheduler.schedulers.background import BackgroundScheduler
+from werkzeug.middleware.proxy_fix import ProxyFix
 from config import Config
 from models import (
     db,
@@ -814,6 +815,7 @@ def parse_bulk_card_names(raw_input: str) -> list[str]:
 def create_app(test_config=None):
     """Application factory for Chimaera MTG Market Tracker."""
     app = Flask(__name__)
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
     app.config.from_object(Config)
     app.config.setdefault("SEND_FILE_MAX_AGE_DEFAULT", 31536000)
     app.config.setdefault("COMPRESS_BR_LEVEL", 2)
@@ -1079,7 +1081,7 @@ def create_app(test_config=None):
                 session.clear()
                 if request.path.startswith("/api/"):
                     return jsonify({"error": "Authentication required. Session expired or unauthorized."}), 401
-                return redirect(url_for("login_page", next=request.url))
+                return redirect(url_for("login_page", next=request.full_path.rstrip("?")))
             return f(*args, **kwargs)
         return decorated_function
 
@@ -1093,7 +1095,7 @@ def create_app(test_config=None):
                 session.clear()
                 if request.path.startswith("/api/"):
                     return jsonify({"error": "Authentication required."}), 401
-                return redirect(url_for("login_page", next=request.url))
+                return redirect(url_for("login_page", next=request.full_path.rstrip("?")))
             if not user.is_admin:
                 if request.path.startswith("/api/"):
                     return jsonify({"error": "Administrative clearance required."}), 403
@@ -1286,7 +1288,8 @@ def create_app(test_config=None):
         if base_url:
             redirect_uri = f"{base_url}/auth/google/callback"
         else:
-            is_https = request.headers.get("X-Forwarded-Proto") == "https" or request.is_secure
+            forwarded_proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+            is_https = forwarded_proto == "https" or request.is_secure
             scheme = "https" if is_https else "http"
             redirect_uri = url_for("google_auth_callback", _external=True, _scheme=scheme)
 
@@ -1331,7 +1334,8 @@ def create_app(test_config=None):
             if base_url:
                 redirect_uri = f"{base_url}/auth/google/callback"
             else:
-                is_https = request.headers.get("X-Forwarded-Proto") == "https" or request.is_secure
+                forwarded_proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+                is_https = forwarded_proto == "https" or request.is_secure
                 scheme = "https" if is_https else "http"
                 redirect_uri = url_for("google_auth_callback", _external=True, _scheme=scheme)
 

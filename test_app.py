@@ -2444,6 +2444,40 @@ class ChimeraTestSuite(unittest.TestCase):
             self.assertEqual(refreshed.finish, "any")
             self.assertEqual(refreshed.target_price, 8.50)
 
+    def test_52_mobile_oauth_redirect_flash_and_sw_bypass(self):
+        """Tests flashed errors on /login, HTTPS ProxyFix OAuth redirect + SameSite=Lax cookie, and SW nav bypass."""
+        with self.client.session_transaction() as sess:
+            sess.clear()
+
+        # 1. Invalid OAuth state flashes error and /login renders it
+        resp_cb = self.client.get("/auth/google/callback?state=invalid-state&code=abc", follow_redirects=True)
+        self.assertEqual(resp_cb.status_code, 200)
+        html_cb = resp_cb.data.decode("utf-8")
+        self.assertIn("Invalid OAuth state token", html_cb)
+
+        # 2. /auth/google behind HTTPS proxy builds https callback URI and sets SameSite=Lax session cookie
+        with patch.dict(self.app.config, {"GOOGLE_CLIENT_ID": "test-google-client-id", "APP_BASE_URL": ""}):
+            resp_auth = self.client.get(
+                "/auth/google?next=/inventory",
+                headers={"X-Forwarded-Proto": "https", "Host": "example.run.app"},
+                follow_redirects=False,
+            )
+        self.assertEqual(resp_auth.status_code, 302)
+        location = resp_auth.headers.get("Location", "")
+        self.assertIn("https://accounts.google.com/o/oauth2/v2/auth", location)
+        self.assertIn("redirect_uri=https%3A%2F%2Fexample.run.app%2Fauth%2Fgoogle%2Fcallback", location)
+        set_cookie_headers = resp_auth.headers.getlist("Set-Cookie")
+        self.assertTrue(any("SameSite=Lax" in c for c in set_cookie_headers), f"Expected SameSite=Lax in {set_cookie_headers}")
+
+        # 3. /sw.js bypasses navigation & auth requests and disables navigationPreload
+        resp_sw = self.client.get("/sw.js")
+        self.assertEqual(resp_sw.status_code, 200)
+        sw_text = resp_sw.data.decode("utf-8")
+        self.assertIn('if (req.mode === "navigate") return;', sw_text)
+        self.assertNotIn("navigationPreload.enable()", sw_text)
+        self.assertIn("navigationPreload.disable()", sw_text)
+        self.assertIn('"/auth/"', sw_text)
+
 
 if __name__ == "__main__":
     unittest.main()

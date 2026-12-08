@@ -36,6 +36,18 @@
             </div>
         </div>
 
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        <div class="space-y-2 mb-5">
+            {% for category, message in messages %}
+            <div class="p-3 border text-xs font-mono leading-relaxed {% if category == 'error' %}bg-[#DC143C]/15 border-[#DC143C] text-[#FF3358]{% elif category == 'success' %}bg-[#10B981]/15 border-[#10B981] text-[#10B981]{% else %}bg-[#00CED1]/15 border-[#00CED1] text-[#00CED1]{% endif %}">
+                {{ message }}
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+        {% endwith %}
+
         <!-- Google OAuth Action Button -->
         <div class="space-y-4">
             <a href="{{ url_for('google_auth', next=next_url) }}" 
