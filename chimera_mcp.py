@@ -3209,7 +3209,13 @@ def _execute_manage_tcgplayer_orders(user: User, args: dict[str, Any]) -> dict[s
     """Lists tracked TCGplayer orders, imports pasted order text, fetches Gmail order emails, or marks an order complete."""
     from models import TCGPlayerOrder, SystemSetting, utc_now
     from inventory_manager import InventoryManager
-    from tcgplayer_parser import TCGPlayerPurchaseParser, TCGPlayerEmailFetcher, extract_parenthetical_alias
+    from tcgplayer_parser import (
+        TCGPlayerPurchaseParser,
+        TCGPlayerEmailFetcher,
+        extract_parenthetical_alias,
+        compute_package_fingerprint,
+        extract_parent_order_number,
+    )
 
     def _auto_remove_watchlist_matches(items_dicts: list[dict[str, Any]]) -> list[str]:
         if not items_dicts:
@@ -3266,6 +3272,8 @@ def _execute_manage_tcgplayer_orders(user: User, args: dict[str, Any]) -> dict[s
             if not o_items:
                 continue
             o_num = grp.get("order_number") or (f"{base_ord}-P{idx}" if len(package_groups) > 1 else base_ord)
+            p_num = grp.get("parent_order_number") or extract_parent_order_number(o_num)
+            fp = grp.get("package_fingerprint") or compute_package_fingerprint(o_items)
             s_name = grp.get("seller") or "TCGplayer Marketplace"
             o_date = grp.get("order_date") or utc_now().strftime("%b %d, %Y")
             total_qty = sum(max(1, int(x.get("quantity") or 1)) for x in o_items)
@@ -3274,16 +3282,26 @@ def _execute_manage_tcgplayer_orders(user: User, args: dict[str, Any]) -> dict[s
                 order_number=o_num,
                 seller_summary=s_name,
             ).first()
+            if not existing_ord and fp:
+                existing_ord = TCGPlayerOrder.query.filter_by(
+                    user_id=user.id,
+                    package_fingerprint=fp,
+                ).first()
             if existing_ord:
-                existing_ord.items_json = json.dumps(o_items)
-                existing_ord.total_quantity = total_qty
-                existing_ord.unique_cards_count = len(o_items)
-                existing_ord.status = order_status
+                if not existing_ord.package_fingerprint and fp:
+                    existing_ord.package_fingerprint = fp
+                if not existing_ord.parent_order_number and p_num:
+                    existing_ord.parent_order_number = p_num
+                if existing_ord.status != "completed" and order_status == "completed":
+                    existing_ord.status = "completed"
+                    existing_ord.completed_at = utc_now()
                 created_orders.append(existing_ord.to_dict())
             else:
                 new_ord = TCGPlayerOrder(
                     user_id=user.id,
                     order_number=o_num,
+                    parent_order_number=p_num,
+                    package_fingerprint=fp,
                     order_date_str=o_date,
                     seller_summary=s_name,
                     source="mcp_import",
@@ -3378,7 +3396,7 @@ def _execute_manage_tcgplayer_orders(user: User, args: dict[str, Any]) -> dict[s
     return {
         "success": True,
         "orders": serialized,
-        "active_orders_count": sum(1 for o in serialized if o["status"] == "ordered"),
+        "active_orders_count": sum(1 for o in serialized if o.get("is_in_transit", o["status"] in ("ordered", "shipped", "partial"))),
         "completed_orders_count": sum(1 for o in serialized if o["status"] == "completed"),
     }
 

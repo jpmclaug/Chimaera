@@ -117,9 +117,9 @@
             <button type="button" onclick="filterToOrderedBinder()" class="px-3 py-1.5 bg-[#10141D] hover:bg-[#222B3D] text-[#F59E0B] border border-[#F59E0B]/40 text-xs font-mono font-bold uppercase transition">
                 Filter "Ordered"
             </button>
-            <button type="button" onclick="openTcgPurchaseModal('tracker')" class="px-3 py-1.5 bg-[#10B981] hover:bg-[#059669] text-slate-950 text-xs font-mono font-bold uppercase transition">
-                Track &amp; Mark Complete
-            </button>
+            <a href="/orders" class="px-3 py-1.5 bg-[#10B981] hover:bg-[#059669] text-slate-950 text-xs font-mono font-bold uppercase transition inline-flex items-center">
+                Track &amp; Mark Complete &rarr;
+            </a>
         </div>
     </div>
 
@@ -279,7 +279,7 @@
             </button>
             <button type="button" id="tabBtnFile" onclick="switchUploadTab('file')"
                     class="pb-2 px-3 border-b-2 border-transparent text-[#94A3B8] hover:text-white font-bold uppercase flex items-center gap-1.5 transition">
-                <span>📄 Local File Upload</span>
+                <span>📄 Device / Drive App</span>
             </button>
         </div>
 
@@ -307,19 +307,31 @@
         <!-- Tab Panel 1: Google Drive Picker -->
         <div id="gdriveTabPanel" class="space-y-3">
             {% if drive_picker_configured %}
-                {% if saved_gdrive_file_id %}
-                <div class="bg-[#10141D] border border-[#263245] px-3 py-2 flex items-center justify-between text-[11px] font-mono">
-                    <span class="text-[#94A3B8]">Last synced: <strong class="text-white">{{ saved_gdrive_file_name or saved_gdrive_file_id }}</strong></span>
-                    <button type="button" onclick="triggerQuickGdriveSync()" class="text-cyan-400 hover:underline font-bold">Quick Re-sync</button>
+                <div id="savedDriveSyncCard" class="{% if not saved_gdrive_file_id %}hidden {% endif %}bg-[#10141D] border border-[#263245] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] font-mono">
+                    <span class="text-[#94A3B8] truncate min-w-0">Last synced: <strong id="savedDriveFileNameLabel" class="text-white truncate">{{ saved_gdrive_file_name or saved_gdrive_file_id }}</strong></span>
+                    <button type="button" onclick="triggerQuickGdriveSync()"
+                            class="w-full sm:w-auto px-3 py-2 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-1.5 flex-shrink-0">
+                        <span>⚡ Sync Saved Drive File</span>
+                    </button>
                 </div>
-                {% endif %}
+
+                <button type="button" id="btnMobileNativeDrivePicker" onclick="triggerMobileNativeFilePick()"
+                        class="sm:hidden w-full px-4 py-3 bg-[#10B981] hover:bg-[#059669] text-slate-950 font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-2">
+                    <span>📱</span>
+                    <span>Pick CSV from Phone / Drive App</span>
+                </button>
+                <p class="sm:hidden text-[10px] font-mono text-[#94A3B8] text-center">Opens your device file browser (includes Google Drive) for 1-tap mobile selection.</p>
 
                 <button type="button" id="btnDrivePicker" onclick="openDrivePicker()"
-                        class="w-full px-4 py-3 bg-[#10141D] hover:bg-[#10B981]/10 border-2 border-dashed border-[#263245] hover:border-[#10B981] text-white font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-2">
+                        class="hidden sm:flex w-full px-4 py-3 bg-[#10141D] hover:bg-[#10B981]/10 border-2 border-dashed border-[#263245] hover:border-[#10B981] text-white font-mono text-xs font-bold uppercase transition items-center justify-center gap-2">
                     <span>☁️</span>
                     <span>Choose file from Drive</span>
                 </button>
-                <p class="sm:hidden text-[10px] font-mono text-[#94A3B8] text-center">Tip: tap your file in Google Drive, then tap <strong>Select</strong> at the bottom.</p>
+                <button type="button" id="btnDrivePickerMobile" onclick="openDrivePicker()"
+                        class="sm:hidden w-full px-3 py-2 bg-[#10141D] hover:bg-[#222B3D] border border-[#263245] text-[#94A3B8] hover:text-white font-mono text-[11px] font-bold uppercase transition flex items-center justify-center gap-2">
+                    <span>☁️</span>
+                    <span>Try Google Web Picker (Desktop recommended)</span>
+                </button>
 
                 <!-- Selected Drive File Banner -->
                 <div id="selectedDriveFileInfo" class="hidden bg-[#10141D] border border-[#10B981]/50 p-3 flex items-center justify-between font-mono text-xs">
@@ -365,7 +377,7 @@
                  onclick="document.getElementById('csvFileInput').click()">
                 <div class="text-3xl">📄</div>
                 <div class="text-xs font-mono font-bold text-white uppercase" id="dropLabel">Drag & Drop ManaBox .CSV file here</div>
-                <p class="text-[10px] text-[#64748B] font-mono">or click to browse your files (smaller files)</p>
+                <p class="text-[10px] text-[#64748B] font-mono">or tap to browse your device / Google Drive app</p>
                 <input type="file" id="csvFileInput" accept=".csv,text/csv,text/comma-separated-values,application/csv,text/plain" class="hidden" onchange="handleFileSelect(event)">
             </div>
 

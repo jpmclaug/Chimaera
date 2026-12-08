@@ -130,6 +130,13 @@
                                             </div>
                                             <span class="text-[#10B981]">&rarr;</span>
                                         </a>
+                                        <a href="/orders" class="flex items-center justify-between p-1.5 hover:bg-[#10141D] border {% if active_tab == 'orders' %}border-[#00CED1] text-white bg-[#10141D]{% else %}border-transparent text-[#94A3B8] hover:text-white{% endif %} transition">
+                                            <div class="flex items-center space-x-2">
+                                                <span class="font-bold">Order Tracker</span>
+                                                <span class="bg-[#00CED1]/20 text-[#00CED1] border border-[#00CED1]/50 text-[9px] px-1 py-0.2 font-mono font-bold uppercase">ORDERS</span>
+                                            </div>
+                                            <span class="text-[#00CED1]">&rarr;</span>
+                                        </a>
                                     </div>
                                 </div>
 
@@ -236,14 +243,14 @@
                                 </div>
                                 <span class="text-[10px] text-[#64748B]">[BATCH]</span>
                             </button>
-                            <button onclick="toggleLogoMenu(); openTcgPurchaseModal();" class="w-full flex items-center justify-between p-2 text-left hover:bg-[#10141D] text-[#94A3B8] hover:text-[#FF3358] transition">
+                            <button onclick="toggleLogoMenu(); openTcgPurchaseModal('gmail');" class="w-full flex items-center justify-between p-2 text-left hover:bg-[#10141D] text-[#94A3B8] hover:text-[#00CED1] transition">
                                 <div class="flex items-center space-x-2">
-                                    <svg class="w-3.5 h-3.5 text-[#DC143C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                                    <svg class="w-3.5 h-3.5 text-[#00CED1]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"></path>
                                     </svg>
-                                    <span>TCGplayer Reconciliation</span>
+                                    <span>Import TCG Orders</span>
                                 </div>
-                                <span class="text-[10px] text-[#DC143C]">[RECON]</span>
+                                <span class="text-[10px] text-[#00CED1]">[SYNC]</span>
                             </button>
                             <button onclick="toggleLogoMenu(); openCadenceModal();" class="w-full flex items-center justify-between p-2 text-left hover:bg-[#10141D] text-[#94A3B8] hover:text-white transition">
                                 <div class="flex items-center space-x-2">
@@ -460,6 +467,13 @@
                             </div>
                             <span class="text-[#10B981]">&rarr;</span>
                         </a>
+                        <a href="/orders" onclick="closeMobileDrawer()" class="flex items-center justify-between p-2 hover:bg-[#10141D] border {% if active_tab == 'orders' %}border-[#00CED1] text-white bg-[#10141D]{% else %}border-transparent text-[#94A3B8] hover:text-white{% endif %} transition">
+                            <div class="flex items-center space-x-2">
+                                <span class="font-bold">Order Tracker</span>
+                                <span class="bg-[#00CED1]/20 text-[#00CED1] border border-[#00CED1]/50 text-[9px] px-1 py-0.2 font-bold uppercase">ORDERS</span>
+                            </div>
+                            <span class="text-[#00CED1]">&rarr;</span>
+                        </a>
                     </div>
                 </div>
 
@@ -566,14 +580,14 @@
                     </div>
                     <span class="text-[10px] text-[#64748B]">[BATCH]</span>
                 </button>
-                <button onclick="closeMobileDrawer(); openTcgPurchaseModal();" class="w-full flex items-center justify-between p-2.5 text-left hover:bg-[#10141D] text-[#94A3B8] hover:text-[#FF3358] transition">
+                <button onclick="closeMobileDrawer(); openTcgPurchaseModal('gmail');" class="w-full flex items-center justify-between p-2.5 text-left hover:bg-[#10141D] text-[#94A3B8] hover:text-[#00CED1] transition">
                     <div class="flex items-center space-x-2">
-                        <svg class="w-4 h-4 text-[#DC143C]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                        <svg class="w-4 h-4 text-[#00CED1]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"></path>
                         </svg>
-                        <span>TCGplayer Reconciliation</span>
+                        <span>Import TCG Orders</span>
                     </div>
-                    <span class="text-[10px] text-[#DC143C]">[RECON]</span>
+                    <span class="text-[10px] text-[#00CED1]">[SYNC]</span>
                 </button>
                 <button onclick="closeMobileDrawer(); openCadenceModal();" class="w-full flex items-center justify-between p-2.5 text-left hover:bg-[#10141D] text-[#94A3B8] hover:text-white transition">
                     <div class="flex items-center space-x-2">
@@ -1054,63 +1068,63 @@
         </div>
     </div>
 
-    <!-- TCGplayer Purchase Reconciliation & Order Tracker Modal -->
+    <!-- TCGplayer Order Import & Gmail Preview Modal -->
     <div id="modal-tcgplayer-purchase" class="fixed inset-0 bg-black/80 z-50 hidden flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
         <div class="bg-[#1B2230] border-2 border-[#263245] max-w-4xl w-full p-4 sm:p-6 relative max-h-[92vh] max-h-[92dvh] flex flex-col my-auto shadow-2xl">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[#263245] pb-3 mb-3 sm:mb-4 gap-2 flex-shrink-0">
                 <div>
                     <div class="flex items-center space-x-2">
-                        <span class="text-xs font-mono text-[#DC143C] uppercase tracking-widest block font-bold">PROTOCOL // 0x4C</span>
-                        <span class="bg-[#DC143C]/20 text-[#FF3358] border border-[#DC143C]/50 text-[10px] px-1.5 py-0.2 font-mono font-bold uppercase">ORDER IMPORT &amp; WATCHLIST SYNC</span>
+                        <span class="text-xs font-mono text-[#00CED1] uppercase tracking-widest block font-bold">PROTOCOL // 0x4C</span>
+                        <span class="bg-[#00CED1]/15 text-[#00CED1] border border-[#00CED1]/40 text-[10px] px-1.5 py-0.2 font-mono font-bold uppercase">GMAIL SYNC &amp; MANIFEST IMPORT</span>
                     </div>
-                    <h3 class="text-base font-heading font-black text-white uppercase tracking-wider mt-0.5">TCGplayer Order Import &amp; Binder Tracker</h3>
+                    <h3 class="text-base font-heading font-black text-white uppercase tracking-wider mt-0.5">Import TCGplayer Orders</h3>
                 </div>
-                <div class="flex items-center space-x-2 self-end sm:self-auto">
+                <div class="flex items-center space-x-2 self-end sm:self-auto flex-wrap gap-y-1">
                     <div class="flex bg-[#10141D] p-0.5 border border-[#263245] font-mono text-[11px]">
-                        <button type="button" id="btn-tcg-mode-reconcile" onclick="switchTcgModalMode('reconcile')" class="px-2.5 py-1 bg-[#00CED1] text-slate-950 font-bold uppercase transition">
-                            📥 Import Orders
+                        <button type="button" id="btn-tcg-mode-gmail" onclick="switchTcgModalMode('gmail')" class="px-2.5 py-1 bg-[#00CED1] text-slate-950 font-bold uppercase transition">
+                            📬 Sync Gmail
                         </button>
-                        <button type="button" id="btn-tcg-mode-tracker" onclick="switchTcgModalMode('tracker')" class="px-2.5 py-1 text-[#94A3B8] hover:text-white font-bold uppercase transition flex items-center space-x-1">
-                            <span>🚚 Track Orders</span>
-                            <span id="tcg-active-orders-badge" class="bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/40 px-1 text-[9px] font-bold">0</span>
+                        <button type="button" id="btn-tcg-mode-paste" onclick="switchTcgModalMode('paste')" class="px-2.5 py-1 text-[#94A3B8] hover:text-white font-bold uppercase transition">
+                            📋 Paste Manifest
                         </button>
                     </div>
+                    <a href="/orders" class="px-2.5 py-1 bg-[#10141D] hover:bg-[#222B3D] border border-[#F59E0B]/40 text-[#F59E0B] text-[11px] font-mono font-bold uppercase transition flex items-center space-x-1">
+                        <span>🚚 Orders</span>
+                        <span id="tcg-active-orders-badge" class="bg-[#F59E0B]/20 text-[#F59E0B] px-1 text-[10px] font-bold">0</span>
+                    </a>
                     <button onclick="closeTcgPurchaseModal()" class="text-[#94A3B8] hover:text-white text-2xl leading-none font-mono min-w-[40px] min-h-[40px] flex items-center justify-center">&times;</button>
                 </div>
             </div>
 
             <!-- Scrollable Modal Body -->
             <div class="space-y-3 sm:space-y-4 overflow-y-auto flex-1 min-h-0 pr-1 -mr-1 modal-scrollable">
-                <!-- ========================================================= -->
-                <!-- MODE 1: 1-STEP ORDER IMPORT & AUTO-WATCHLIST REMOVAL       -->
-                <!-- ========================================================= -->
-                <div id="tcg-mode-reconcile-view" class="space-y-3 sm:space-y-4">
-                    <!-- Binder & Order Tracking Configuration Bar -->
-                    <div class="bg-[#10141D] p-3 border border-[#263245] space-y-2">
-                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <div class="flex items-center space-x-2.5">
-                                <input type="checkbox" id="tcg-add-inventory-check" checked class="w-4 h-4 text-[#00CED1] rounded-none bg-[#10141D] border-[#263245] focus:ring-0 cursor-pointer">
-                                <label for="tcg-add-inventory-check" class="text-xs font-mono text-[#F1F5F9] font-bold cursor-pointer">
-                                    Add cards to Collection Binder &amp; Track Order
-                                </label>
-                            </div>
-                            <div class="flex flex-wrap items-center gap-2 text-xs font-mono">
-                                <select id="tcg-inventory-mode-select" class="bg-[#1B2230] border border-[#263245] text-white px-2 py-1 text-[11px] focus:border-[#00CED1]">
-                                    <option value="ordered" selected>🚚 Status: "Ordered" (In Transit — Auto-move when complete)</option>
-                                    <option value="completed">✅ Status: "Completed" (Already Delivered — Add directly to Binder)</option>
-                                </select>
-                                <input type="text" id="tcg-target-binder-input" value="Acquired" placeholder="Target Binder (e.g. Acquired)" title="Destination binder when order is marked complete" class="bg-[#1B2230] border border-[#263245] text-white px-2 py-1 text-[11px] w-full sm:w-32 focus:border-[#00CED1]">
-                            </div>
+                <!-- Shared Binder & Order Tracking Configuration Bar -->
+                <div class="bg-[#10141D] p-3 border border-[#263245] space-y-2">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div class="flex items-center space-x-2.5">
+                            <input type="checkbox" id="tcg-add-inventory-check" checked class="w-4 h-4 text-[#00CED1] rounded-none bg-[#10141D] border-[#263245] focus:ring-0 cursor-pointer">
+                            <label for="tcg-add-inventory-check" class="text-xs font-mono text-[#F1F5F9] font-bold cursor-pointer">
+                                Track Packages &amp; Sync to Collection Binder
+                            </label>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2 text-xs font-mono">
+                            <select id="tcg-inventory-mode-select" class="bg-[#1B2230] border border-[#263245] text-white px-2 py-1 text-[11px] focus:border-[#00CED1]">
+                                <option value="ordered" selected>🚚 In Transit (Hold in "Ordered" binder)</option>
+                                <option value="completed">✅ Delivered (Add directly to Binder)</option>
+                            </select>
+                            <input type="text" id="tcg-target-binder-input" value="Acquired" placeholder="Target Binder (e.g. Acquired)" title="Destination binder when delivered" class="bg-[#1B2230] border border-[#263245] text-white px-2 py-1 text-[11px] w-full sm:w-32 focus:border-[#00CED1]">
                         </div>
                     </div>
+                </div>
 
-                    <!-- Gmail IMAP Auto-Fetch Bar -->
+                <!-- MODE 1: GMAIL SCAN -> PREVIEW & CONFIRM -->
+                <div id="tcg-mode-gmail-view" class="space-y-3">
                     <div class="bg-[#10141D] border border-[#263245] p-3 space-y-2.5">
                         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                             <div class="flex items-center space-x-2">
                                 <span class="text-sm">📬</span>
                                 <div>
-                                    <span class="text-xs font-mono font-bold text-white uppercase tracking-wider">Sync &amp; Import from Gmail</span>
+                                    <span class="text-xs font-mono font-bold text-white uppercase tracking-wider">Gmail Order Scanner</span>
                                     <span id="tcg-gmail-status-pill" class="ml-2 text-[10px] font-mono px-1.5 py-0.2 bg-[#1B2230] border border-[#263245] text-[#94A3B8]">Checking...</span>
                                 </div>
                             </div>
@@ -1121,8 +1135,8 @@
                                     <option value="60">Last 60 Days</option>
                                     <option value="90">Last 90 Days</option>
                                 </select>
-                                <button type="button" id="btn-tcg-fetch-gmail" onclick="fetchTcgOrdersFromGmail()" class="px-3 py-1 bg-[#00CED1]/15 hover:bg-[#00CED1] text-[#00CED1] hover:text-slate-950 border border-[#00CED1]/50 text-xs font-mono font-bold uppercase transition flex items-center space-x-1">
-                                    <span>⚡ Sync &amp; Import Gmail Orders</span>
+                                <button type="button" id="btn-tcg-fetch-gmail" onclick="scanTcgOrdersFromGmail()" class="px-3 py-1 bg-[#00CED1] hover:bg-[#00A3A3] text-slate-950 text-xs font-mono font-bold uppercase transition flex items-center space-x-1">
+                                    <span>⚡ Scan Gmail</span>
                                 </button>
                                 <button type="button" onclick="toggleTcgGmailSettings()" class="px-2 py-1 bg-[#1B2230] hover:bg-[#263245] text-[#94A3B8] hover:text-white border border-[#263245] text-[11px] font-mono transition" title="Configure Gmail App Password">
                                     ⚙️ Setup
@@ -1133,7 +1147,7 @@
                         <!-- Collapsible Gmail Setup Drawer -->
                         <div id="tcg-gmail-setup-drawer" class="hidden pt-2.5 border-t border-[#263245] space-y-2">
                             <p class="text-[11px] font-mono text-[#94A3B8]">
-                                Enter your Gmail address and a 16-character <a href="https://myaccount.google.com/apppasswords" target="_blank" class="text-[#00CED1] underline">Google App Password</a> to pull TCGplayer order confirmation emails via IMAP.
+                                Enter your Gmail address and a 16-character <a href="https://myaccount.google.com/apppasswords" target="_blank" class="text-[#00CED1] underline">Google App Password</a> to pull TCGplayer order &amp; shipping emails via IMAP.
                             </p>
                             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                 <input type="email" id="tcg-gmail-email-input" placeholder="your.email@gmail.com" class="bg-[#1B2230] border border-[#263245] px-2.5 py-1.5 text-xs font-mono text-white focus:border-[#00CED1]">
@@ -1144,75 +1158,55 @@
                                 <button type="button" onclick="saveTcgGmailSettings()" class="px-3 py-1 bg-[#10B981] hover:bg-[#059669] text-slate-950 text-[11px] font-mono font-bold uppercase">Save Credentials</button>
                             </div>
                         </div>
-
-                        <!-- Fetched Orders Summary List -->
-                        <div id="tcg-fetched-orders-box" class="hidden pt-2 border-t border-[#263245] space-y-1.5">
-                            <div class="flex items-center justify-between text-[11px] font-mono">
-                                <span id="tcg-fetched-orders-label" class="text-[#00CED1] font-bold uppercase">Discovered Orders</span>
-                                <span class="text-[#64748B]">Auto-imported &amp; reconciled with Watchlist</span>
-                            </div>
-                            <div id="tcg-fetched-orders-list" class="max-h-32 overflow-y-auto space-y-1 pr-1"></div>
-                        </div>
                     </div>
 
-                    <!-- Textarea step -->
+                    <!-- Scan Telemetry Strip -->
+                    <div id="tcg-gmail-telemetry" class="hidden bg-[#10141D] border border-[#263245] px-3 py-2 text-[11px] font-mono text-[#94A3B8] flex flex-wrap items-center justify-between gap-2">
+                    </div>
+
+                    <!-- Interactive Preview & Confirm Checklist -->
+                    <div id="tcg-gmail-preview-box" class="hidden space-y-2.5">
+                        <div id="tcg-gmail-preview-list" class="space-y-2 max-h-[42vh] overflow-y-auto pr-1"></div>
+                    </div>
+                </div>
+
+                <!-- MODE 2: MANUAL PASTE MANIFEST -->
+                <div id="tcg-mode-paste-view" class="hidden space-y-3">
                     <div>
                         <div class="flex items-center justify-between mb-1.5">
-                            <label class="block text-xs font-bold text-[#94A3B8] uppercase tracking-wider">Or Paste TCGplayer Purchase Manifest / Order History</label>
+                            <label class="block text-xs font-bold text-[#94A3B8] uppercase tracking-wider">Paste TCGplayer Purchase Manifest / Order History</label>
                             <span id="tcg-counter-badge" class="text-[11px] font-mono text-[#94A3B8] font-bold bg-[#10141D] px-2 py-0.5 border border-[#263245]">[ Ready ]</span>
                         </div>
-                        <textarea id="tcg-purchase-input" rows="5" placeholder="Qty	Description&#10;1	Magic - Aether Revolt - Metallic Rebuke - Near Mint&#10;1	Magic - Commander Legends: Battle for Baldur's Gate - Abdel Adrian, Gorion's Ward (Showcase) - Near Mint..."
+                        <textarea id="tcg-purchase-input" rows="6" placeholder="Qty	Description&#10;1	Magic - Aether Revolt - Metallic Rebuke - Near Mint&#10;1	Magic - Commander Legends: Battle for Baldur's Gate - Abdel Adrian, Gorion's Ward (Showcase) - Near Mint..."
                             autocorrect="off" autocapitalize="off" spellcheck="false"
                             class="w-full bg-[#10141D] border border-[#263245] p-3 text-xs text-white placeholder-[#64748B] focus:border-[#00CED1] font-mono leading-relaxed"
                             oninput="debouncedOnTcgInputChange()"></textarea>
                         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mt-2">
                             <p class="text-[11px] text-[#64748B] font-mono">
-                                Automatically removes any matching cards from your Watchlist and logs packages to your Collection Binder.
+                                Automatically removes matching cards from your Watchlist and logs packages to your Order Tracker.
                             </p>
                             <button type="button" onclick="importTcgPurchaseOrder()" id="btn-tcg-import" class="btn-crimson px-4 py-1.5 text-xs flex items-center justify-center space-x-1.5 uppercase font-mono font-bold flex-shrink-0">
-                                <span>📥 Import Order &amp; Reconcile Watchlist</span>
+                                <span>📥 Import Pasted Manifest</span>
                             </button>
-                        </div>
-                    </div>
-
-                    <!-- Status & Progress Feedback Box -->
-                    <div id="tcg-progress-box" class="hidden bg-[#10141D] border border-[#00CED1]/40 p-3 font-mono text-xs space-y-1.5">
-                        <div class="flex items-center space-x-2 text-[#00CED1]">
-                            <svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
-                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
-                            </svg>
-                            <span id="tcg-progress-text" class="font-bold uppercase tracking-wider">Importing order &amp; removing matched watchlist cards...</span>
-                        </div>
-                    </div>
-
-                    <!-- 1-Step Import Summary Container -->
-                    <div id="tcg-results-container" class="hidden space-y-3">
-                        <div id="tcg-import-summary-banner" class="bg-[#10141D] border border-[#10B981]/50 p-3 font-mono text-xs space-y-2">
-                            <!-- Populated dynamically -->
-                        </div>
-                        <div id="tcg-subview-orders" class="space-y-2.5 max-h-64 overflow-y-auto pr-1">
-                            <!-- Populated dynamically -->
                         </div>
                     </div>
                 </div>
 
-                <!-- ========================================================= -->
-                <!-- MODE 2: ACTIVE ORDERS TRACKER                             -->
-                <!-- ========================================================= -->
-                <div id="tcg-mode-tracker-view" class="hidden space-y-3">
-                    <div class="flex items-center justify-between bg-[#10141D] border border-[#263245] p-2.5 font-mono text-xs">
-                        <div>
-                            <span class="text-white font-bold uppercase">Tracked TCGplayer Orders</span>
-                            <span class="text-[#64748B] text-[11px] ml-2">Mark in-transit orders complete when delivered to auto-move cards from "Ordered" into your binder.</span>
-                        </div>
-                        <button type="button" onclick="loadTrackedTcgOrders()" class="px-2.5 py-1 bg-[#1B2230] hover:bg-[#263245] border border-[#263245] text-[#00CED1] text-[11px]">
-                            ↻ Refresh
-                        </button>
+                <!-- Status & Progress Feedback Box -->
+                <div id="tcg-progress-box" class="hidden bg-[#10141D] border border-[#00CED1]/40 p-3 font-mono text-xs space-y-1.5">
+                    <div class="flex items-center space-x-2 text-[#00CED1]">
+                        <svg class="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+                        </svg>
+                        <span id="tcg-progress-text" class="font-bold uppercase tracking-wider">Working...</span>
                     </div>
-                    <div id="tcg-tracked-orders-container" class="space-y-2.5 max-h-[60vh] overflow-y-auto pr-1">
-                        <!-- Populated dynamically -->
-                    </div>
+                </div>
+
+                <!-- Import Summary Container -->
+                <div id="tcg-results-container" class="hidden space-y-3">
+                    <div id="tcg-import-summary-banner" class="bg-[#10141D] border border-[#10B981]/50 p-3 font-mono text-xs space-y-2"></div>
+                    <div id="tcg-subview-orders" class="space-y-2 max-h-56 overflow-y-auto pr-1"></div>
                 </div>
             </div>
 
@@ -1220,9 +1214,12 @@
             <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#263245] flex-shrink-0 mt-3 sm:mt-4">
                 <button type="button" onclick="closeTcgPurchaseModal()" class="btn-bridge px-3.5 sm:px-4 py-2 text-xs font-mono">Close</button>
                 <div class="flex items-center space-x-2">
-                    <button type="button" id="btn-tcg-view-tracker" onclick="switchTcgModalMode('tracker')" class="px-3.5 sm:px-4 py-2 bg-[#10141D] hover:bg-[#222B3D] border border-[#00CED1]/40 text-[#00CED1] text-xs font-mono font-bold uppercase hidden">
-                        View Tracked Orders &rarr;
+                    <button type="button" id="btn-tcg-commit-gmail" onclick="commitSelectedGmailOrders()" class="hidden px-4 py-2 bg-[#10B981] hover:bg-[#059669] disabled:opacity-40 text-slate-950 text-xs font-mono font-bold uppercase transition">
+                        ✓ Import Selected (0)
                     </button>
+                    <a href="/orders" id="btn-tcg-view-tracker" class="px-3.5 sm:px-4 py-2 bg-[#10141D] hover:bg-[#222B3D] border border-[#00CED1]/40 text-[#00CED1] text-xs font-mono font-bold uppercase hidden">
+                        Open Order Tracker &rarr;
+                    </a>
                 </div>
             </div>
         </div>

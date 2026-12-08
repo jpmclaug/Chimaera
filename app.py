@@ -85,7 +85,17 @@ from secret_lair_advisor import (
     SecretLairGeminiAdvisor,
 )
 from card_add_evaluator import CardAddEvaluator
-from tcgplayer_parser import TCGPlayerPurchaseParser, TCGPlayerEmailFetcher, extract_parenthetical_alias
+from tcgplayer_parser import (
+    TCGPlayerPurchaseParser,
+    TCGPlayerEmailFetcher,
+    extract_parenthetical_alias,
+    compute_package_fingerprint,
+    extract_parent_order_number,
+    _is_generic_seller,
+    _is_generic_order_number,
+    _build_tracking_url,
+    _infer_carrier_from_url_or_number,
+)
 from timewalked_analyzer import (
     ArchidektClient as TimewalkedArchidektClient,
     BRACKET_NAMES as TIMEWALKED_BRACKET_NAMES,
@@ -154,7 +164,7 @@ class _CachedUser:
         )
 
 
-_SCHEMA_MIGRATION_VERSION = "2026-12-neon-opt-v1"
+_SCHEMA_MIGRATION_VERSION = "2026-12-tcg-orders-v2"
 
 
 def _migrate_db_schema(app):
@@ -462,23 +472,45 @@ def _migrate_db_schema(app):
                             id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
                             user_id INTEGER NOT NULL,
                             order_number VARCHAR(120) NOT NULL,
+                            parent_order_number VARCHAR(120),
+                            package_fingerprint VARCHAR(64),
                             email_message_id VARCHAR(255),
                             order_date_str VARCHAR(100),
                             seller_summary VARCHAR(255),
                             source VARCHAR(50) DEFAULT 'manual_paste',
                             status VARCHAR(30) NOT NULL DEFAULT 'ordered',
                             target_binder_name VARCHAR(255) DEFAULT 'Acquired',
+                            carrier VARCHAR(50),
+                            tracking_number VARCHAR(120),
+                            tracking_url VARCHAR(512),
+                            total_price FLOAT,
                             total_quantity INTEGER NOT NULL DEFAULT 0,
                             unique_cards_count INTEGER NOT NULL DEFAULT 0,
                             items_json TEXT,
                             created_at DATETIME,
+                            shipped_at DATETIME,
                             completed_at DATETIME,
                             FOREIGN KEY (user_id) REFERENCES user(id) ON DELETE CASCADE
                         )
                     """))
+                    tcg_cols = [r[1] for r in conn.execute(db.text("PRAGMA table_info(tcgplayer_order)")).fetchall()]
+                    for col_name, col_type in [
+                        ("parent_order_number", "VARCHAR(120)"),
+                        ("package_fingerprint", "VARCHAR(64)"),
+                        ("carrier", "VARCHAR(50)"),
+                        ("tracking_number", "VARCHAR(120)"),
+                        ("tracking_url", "VARCHAR(512)"),
+                        ("total_price", "FLOAT"),
+                        ("shipped_at", "DATETIME"),
+                    ]:
+                        if col_name not in tcg_cols:
+                            logger.info(f"Adding {col_name} column to tcgplayer_order...")
+                            conn.execute(db.text(f"ALTER TABLE tcgplayer_order ADD COLUMN {col_name} {col_type}"))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_tcg_order_user_id ON tcgplayer_order (user_id)"))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_tcg_order_status ON tcgplayer_order (status)"))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_tcg_order_number ON tcgplayer_order (order_number)"))
+                    conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_tcg_order_fingerprint ON tcgplayer_order (package_fingerprint)"))
+                    conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_tcg_order_parent ON tcgplayer_order (parent_order_number)"))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS ix_vendor_price_watchlist_id ON vendor_price (watchlist_id)"))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_vendor_price_watchlist_vendor ON vendor_price (watchlist_id, vendor_name)"))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS ix_microcenter_item_store_id ON microcenter_item (store_id)"))
@@ -670,22 +702,41 @@ def _migrate_db_schema(app):
                                 id SERIAL PRIMARY KEY,
                                 user_id INTEGER NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
                                 order_number VARCHAR(120) NOT NULL,
+                                parent_order_number VARCHAR(120),
+                                package_fingerprint VARCHAR(64),
                                 email_message_id VARCHAR(255),
                                 order_date_str VARCHAR(100),
                                 seller_summary VARCHAR(255),
                                 source VARCHAR(50) DEFAULT 'manual_paste',
                                 status VARCHAR(30) NOT NULL DEFAULT 'ordered',
                                 target_binder_name VARCHAR(255) DEFAULT 'Acquired',
+                                carrier VARCHAR(50),
+                                tracking_number VARCHAR(120),
+                                tracking_url VARCHAR(512),
+                                total_price FLOAT,
                                 total_quantity INTEGER NOT NULL DEFAULT 0,
                                 unique_cards_count INTEGER NOT NULL DEFAULT 0,
                                 items_json TEXT,
                                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                                shipped_at TIMESTAMP,
                                 completed_at TIMESTAMP
                             )
                         """))
+                        for col_name, col_type in [
+                            ("parent_order_number", "VARCHAR(120)"),
+                            ("package_fingerprint", "VARCHAR(64)"),
+                            ("carrier", "VARCHAR(50)"),
+                            ("tracking_number", "VARCHAR(120)"),
+                            ("tracking_url", "VARCHAR(512)"),
+                            ("total_price", "FLOAT"),
+                            ("shipped_at", "TIMESTAMP"),
+                        ]:
+                            conn.execute(db.text(f"ALTER TABLE tcgplayer_order ADD COLUMN IF NOT EXISTS {col_name} {col_type}"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_tcg_order_user_id ON tcgplayer_order (user_id)"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_tcg_order_status ON tcgplayer_order (status)"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_tcg_order_number ON tcgplayer_order (order_number)"))
+                        conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_tcg_order_fingerprint ON tcgplayer_order (package_fingerprint)"))
+                        conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_tcg_order_parent ON tcgplayer_order (parent_order_number)"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS ix_vendor_price_watchlist_id ON vendor_price (watchlist_id)"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_vendor_price_watchlist_vendor ON vendor_price (watchlist_id, vendor_name)"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS ix_microcenter_item_store_id ON microcenter_item (store_id)"))
@@ -4514,6 +4565,286 @@ def create_app(test_config=None):
 
         return list(matched_models.values()), matched_targets, unmatched_purchases
 
+    def _compute_order_fingerprint_from_model(order: TCGPlayerOrder) -> str:
+        if order.package_fingerprint:
+            return order.package_fingerprint
+        return compute_package_fingerprint(order.get_items())
+
+    def _build_card_counter_from_items(items: List[Dict[str, Any]]) -> Counter:
+        c: Counter = Counter()
+        for it in items or []:
+            if not isinstance(it, dict):
+                continue
+            name = (it.get("card_name") or it.get("name") or it.get("raw_name") or "").strip()
+            if not name:
+                continue
+            norm = normalize_card_name(name).lower().strip()
+            if norm:
+                c[norm] += max(1, int(it.get("quantity") or 1))
+        return c
+
+    def _parse_order_date_safe(date_str: Optional[str], fallback_dt: Optional[datetime] = None) -> Optional[datetime]:
+        s = (date_str or "").strip()
+        if s:
+            for fmt in ("%b %d, %Y", "%B %d, %Y", "%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"):
+                try:
+                    return datetime.strptime(s.replace("  ", " "), fmt).replace(tzinfo=timezone.utc)
+                except Exception:
+                    continue
+        if fallback_dt is not None:
+            if fallback_dt.tzinfo is None:
+                return fallback_dt.replace(tzinfo=timezone.utc)
+            return fallback_dt
+        return None
+
+    def _orders_within_window(d1: Optional[datetime], d2: Optional[datetime], max_days: int = 14) -> bool:
+        if d1 is None or d2 is None:
+            return True
+        return abs((d1 - d2).total_seconds()) <= max_days * 86400
+
+    def _match_existing_tcg_order(
+        candidate: Dict[str, Any],
+        existing_orders: List[TCGPlayerOrder],
+        fetched_counts_by_num: Optional[Dict[str, int]] = None,
+    ) -> Tuple[Optional[TCGPlayerOrder], str]:
+        """
+        Matches a fetched/pasted package candidate against existing TCGPlayerOrder records.
+        Returns: (matched_order, match_kind) where match_kind is:
+        'exact' | 'shipping_update' | 'shipping_split' | 'none'
+        """
+        if not existing_orders:
+            return None, "none"
+
+        cand_ord = (candidate.get("order_number") or "").strip().upper()
+        cand_parent = (candidate.get("parent_order_number") or extract_parent_order_number(cand_ord)).strip().upper()
+        cand_sel = (candidate.get("seller_summary") or candidate.get("seller") or "").strip()
+        cand_sel_low = cand_sel.lower()
+        cand_fp = candidate.get("package_fingerprint") or compute_package_fingerprint(candidate.get("items") or [])
+        cand_dt = _parse_order_date_safe(candidate.get("order_date_str") or candidate.get("order_date"))
+        if not cand_dt and candidate.get("order_timestamp"):
+            try:
+                cand_dt = datetime.fromisoformat(str(candidate["order_timestamp"]))
+                if cand_dt.tzinfo is None:
+                    cand_dt = cand_dt.replace(tzinfo=timezone.utc)
+            except Exception:
+                cand_dt = None
+
+        cand_msg_ids = set()
+        if candidate.get("email_message_id"):
+            cand_msg_ids.add(str(candidate["email_message_id"]).strip())
+        for m in candidate.get("source_message_ids") or []:
+            if m:
+                cand_msg_ids.add(str(m).strip())
+
+        db_ord_counts: Counter = Counter(
+            (o.order_number or "").strip().upper() for o in existing_orders if o.order_number
+        )
+
+        matched_ord: Optional[TCGPlayerOrder] = None
+
+        # 1. Exact email_message_id match
+        if cand_msg_ids:
+            for o in existing_orders:
+                if o.email_message_id and o.email_message_id.strip() in cand_msg_ids:
+                    matched_ord = o
+                    break
+
+        # 2. Exact (order_number, non-generic seller) match
+        if matched_ord is None and cand_ord and not _is_generic_seller(cand_sel):
+            for o in existing_orders:
+                if (o.order_number or "").strip().upper() == cand_ord and (o.seller_summary or "").strip().lower() == cand_sel_low:
+                    matched_ord = o
+                    break
+
+        # 3. Package fingerprint match with compatible order / parent order / ±14 day lifecycle window
+        if matched_ord is None and cand_fp:
+            for o in existing_orders:
+                o_fp = _compute_order_fingerprint_from_model(o)
+                if o_fp != cand_fp:
+                    continue
+                o_num = (o.order_number or "").strip().upper()
+                o_par = (o.parent_order_number or extract_parent_order_number(o_num)).strip().upper()
+                o_dt = _parse_order_date_safe(o.order_date_str, o.created_at)
+                same_ord = bool(cand_ord and o_num and cand_ord == o_num)
+                same_par = bool(cand_parent and o_par and cand_parent == o_par and not _is_generic_order_number(cand_parent))
+                gen_ord = _is_generic_order_number(cand_ord) or _is_generic_order_number(o_num)
+                if same_ord or same_par or gen_ord or _orders_within_window(cand_dt, o_dt, max_days=14):
+                    matched_ord = o
+                    break
+
+        # 4. Single-package exact order_number match
+        if matched_ord is None and cand_ord and not _is_generic_order_number(cand_ord):
+            f_cnt = (fetched_counts_by_num or {}).get(cand_ord, 1)
+            if db_ord_counts.get(cand_ord, 0) == 1 and f_cnt == 1:
+                matched_ord = next(
+                    (o for o in existing_orders if (o.order_number or "").strip().upper() == cand_ord),
+                    None,
+                )
+
+        if matched_ord is not None:
+            cand_shipped = candidate.get("detected_status") == "shipped" or bool(candidate.get("tracking_number"))
+            has_new_tracking = bool(candidate.get("tracking_number")) and candidate.get("tracking_number") != (matched_ord.tracking_number or "")
+            has_better_seller = _is_generic_seller(matched_ord.seller_summary or "") and not _is_generic_seller(cand_sel)
+            if matched_ord.status == "ordered" and (cand_shipped or has_new_tracking or has_better_seller):
+                return matched_ord, "shipping_update"
+            if matched_ord.status == "shipped" and (has_new_tracking or has_better_seller):
+                return matched_ord, "shipping_update"
+            return matched_ord, "exact"
+
+        # 5. Subset Shipping Split: shipping email matches a subset of an existing unshipped 'ordered' DB row
+        cand_is_ship = candidate.get("detected_status") == "shipped" or bool(candidate.get("tracking_number"))
+        cand_counter = _build_card_counter_from_items(candidate.get("items") or [])
+        if cand_is_ship and cand_counter:
+            for o in existing_orders:
+                if o.status != "ordered":
+                    continue
+                o_num = (o.order_number or "").strip().upper()
+                o_par = (o.parent_order_number or extract_parent_order_number(o_num)).strip().upper()
+                o_dt = _parse_order_date_safe(o.order_date_str, o.created_at)
+                same_ord = bool(cand_ord and o_num and cand_ord == o_num)
+                same_par = bool(cand_parent and o_par and cand_parent == o_par and not _is_generic_order_number(cand_parent))
+                if not (same_ord or same_par or _orders_within_window(cand_dt, o_dt, max_days=14)):
+                    continue
+                o_counter = _build_card_counter_from_items(o.get_items())
+                if sum(cand_counter.values()) < sum(o_counter.values()) and all(
+                    o_counter[k] >= qty for k, qty in cand_counter.items()
+                ):
+                    return o, "shipping_split"
+
+        return None, "none"
+
+    def _apply_shipping_update_to_order(order: TCGPlayerOrder, pkg: Dict[str, Any]) -> bool:
+        """Applies shipping status, tracking info, and real seller name to an existing order without downgrading completed orders."""
+        changed = False
+        new_sel = (pkg.get("seller_summary") or pkg.get("seller") or "").strip()
+        if new_sel and _is_generic_seller(order.seller_summary or "") and not _is_generic_seller(new_sel):
+            order.seller_summary = new_sel
+            changed = True
+
+        new_ord = (pkg.get("order_number") or "").strip()
+        if new_ord and _is_generic_order_number(order.order_number or "") and not _is_generic_order_number(new_ord):
+            order.order_number = new_ord
+            changed = True
+
+        if not order.parent_order_number:
+            par = pkg.get("parent_order_number") or extract_parent_order_number(order.order_number or "")
+            if par:
+                order.parent_order_number = par
+                changed = True
+
+        if not order.package_fingerprint:
+            fp = pkg.get("package_fingerprint") or compute_package_fingerprint(order.get_items())
+            if fp:
+                order.package_fingerprint = fp
+                changed = True
+
+        if not order.email_message_id and pkg.get("email_message_id"):
+            order.email_message_id = pkg["email_message_id"]
+            changed = True
+
+        for attr in ("carrier", "tracking_number", "tracking_url"):
+            val = (pkg.get(attr) or "").strip()
+            if val and not getattr(order, attr):
+                setattr(order, attr, val)
+                changed = True
+
+        if order.tracking_number and not order.tracking_url:
+            order.tracking_url = _build_tracking_url(order.carrier or "", order.tracking_number)
+            changed = True
+
+        if order.total_price is None and pkg.get("total_price") is not None:
+            order.total_price = pkg["total_price"]
+            changed = True
+
+        if order.status == "ordered" and (pkg.get("detected_status") == "shipped" or bool(pkg.get("tracking_number"))):
+            order.status = "shipped"
+            if not order.shipped_at:
+                ship_ts = pkg.get("shipped_at")
+                if ship_ts:
+                    try:
+                        order.shipped_at = datetime.fromisoformat(str(ship_ts))
+                    except Exception:
+                        order.shipped_at = utc_now()
+                else:
+                    order.shipped_at = utc_now()
+            changed = True
+
+        return changed
+
+    def _split_shipped_subset_from_order(
+        parent_order: TCGPlayerOrder,
+        pkg: Dict[str, Any],
+        user_id: int,
+    ) -> TCGPlayerOrder:
+        """
+        Splits a newly shipped subset package out of an existing unshipped 'ordered' parent order,
+        creating the shipped package without adding duplicate cards to the 'Ordered' binder.
+        """
+        shipped_items = list(pkg.get("items") or [])
+        subtract_counter = _build_card_counter_from_items(shipped_items)
+        parent_items = parent_order.get_items()
+
+        remaining_items: List[Dict[str, Any]] = []
+        for it in parent_items:
+            if not isinstance(it, dict):
+                continue
+            name = (it.get("card_name") or it.get("name") or it.get("raw_name") or "").strip()
+            norm = normalize_card_name(name).lower().strip()
+            qty = max(1, int(it.get("quantity") or 1))
+            avail = subtract_counter.get(norm, 0)
+            if avail > 0:
+                take = min(qty, avail)
+                subtract_counter[norm] -= take
+                left = qty - take
+                if left > 0:
+                    it_copy = dict(it)
+                    it_copy["quantity"] = left
+                    remaining_items.append(it_copy)
+            else:
+                remaining_items.append(it)
+
+        if not remaining_items:
+            db.session.delete(parent_order)
+        else:
+            parent_order.items_json = json.dumps(remaining_items)
+            parent_order.total_quantity = sum(max(1, int(x.get("quantity") or 1)) for x in remaining_items)
+            parent_order.unique_cards_count = len(remaining_items)
+            parent_order.package_fingerprint = compute_package_fingerprint(remaining_items)
+
+        o_num = (pkg.get("order_number") or "").strip() or parent_order.order_number
+        p_num = pkg.get("parent_order_number") or extract_parent_order_number(o_num)
+        s_name = (pkg.get("seller_summary") or pkg.get("seller") or "").strip() or "TCGplayer Marketplace"
+        ship_ts_dt = utc_now()
+        if pkg.get("shipped_at"):
+            try:
+                ship_ts_dt = datetime.fromisoformat(str(pkg["shipped_at"]))
+            except Exception:
+                pass
+
+        new_shipped = TCGPlayerOrder(
+            user_id=user_id,
+            order_number=o_num,
+            parent_order_number=p_num,
+            package_fingerprint=pkg.get("package_fingerprint") or compute_package_fingerprint(shipped_items),
+            email_message_id=pkg.get("email_message_id") or None,
+            order_date_str=pkg.get("order_date_str") or parent_order.order_date_str,
+            seller_summary=s_name,
+            source="gmail_imap",
+            status="shipped",
+            target_binder_name=parent_order.target_binder_name or "Acquired",
+            carrier=pkg.get("carrier") or None,
+            tracking_number=pkg.get("tracking_number") or None,
+            tracking_url=pkg.get("tracking_url") or None,
+            total_price=pkg.get("total_price"),
+            total_quantity=sum(max(1, int(x.get("quantity") or 1)) for x in shipped_items),
+            unique_cards_count=len(shipped_items),
+            items_json=json.dumps(shipped_items),
+            shipped_at=ship_ts_dt,
+        )
+        db.session.add(new_shipped)
+        db.session.flush()
+        return new_shipped
+
     def _import_and_reconcile_tcgplayer_orders(
         user: User,
         raw_text: str = "",
@@ -4525,16 +4856,45 @@ def create_app(test_config=None):
         order_metadata: Optional[Dict[str, Any]] = None,
         explicit_target_ids: Optional[List[int]] = None,
         auto_remove_watchlist: bool = True,
+        packages: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[Dict[str, Any], int]:
         """
         Deterministic 1-step TCGplayer order import & watchlist reconciliation:
-        1. Parses raw_text (if purchased_items not already supplied) with zero AI/Gemini calls.
-        2. Automatically deletes all matching WatchlistItem rows (and cascaded VendorPrice rows).
-        3. Idempotently logs new order packages to TCGPlayerOrder and adds cards to UserInventoryCard.
+        1. Parses raw_text (or accepts pre-parsed packages/purchased_items) with zero AI/Gemini calls.
+        2. Automatically deletes matching WatchlistItem rows (and cascaded VendorPrice rows).
+        3. Idempotently logs new order packages to TCGPlayerOrder (never downgrading completed orders
+           and matching via Message-ID, Order+Seller, Fingerprint, or Shipping Split) and adds cards
+           to UserInventoryCard.
         Returns: (response_payload, http_status)
         """
         items_list: List[Dict[str, Any]] = list(purchased_items or [])
         order_groups: List[Dict[str, Any]] = []
+        pkg_buckets: List[Dict[str, Any]] = []
+
+        if packages:
+            for pkg_idx, pkg in enumerate(packages):
+                pkg_items = list(pkg.get("items") or [])
+                if not pkg_items:
+                    continue
+                items_list.extend(pkg_items)
+                pkg_buckets.append({
+                    "order_number": (pkg.get("order_number") or "").strip(),
+                    "parent_order_number": (pkg.get("parent_order_number") or "").strip(),
+                    "package_fingerprint": (pkg.get("package_fingerprint") or compute_package_fingerprint(pkg_items)),
+                    "seller": (pkg.get("seller_summary") or pkg.get("seller") or "").strip(),
+                    "order_date": (pkg.get("order_date_str") or pkg.get("order_date") or "").strip(),
+                    "order_timestamp": pkg.get("order_timestamp"),
+                    "email_message_id": pkg.get("email_message_id"),
+                    "source_message_ids": pkg.get("source_message_ids") or [],
+                    "detected_status": pkg.get("detected_status") or "ordered",
+                    "carrier": pkg.get("carrier") or "",
+                    "tracking_number": pkg.get("tracking_number") or "",
+                    "tracking_url": pkg.get("tracking_url") or "",
+                    "shipped_at": pkg.get("shipped_at"),
+                    "total_price": pkg.get("total_price"),
+                    "package_index": pkg_idx,
+                    "items": pkg_items,
+                })
 
         if not items_list and raw_text and str(raw_text).strip():
             package_groups = TCGPlayerPurchaseParser.parse_into_packages(str(raw_text))
@@ -4542,6 +4902,7 @@ def create_app(test_config=None):
                 grp_items = [it.to_dict() for it in grp.get("items", [])]
                 items_list.extend(grp_items)
                 if grp_items:
+                    priced = [float(x["price"]) * max(1, int(x.get("quantity") or 1)) for x in grp_items if x.get("price") is not None]
                     order_groups.append({
                         "package_index": pkg_idx,
                         "order_number": grp.get("order_number") or "",
@@ -4550,6 +4911,17 @@ def create_app(test_config=None):
                         "unique_cards_count": len(grp_items),
                         "total_quantity": sum(max(1, int(x.get("quantity") or 1)) for x in grp_items),
                         "cards": grp_items,
+                    })
+                    pkg_buckets.append({
+                        "order_number": (grp.get("order_number") or "").strip(),
+                        "parent_order_number": (grp.get("parent_order_number") or "").strip(),
+                        "package_fingerprint": grp.get("package_fingerprint") or compute_package_fingerprint(grp_items),
+                        "seller": (grp.get("seller") or "").strip(),
+                        "order_date": (grp.get("order_date") or "").strip(),
+                        "detected_status": grp.get("detected_status") or "ordered",
+                        "total_price": round(sum(priced), 2) if priced else None,
+                        "package_index": pkg_idx,
+                        "items": grp_items,
                     })
 
         if not items_list and not explicit_target_ids:
@@ -4582,7 +4954,7 @@ def create_app(test_config=None):
             deleted_names.append(item.name)
             db.session.delete(item)
 
-        # 2. Group purchased items by (order_number, seller, package_index) and log orders/inventory
+        # 2. Group purchased items by package and log orders/inventory
         inv_mode = (inventory_mode or "ordered").strip().lower()
         if inv_mode not in ("ordered", "completed"):
             inv_mode = "ordered"
@@ -4594,6 +4966,8 @@ def create_app(test_config=None):
         inventory_added = 0
         created_orders: List[Dict[str, Any]] = []
         skipped_existing_packages = 0
+        updated_existing_packages = 0
+        split_packages_count = 0
 
         if (add_to_inventory or track_order) and items_list:
             base_ord_num = (
@@ -4603,26 +4977,32 @@ def create_app(test_config=None):
             default_seller = (meta.get("seller_summary") or "").strip() or "TCGplayer Marketplace"
             default_date_str = (meta.get("order_date_str") or "").strip() or utc_now().strftime("%b %d, %Y")
 
-            pkg_buckets: List[Dict[str, Any]] = []
-            bucket_index_by_key: Dict[Tuple[str, str, int], int] = {}
+            if not pkg_buckets:
+                bucket_index_by_key: Dict[Tuple[str, str, int], int] = {}
+                for p in items_list:
+                    p_ord = (p.get("order_number") or "").strip()
+                    p_sel = (p.get("seller") or p.get("seller_summary") or "").strip()
+                    p_date = (p.get("order_date") or "").strip()
+                    p_pkg_idx = int(p.get("package_index") or 0)
+                    key = (p_ord, p_sel, p_pkg_idx)
+                    if key not in bucket_index_by_key:
+                        bucket_index_by_key[key] = len(pkg_buckets)
+                        pkg_buckets.append({
+                            "order_number": p_ord,
+                            "seller": p_sel,
+                            "order_date": p_date,
+                            "package_index": p_pkg_idx,
+                            "items": [p],
+                        })
+                    else:
+                        pkg_buckets[bucket_index_by_key[key]]["items"].append(p)
 
-            for p in items_list:
-                p_ord = (p.get("order_number") or "").strip()
-                p_sel = (p.get("seller") or p.get("seller_summary") or "").strip()
-                p_date = (p.get("order_date") or "").strip()
-                p_pkg_idx = int(p.get("package_index") or 0)
-                key = (p_ord, p_sel, p_pkg_idx)
-                if key not in bucket_index_by_key:
-                    bucket_index_by_key[key] = len(pkg_buckets)
-                    pkg_buckets.append({
-                        "order_number": p_ord,
-                        "seller": p_sel,
-                        "order_date": p_date,
-                        "package_index": p_pkg_idx,
-                        "items": [p],
-                    })
-                else:
-                    pkg_buckets[bucket_index_by_key[key]]["items"].append(p)
+            existing_orders = TCGPlayerOrder.query.filter_by(user_id=user.id).all()
+            fetched_counts_by_num: Counter = Counter(
+                (b.get("order_number") or "").strip().upper()
+                for b in pkg_buckets
+                if b.get("order_number")
+            )
 
             items_for_inventory: List[Dict[str, Any]] = []
             total_buckets = len(pkg_buckets)
@@ -4631,57 +5011,107 @@ def create_app(test_config=None):
                 o_num = bucket["order_number"]
                 if not o_num:
                     o_num = f"{base_ord_num}-P{b_idx}" if total_buckets > 1 else base_ord_num
+                p_num = bucket.get("parent_order_number") or extract_parent_order_number(o_num)
+                fp = bucket.get("package_fingerprint") or compute_package_fingerprint(o_items)
 
                 s_name = bucket["seller"]
                 if not s_name:
-                    s_name = f"Package {b_idx}" if (total_buckets > 1 and default_seller == "TCGplayer Marketplace") else default_seller
+                    s_name = f"Marketplace Seller ({fp[:6].upper() or b_idx})" if (total_buckets > 1 and default_seller == "TCGplayer Marketplace") else default_seller
 
                 o_date = bucket["order_date"] or default_date_str
                 total_qty = sum(max(1, int(x.get("quantity") or 1)) for x in o_items)
+                priced = [float(x["price"]) * max(1, int(x.get("quantity") or 1)) for x in o_items if x.get("price") is not None]
+                b_total_price = bucket.get("total_price") if bucket.get("total_price") is not None else (round(sum(priced), 2) if priced else None)
 
-                existing_ord = TCGPlayerOrder.query.filter_by(
-                    user_id=user.id,
-                    order_number=o_num,
-                    seller_summary=s_name,
-                ).first()
-                if not existing_ord and total_buckets == 1:
-                    existing_ord = TCGPlayerOrder.query.filter_by(
-                        user_id=user.id,
-                        order_number=o_num,
-                    ).first()
+                msg_id = bucket.get("email_message_id") or meta.get("email_message_id")
+                if msg_id and not bucket.get("email_message_id") and total_buckets > 1:
+                    msg_id = f"{msg_id}#pkg{b_idx}"
 
-                if existing_ord:
+                cand_dict = {
+                    "order_number": o_num,
+                    "parent_order_number": p_num,
+                    "package_fingerprint": fp,
+                    "seller_summary": s_name,
+                    "order_date_str": o_date,
+                    "order_timestamp": bucket.get("order_timestamp"),
+                    "email_message_id": msg_id,
+                    "source_message_ids": bucket.get("source_message_ids") or ([msg_id] if msg_id else []),
+                    "detected_status": bucket.get("detected_status") or ("shipped" if bucket.get("tracking_number") else "ordered"),
+                    "carrier": bucket.get("carrier") or "",
+                    "tracking_number": bucket.get("tracking_number") or "",
+                    "tracking_url": bucket.get("tracking_url") or "",
+                    "shipped_at": bucket.get("shipped_at"),
+                    "total_price": b_total_price,
+                    "items": o_items,
+                }
+
+                matched_ord, match_kind = _match_existing_tcg_order(cand_dict, existing_orders, fetched_counts_by_num)
+
+                if match_kind == "shipping_split" and matched_ord is not None:
+                    split_ord = _split_shipped_subset_from_order(matched_ord, cand_dict, user.id)
+                    existing_orders.append(split_ord)
+                    split_packages_count += 1
+                    created_orders.append(split_ord.to_dict())
+                elif matched_ord is not None:
                     skipped_existing_packages += 1
-                    existing_ord.seller_summary = s_name
-                    existing_ord.order_date_str = o_date
-                    existing_ord.items_json = json.dumps(o_items)
-                    existing_ord.total_quantity = total_qty
-                    existing_ord.unique_cards_count = len(o_items)
-                    existing_ord.status = order_status
-                    if order_status == "completed" and not existing_ord.completed_at:
-                        existing_ord.completed_at = utc_now()
-                    created_orders.append(existing_ord.to_dict())
+                    if _apply_shipping_update_to_order(matched_ord, cand_dict):
+                        updated_existing_packages += 1
+                    # Never downgrade completed or partial orders
+                    if order_status == "completed" and matched_ord.status != "completed":
+                        move_items = [
+                            {**it, "quantity": max(0, int(it.get("quantity") or 1) - int(it.get("received_qty") or 0))}
+                            for it in matched_ord.get_items()
+                            if max(0, int(it.get("quantity") or 1) - int(it.get("received_qty") or 0)) > 0
+                        ]
+                        if move_items:
+                            inventory_manager.complete_order_cards_in_binder(
+                                user_id=user.id,
+                                order_items=move_items,
+                                destination_binder=target_binder,
+                            )
+                        matched_ord.status = "completed"
+                        matched_ord.target_binder_name = target_binder
+                        if not matched_ord.completed_at:
+                            matched_ord.completed_at = utc_now()
+                    created_orders.append(matched_ord.to_dict())
                 else:
                     items_for_inventory.extend(o_items)
-                    msg_id = meta.get("email_message_id")
-                    if msg_id and total_buckets > 1:
-                        msg_id = f"{msg_id}#pkg{b_idx}"
+                    eff_status = order_status
+                    ship_dt = None
+                    if inv_mode == "ordered" and (cand_dict["detected_status"] == "shipped" or cand_dict["tracking_number"]):
+                        eff_status = "shipped"
+                        if cand_dict.get("shipped_at"):
+                            try:
+                                ship_dt = datetime.fromisoformat(str(cand_dict["shipped_at"]))
+                            except Exception:
+                                ship_dt = utc_now()
+                        else:
+                            ship_dt = utc_now()
+
                     new_ord = TCGPlayerOrder(
                         user_id=user.id,
                         order_number=o_num,
+                        parent_order_number=p_num,
+                        package_fingerprint=fp,
                         email_message_id=msg_id,
                         order_date_str=o_date,
                         seller_summary=s_name,
                         source=meta.get("source") or "manual_paste",
-                        status=order_status,
+                        status=eff_status,
                         target_binder_name=target_binder,
+                        carrier=cand_dict["carrier"] or None,
+                        tracking_number=cand_dict["tracking_number"] or None,
+                        tracking_url=cand_dict["tracking_url"] or None,
+                        total_price=b_total_price,
                         total_quantity=total_qty,
                         unique_cards_count=len(o_items),
                         items_json=json.dumps(o_items),
-                        completed_at=utc_now() if order_status == "completed" else None,
+                        shipped_at=ship_dt,
+                        completed_at=utc_now() if eff_status == "completed" else None,
                     )
                     db.session.add(new_ord)
                     db.session.flush()
+                    existing_orders.append(new_ord)
                     created_orders.append(new_ord.to_dict())
 
             if items_for_inventory:
@@ -4698,6 +5128,9 @@ def create_app(test_config=None):
                         "order_number": o["order_number"],
                         "seller": o["seller_summary"],
                         "order_date": o["order_date_str"],
+                        "status": o["status"],
+                        "tracking_number": o.get("tracking_number", ""),
+                        "tracking_url": o.get("tracking_url", ""),
                         "unique_cards_count": o["unique_cards_count"],
                         "total_quantity": o["total_quantity"],
                         "cards": o["items"],
@@ -4716,6 +5149,8 @@ def create_app(test_config=None):
             details_msg += f" [{names_summary}]"
         if inventory_added > 0:
             details_msg += f" and added {inventory_added} item(s) to '{effective_binder}' binder"
+        if updated_existing_packages > 0:
+            details_msg += f" and updated {updated_existing_packages} existing shipment(s)"
 
         log_activity(
             "PURCHASE_RECONCILIATION",
@@ -4728,7 +5163,11 @@ def create_app(test_config=None):
             msg_parts.append(f"removed {len(deleted_ids)} card(s) from watchlist")
         if inventory_added:
             msg_parts.append(f"logged {inventory_added} item(s) to '{effective_binder}' binder")
-        elif created_orders and skipped_existing_packages == len(created_orders):
+        if updated_existing_packages:
+            msg_parts.append(f"updated {updated_existing_packages} shipment(s)")
+        if split_packages_count:
+            msg_parts.append(f"split {split_packages_count} shipped package(s)")
+        elif created_orders and skipped_existing_packages == len(created_orders) and not updated_existing_packages:
             msg_parts.append(f"synced {len(created_orders)} existing order(s)")
         final_msg = "Successfully " + " and ".join(msg_parts) + "." if msg_parts else "Order import complete."
 
@@ -4740,6 +5179,8 @@ def create_app(test_config=None):
             "deleted_names": deleted_names,
             "deleted_count": len(deleted_ids),
             "inventory_added_count": inventory_added,
+            "updated_existing_count": updated_existing_packages,
+            "split_packages_count": split_packages_count,
             "binder_name": effective_binder,
             "order_status": order_status,
             "orders": created_orders,
@@ -4748,6 +5189,213 @@ def create_app(test_config=None):
             "total_purchased_lines": len(items_list),
             "total_purchased_qty": total_qty_all,
         }, 200)
+
+    def _analyze_tcgplayer_order_duplicates(user_id: int) -> Dict[str, Any]:
+        """
+        Scans a user's TCGPlayerOrder rows for:
+        1. Duplicate orders sharing the same package fingerprint (or exact order# + seller).
+        2. Superset summary orders whose items are 100% covered by smaller constituent packages.
+        Also computes exact 'Ordered' binder delta against remaining unreceived active items.
+        """
+        all_orders = (
+            TCGPlayerOrder.query.filter_by(user_id=user_id)
+            .order_by(TCGPlayerOrder.id.asc())
+            .all()
+        )
+        if not all_orders:
+            return {
+                "duplicate_groups": [],
+                "duplicate_groups_count": 0,
+                "orders_to_remove_count": 0,
+                "ordered_binder_actual_qty": 0,
+                "ordered_binder_expected_qty": 0,
+                "ordered_binder_excess_qty": 0,
+                "ordered_binder_missing_qty": 0,
+            }
+
+        status_rank = {"completed": 4, "partial": 3, "shipped": 2, "ordered": 1}
+
+        def _keep_sort_key(o: TCGPlayerOrder) -> Tuple[int, int, int, int, int]:
+            return (
+                status_rank.get(o.status or "ordered", 0),
+                1 if o.tracking_number else 0,
+                0 if _is_generic_seller(o.seller_summary or "") else 1,
+                1 if o.email_message_id else 0,
+                -o.id,
+            )
+
+        # Map each order's fingerprint & date
+        fp_by_id: Dict[int, str] = {}
+        dt_by_id: Dict[int, Optional[datetime]] = {}
+        cnt_by_id: Dict[int, Counter] = {}
+        for o in all_orders:
+            items = o.get_items()
+            fp_by_id[o.id] = o.package_fingerprint or compute_package_fingerprint(items)
+            dt_by_id[o.id] = _parse_order_date_safe(o.order_date_str, o.created_at)
+            cnt_by_id[o.id] = _build_card_counter_from_items(items)
+
+        # Union-Find for exact / fingerprint duplicates
+        parent_uf = {o.id: o.id for o in all_orders}
+
+        def find_uf(x: int) -> int:
+            while parent_uf[x] != x:
+                parent_uf[x] = parent_uf[parent_uf[x]]
+                x = parent_uf[x]
+            return x
+
+        def union_uf(a: int, b: int) -> None:
+            ra, rb = find_uf(a), find_uf(b)
+            if ra != rb:
+                parent_uf[rb] = ra
+
+        for i in range(len(all_orders)):
+            o1 = all_orders[i]
+            fp1 = fp_by_id[o1.id]
+            ord1 = (o1.order_number or "").strip().upper()
+            par1 = (o1.parent_order_number or extract_parent_order_number(ord1)).strip().upper()
+            sel1 = (o1.seller_summary or "").strip().lower()
+
+            for j in range(i + 1, len(all_orders)):
+                o2 = all_orders[j]
+                fp2 = fp_by_id[o2.id]
+                ord2 = (o2.order_number or "").strip().upper()
+                par2 = (o2.parent_order_number or extract_parent_order_number(ord2)).strip().upper()
+                sel2 = (o2.seller_summary or "").strip().lower()
+
+                exact_ord_sel = bool(ord1 and ord1 == ord2 and sel1 and sel1 == sel2 and not _is_generic_seller(o1.seller_summary or ""))
+                same_fp = bool(fp1 and fp1 == fp2)
+                if not (exact_ord_sel or same_fp):
+                    continue
+
+                same_ord = bool(ord1 and ord2 and ord1 == ord2)
+                same_par = bool(par1 and par2 and par1 == par2 and not _is_generic_order_number(par1))
+                gen_ord = _is_generic_order_number(ord1) or _is_generic_order_number(ord2)
+                within_win = _orders_within_window(dt_by_id[o1.id], dt_by_id[o2.id], max_days=14)
+                if exact_ord_sel or same_ord or same_par or gen_ord or within_win:
+                    union_uf(o1.id, o2.id)
+
+        clusters: Dict[int, List[TCGPlayerOrder]] = defaultdict(list)
+        for o in all_orders:
+            clusters[find_uf(o.id)].append(o)
+
+        duplicate_groups: List[Dict[str, Any]] = []
+        removed_ids_set = set()
+        kept_orders: List[TCGPlayerOrder] = []
+
+        for _, grp in clusters.items():
+            if len(grp) == 1:
+                kept_orders.append(grp[0])
+                continue
+            sorted_grp = sorted(grp, key=_keep_sort_key, reverse=True)
+            keeper = sorted_grp[0]
+            dups = sorted_grp[1:]
+            kept_orders.append(keeper)
+            for d in dups:
+                removed_ids_set.add(d.id)
+            duplicate_groups.append({
+                "reason": "duplicate_package",
+                "reason_label": "Duplicate Package Match",
+                "keep_order": keeper.to_dict(),
+                "remove_orders": [d.to_dict() for d in dups],
+            })
+
+        # Step 2: Detect redundant superset summary orders covered by smaller constituent packages
+        kept_sorted = sorted(kept_orders, key=lambda o: sum(cnt_by_id[o.id].values()), reverse=True)
+        for big in kept_sorted:
+            if big.id in removed_ids_set:
+                continue
+            big_cnt = cnt_by_id[big.id]
+            big_total = sum(big_cnt.values())
+            if big_total < 2:
+                continue
+
+            o_big = (big.order_number or "").strip().upper()
+            p_big = (big.parent_order_number or extract_parent_order_number(o_big)).strip().upper()
+            big_is_generic_seller = _is_generic_seller(big.seller_summary or "")
+
+            rem = big_cnt.copy()
+            covering_subs: List[TCGPlayerOrder] = []
+            for small in kept_orders:
+                if small.id == big.id or small.id in removed_ids_set:
+                    continue
+                small_cnt = cnt_by_id[small.id]
+                small_total = sum(small_cnt.values())
+                if small_total <= 0 or small_total >= big_total:
+                    continue
+
+                o_small = (small.order_number or "").strip().upper()
+                p_small = (small.parent_order_number or extract_parent_order_number(o_small)).strip().upper()
+                same_ord = bool(o_big and o_small and o_big == o_small)
+                same_par = bool(p_big and p_small and p_big == p_small and not _is_generic_order_number(p_big))
+                within_win = _orders_within_window(dt_by_id[big.id], dt_by_id[small.id], max_days=14)
+
+                if not (same_ord or same_par or (big_is_generic_seller and within_win)):
+                    continue
+
+                if all(rem[k] >= qty for k, qty in small_cnt.items()):
+                    for k, qty in small_cnt.items():
+                        rem[k] -= qty
+                        if rem[k] <= 0:
+                            del rem[k]
+                    covering_subs.append(small)
+
+            if covering_subs and sum(rem.values()) == 0 and big.status == "ordered":
+                removed_ids_set.add(big.id)
+                duplicate_groups.append({
+                    "reason": "superset_summary",
+                    "reason_label": "Redundant Summary Superset (covered by individual seller packages)",
+                    "keep_order": covering_subs[0].to_dict(),
+                    "covering_orders": [s.to_dict() for s in covering_subs],
+                    "remove_orders": [big.to_dict()],
+                })
+
+        # Compute exact 'Ordered' binder expectation across surviving in-transit orders
+        expected_items: List[Dict[str, Any]] = []
+        expected_qty_by_name: Counter = Counter()
+        for o in all_orders:
+            if o.id in removed_ids_set:
+                continue
+            if o.status not in ("ordered", "shipped", "partial"):
+                continue
+            for it in o.get_items():
+                if not isinstance(it, dict):
+                    continue
+                qty = max(1, int(it.get("quantity") or 1))
+                rec_qty = min(qty, max(0, int(it.get("received_qty") or (qty if it.get("received") else 0))))
+                rem_qty = max(0, qty - rec_qty)
+                if rem_qty <= 0:
+                    continue
+                c_name = (it.get("card_name") or it.get("name") or "").strip()
+                if not c_name:
+                    continue
+                norm = normalize_card_name(c_name).lower().strip()
+                expected_qty_by_name[norm] += rem_qty
+                it_copy = dict(it)
+                it_copy["quantity"] = rem_qty
+                expected_items.append(it_copy)
+
+        actual_ordered_rows = UserInventoryCard.query.filter(
+            UserInventoryCard.user_id == user_id,
+            db.func.lower(db.func.coalesce(UserInventoryCard.binder_name, "")) == "ordered",
+        ).all()
+        actual_qty_by_name: Counter = Counter()
+        for r in actual_ordered_rows:
+            norm = normalize_card_name(r.name).lower().strip()
+            actual_qty_by_name[norm] += max(0, int(r.quantity or 0))
+
+        excess_qty = sum(max(0, actual_qty_by_name[k] - expected_qty_by_name[k]) for k in actual_qty_by_name)
+        missing_qty = sum(max(0, expected_qty_by_name[k] - actual_qty_by_name[k]) for k in expected_qty_by_name)
+
+        return {
+            "duplicate_groups": duplicate_groups,
+            "duplicate_groups_count": len(duplicate_groups),
+            "orders_to_remove_count": len(removed_ids_set),
+            "expected_unreceived_items": expected_items,
+            "ordered_binder_actual_qty": sum(actual_qty_by_name.values()),
+            "ordered_binder_expected_qty": sum(expected_qty_by_name.values()),
+            "ordered_binder_excess_qty": excess_qty,
+            "ordered_binder_missing_qty": missing_qty,
+        }
 
     @app.route("/api/watchlist/tcgplayer-email/settings", methods=["GET", "POST"])
     @login_required
@@ -4765,7 +5413,7 @@ def create_app(test_config=None):
 
         data = request.get_json(silent=True) or {}
         email_addr = (data.get("email") or user.email or "").strip()
-        app_pw = re.sub(r"\s+", "", (data.get("app_password") or "").strip())
+        app_pw = re.sub(r"\s+", "", (data.get("app_password") or data.get("password") or "").strip())
 
         if not email_addr or not app_pw:
             return jsonify({"error": "Both Gmail address and 16-character Google App Password are required."}), 400
@@ -4781,10 +5429,195 @@ def create_app(test_config=None):
             "message": "Gmail IMAP credentials saved.",
         })
 
+    def _commit_gmail_packages_for_user(
+        user: User,
+        packages: List[Dict[str, Any]],
+        add_to_inventory: bool = True,
+        inventory_mode: str = "ordered",
+        target_binder_name: str = "Acquired",
+        auto_remove_watchlist: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Commits selected Gmail-scanned packages:
+        - 'new' -> creates TCGPlayerOrder (preserving email_message_id, fingerprint, tracking, status) + adds to binder
+        - 'shipping_update' -> upgrades matched existing order in-place (0 duplicate binder cards)
+        - 'shipping_split' -> splits shipped subset out of unshipped parent order (0 duplicate binder cards)
+        """
+        inv_mode = (inventory_mode or "ordered").strip().lower()
+        if inv_mode not in ("ordered", "completed"):
+            inv_mode = "ordered"
+        target_binder = (target_binder_name or "Acquired").strip() or "Acquired"
+
+        new_pkgs: List[Dict[str, Any]] = []
+        update_pkgs: List[Dict[str, Any]] = []
+        split_pkgs: List[Dict[str, Any]] = []
+        all_items: List[Dict[str, Any]] = []
+
+        for pkg in packages or []:
+            if not isinstance(pkg, dict) or not (pkg.get("items") or []):
+                continue
+            all_items.extend(pkg.get("items") or [])
+            action = (pkg.get("sync_action") or "").strip().lower()
+            if action == "shipping_update":
+                update_pkgs.append(pkg)
+            elif action == "shipping_split":
+                split_pkgs.append(pkg)
+            elif action == "already_tracked":
+                continue
+            else:
+                new_pkgs.append(pkg)
+
+        result_orders: List[Dict[str, Any]] = []
+        deleted_ids: List[int] = []
+        deleted_names: List[str] = []
+        inventory_added = 0
+        created_count = 0
+        updated_count = 0
+        split_count = 0
+
+        if new_pkgs:
+            imp_payload, _ = _import_and_reconcile_tcgplayer_orders(
+                user=user,
+                packages=new_pkgs,
+                add_to_inventory=add_to_inventory,
+                track_order=True,
+                inventory_mode=inv_mode,
+                target_binder_name=target_binder,
+                order_metadata={"source": "gmail_imap"},
+                auto_remove_watchlist=auto_remove_watchlist,
+            )
+            deleted_ids.extend(imp_payload.get("deleted_ids") or [])
+            deleted_names.extend(imp_payload.get("deleted_names") or [])
+            inventory_added += int(imp_payload.get("inventory_added_count") or 0)
+            updated_count += int(imp_payload.get("updated_existing_count") or 0)
+            split_count += int(imp_payload.get("split_packages_count") or 0)
+            for o in imp_payload.get("orders") or []:
+                result_orders.append(o)
+                if not imp_payload.get("updated_existing_count") and not imp_payload.get("split_packages_count"):
+                    created_count += 1
+            # Adjust created_count when mix of created & updated came from _import_and_reconcile
+            created_count = max(0, len(imp_payload.get("orders") or []) - int(imp_payload.get("updated_existing_count") or 0) - int(imp_payload.get("split_packages_count") or 0))
+
+        existing_orders = TCGPlayerOrder.query.filter_by(user_id=user.id).all()
+        fetched_counts_by_num: Counter = Counter(
+            (p.get("order_number") or "").strip().upper()
+            for p in (packages or [])
+            if p.get("order_number")
+        )
+
+        for pkg in update_pkgs:
+            target_ord = None
+            tid = pkg.get("tracked_order_id")
+            if tid:
+                target_ord = db.session.get(TCGPlayerOrder, int(tid))
+                if target_ord and target_ord.user_id != user.id:
+                    target_ord = None
+            if target_ord is None:
+                target_ord, _ = _match_existing_tcg_order(pkg, existing_orders, fetched_counts_by_num)
+            if target_ord is not None:
+                if _apply_shipping_update_to_order(target_ord, pkg):
+                    updated_count += 1
+                result_orders.append(target_ord.to_dict())
+
+        for pkg in split_pkgs:
+            parent_ord = None
+            tid = pkg.get("tracked_order_id")
+            if tid:
+                parent_ord = db.session.get(TCGPlayerOrder, int(tid))
+                if parent_ord and parent_ord.user_id != user.id:
+                    parent_ord = None
+            if parent_ord is None:
+                parent_ord, kind = _match_existing_tcg_order(pkg, existing_orders, fetched_counts_by_num)
+                if kind != "shipping_split":
+                    parent_ord = None
+            if parent_ord is not None and parent_ord.status == "ordered":
+                split_ord = _split_shipped_subset_from_order(parent_ord, pkg, user.id)
+                existing_orders.append(split_ord)
+                split_count += 1
+                result_orders.append(split_ord.to_dict())
+            else:
+                # Parent already modified/split; fallback cleanly to standard idempotent import
+                imp_payload, _ = _import_and_reconcile_tcgplayer_orders(
+                    user=user,
+                    packages=[pkg],
+                    add_to_inventory=add_to_inventory,
+                    track_order=True,
+                    inventory_mode=inv_mode,
+                    target_binder_name=target_binder,
+                    order_metadata={"source": "gmail_imap"},
+                    auto_remove_watchlist=auto_remove_watchlist,
+                )
+                inventory_added += int(imp_payload.get("inventory_added_count") or 0)
+                result_orders.extend(imp_payload.get("orders") or [])
+
+        if auto_remove_watchlist and all_items:
+            extra_matched_models, _, _ = _match_watchlist_items_for_purchased(user.id, all_items)
+            existing_del = set(deleted_ids)
+            extra_deleted = []
+            for item in extra_matched_models:
+                if item.id not in existing_del:
+                    existing_del.add(item.id)
+                    deleted_ids.append(item.id)
+                    deleted_names.append(item.name)
+                    extra_deleted.append(item.name)
+                    db.session.delete(item)
+            if extra_deleted:
+                log_activity(
+                    "PURCHASE_RECONCILIATION",
+                    details=f"Removed {len(extra_deleted)} watchlist target(s) from synced Gmail orders: {', '.join(extra_deleted[:5])}",
+                    user=user,
+                )
+
+        db.session.commit()
+
+        parts = []
+        if created_count:
+            parts.append(f"imported {created_count} new package(s)")
+        if updated_count:
+            parts.append(f"updated {updated_count} shipment(s)")
+        if split_count:
+            parts.append(f"split {split_count} shipped package(s)")
+        if deleted_ids:
+            parts.append(f"removed {len(deleted_ids)} watchlist target(s)")
+        if not parts:
+            summary_msg = "All selected Gmail packages were already up to date."
+        else:
+            summary_msg = "Successfully " + " and ".join(parts) + "."
+
+        return {
+            "success": True,
+            "message": summary_msg,
+            "created_count": created_count,
+            "updated_count": updated_count,
+            "split_count": split_count,
+            "deleted_ids": deleted_ids,
+            "deleted_names": deleted_names,
+            "deleted_count": len(deleted_ids),
+            "inventory_added_count": inventory_added,
+            "binder_name": "Ordered" if inv_mode == "ordered" else target_binder,
+            "order_status": "ordered" if inv_mode == "ordered" else "completed",
+            "orders": result_orders,
+            "order_groups": [
+                {
+                    "package_index": idx,
+                    "order_number": o["order_number"],
+                    "seller": o["seller_summary"],
+                    "order_date": o["order_date_str"],
+                    "status": o["status"],
+                    "tracking_number": o.get("tracking_number", ""),
+                    "tracking_url": o.get("tracking_url", ""),
+                    "unique_cards_count": o["unique_cards_count"],
+                    "total_quantity": o["total_quantity"],
+                    "cards": o["items"],
+                }
+                for idx, o in enumerate(result_orders)
+            ],
+        }
+
     @app.route("/api/watchlist/tcgplayer-email/fetch", methods=["POST"])
     @login_required
     def tcgplayer_email_fetch():
-        """Connects to Gmail IMAP and fetches recent TCGplayer Order Confirmation emails."""
+        """Connects to Gmail IMAP, scans & deduplicates TCGplayer emails, and returns preview/sync status."""
         user = get_current_user()
         data = request.get_json(silent=True) or {}
         days_back = int(data.get("days_back") or 30)
@@ -4799,7 +5632,7 @@ def create_app(test_config=None):
 
         if not email_addr or not app_pw:
             return jsonify({
-                "error": "Gmail IMAP is not configured yet. Click '⚙️ Gmail Setup' to enter your 16-character Google App Password.",
+                "error": "Gmail IMAP is not configured yet. Click '⚙️ Setup' to enter your 16-character Google App Password.",
                 "needs_setup": True,
             }), 400
 
@@ -4812,42 +5645,77 @@ def create_app(test_config=None):
             logger.error(f"Error fetching TCGplayer emails via IMAP: {e}", exc_info=True)
             return jsonify({"error": f"Failed to fetch TCGplayer emails: {str(e)}"}), 500
 
-        # Cross-reference with already tracked TCGPlayerOrder records for deduplication (by Order # + Seller)
         existing_orders = TCGPlayerOrder.query.filter_by(user_id=user.id).all()
-        by_ord_and_seller = {
-            ((o.order_number or "").upper(), (o.seller_summary or "").strip().lower()): o
-            for o in existing_orders
-            if o.order_number
-        }
-        by_order_num_counts = defaultdict(list)
-        for o in existing_orders:
-            if o.order_number:
-                by_order_num_counts[o.order_number.upper()].append(o)
-        by_msg_id = {o.email_message_id: o for o in existing_orders if o.email_message_id}
-
         orders = fetch_res.get("orders", [])
+        fetched_counts_by_num: Counter = Counter(
+            (o.get("order_number") or "").strip().upper()
+            for o in orders
+            if o.get("order_number")
+        )
+
+        # Precompute watchlist names for preview badges
+        user_watchlist = WatchlistItem.query.filter_by(user_id=user.id).all()
+
         untracked_manifest_lines = ["Qty\tDescription"]
         new_orders_count = 0
+        shipping_updates_count = 0
+        already_tracked_count = 0
 
         for ord_obj in orders:
-            ord_num = (ord_obj.get("order_number") or "").upper()
-            sel_str = (ord_obj.get("seller_summary") or "").strip().lower()
-            msg_id = ord_obj.get("email_message_id") or ""
-            matched_existing = (
-                by_ord_and_seller.get((ord_num, sel_str))
-                or (by_msg_id.get(msg_id) if msg_id else None)
-                or (by_order_num_counts[ord_num][0] if len(by_order_num_counts.get(ord_num, [])) == 1 and len([x for x in orders if (x.get("order_number") or "").upper() == ord_num]) == 1 else None)
-            )
-            if matched_existing:
+            matched_existing, match_kind = _match_existing_tcg_order(ord_obj, existing_orders, fetched_counts_by_num)
+
+            # Determine per-package watchlist matches for preview
+            pkg_wl_matches: List[str] = []
+            for p in ord_obj.get("items") or []:
+                c_name = (p.get("card_name") or p.get("name") or "").strip()
+                alias_name = extract_parenthetical_alias(p.get("raw_name") or c_name)
+                for target in user_watchlist:
+                    if (c_name and card_names_match(c_name, target.name)) or (alias_name and card_names_match(alias_name, target.name)):
+                        if target.name not in pkg_wl_matches:
+                            pkg_wl_matches.append(target.name)
+            ord_obj["watchlist_matches"] = pkg_wl_matches
+
+            if match_kind == "exact" and matched_existing is not None:
+                ord_obj["sync_action"] = "already_tracked"
                 ord_obj["already_tracked"] = True
                 ord_obj["tracked_order_id"] = matched_existing.id
                 ord_obj["tracked_status"] = matched_existing.status
+                ord_obj["update_summary"] = ""
+                already_tracked_count += 1
                 if include_tracked and ord_obj.get("manifest_text"):
                     untracked_manifest_lines.append(ord_obj["manifest_text"])
+            elif match_kind == "shipping_update" and matched_existing is not None:
+                ord_obj["sync_action"] = "shipping_update"
+                ord_obj["already_tracked"] = True
+                ord_obj["tracked_order_id"] = matched_existing.id
+                ord_obj["tracked_status"] = matched_existing.status
+                summary_bits = []
+                if matched_existing.status == "ordered" and (ord_obj.get("detected_status") == "shipped" or ord_obj.get("tracking_number")):
+                    summary_bits.append("Status: Ordered → Shipped")
+                if ord_obj.get("tracking_number") and ord_obj.get("tracking_number") != (matched_existing.tracking_number or ""):
+                    carrier_lbl = ord_obj.get("carrier") or "Tracking"
+                    summary_bits.append(f"{carrier_lbl} {ord_obj['tracking_number']}")
+                if _is_generic_seller(matched_existing.seller_summary or "") and not _is_generic_seller(ord_obj.get("seller_summary", "")):
+                    summary_bits.append(f"Seller: {ord_obj['seller_summary']}")
+                ord_obj["update_summary"] = " • ".join(summary_bits) or "Update tracking/seller info"
+                shipping_updates_count += 1
+                if include_tracked and ord_obj.get("manifest_text"):
+                    untracked_manifest_lines.append(ord_obj["manifest_text"])
+            elif match_kind == "shipping_split" and matched_existing is not None:
+                ord_obj["sync_action"] = "shipping_split"
+                ord_obj["already_tracked"] = False
+                ord_obj["tracked_order_id"] = matched_existing.id
+                ord_obj["tracked_status"] = matched_existing.status
+                ord_obj["update_summary"] = f"Split shipped subset from Order #{matched_existing.order_number}"
+                shipping_updates_count += 1
+                if ord_obj.get("manifest_text"):
+                    untracked_manifest_lines.append(ord_obj["manifest_text"])
             else:
+                ord_obj["sync_action"] = "new"
                 ord_obj["already_tracked"] = False
                 ord_obj["tracked_order_id"] = None
                 ord_obj["tracked_status"] = None
+                ord_obj["update_summary"] = ""
                 new_orders_count += 1
                 if ord_obj.get("manifest_text"):
                     untracked_manifest_lines.append(ord_obj["manifest_text"])
@@ -4861,80 +5729,65 @@ def create_app(test_config=None):
         auto_import = bool(data.get("auto_import", False))
         import_result = None
         if auto_import and orders:
-            all_fetched_items = [it for ord_obj in orders for it in (ord_obj.get("items") or [])]
-            new_fetched_items = [
-                it for ord_obj in orders
-                if not ord_obj.get("already_tracked")
-                for it in (ord_obj.get("items") or [])
-            ]
             add_inv = bool(data.get("add_to_inventory", True))
             inv_mode = (data.get("inventory_mode") or "ordered").strip().lower()
             target_binder = (data.get("target_binder_name") or "Acquired").strip() or "Acquired"
 
-            # Import new packages into orders/inventory, and auto-remove any watchlist matches across all fetched items
-            if new_fetched_items:
-                import_payload, _ = _import_and_reconcile_tcgplayer_orders(
-                    user=user,
-                    purchased_items=new_fetched_items,
-                    add_to_inventory=add_inv,
-                    track_order=add_inv,
-                    inventory_mode=inv_mode,
-                    target_binder_name=target_binder,
-                    order_metadata={"source": "gmail_imap"},
-                    auto_remove_watchlist=True,
-                )
-            else:
-                import_payload = {
-                    "success": True,
-                    "message": "All fetched Gmail orders were already tracked.",
-                    "deleted_ids": [],
-                    "deleted_names": [],
-                    "deleted_count": 0,
-                    "inventory_added_count": 0,
-                    "binder_name": "Ordered" if inv_mode == "ordered" else target_binder,
-                    "order_status": "ordered" if inv_mode == "ordered" else "completed",
-                    "orders": [],
-                    "order_groups": [],
-                }
+            import_result = _commit_gmail_packages_for_user(
+                user=user,
+                packages=orders,
+                add_to_inventory=add_inv,
+                inventory_mode=inv_mode,
+                target_binder_name=target_binder,
+                auto_remove_watchlist=True,
+            )
 
-            # Ensure any watchlist items matching already-tracked fetched orders are also removed
-            extra_matched_models, _, _ = _match_watchlist_items_for_purchased(user.id, all_fetched_items)
-            if extra_matched_models:
-                existing_del = set(import_payload.get("deleted_ids") or [])
-                extra_deleted = []
-                for item in extra_matched_models:
-                    if item.id not in existing_del:
-                        existing_del.add(item.id)
-                        import_payload["deleted_ids"].append(item.id)
-                        import_payload["deleted_names"].append(item.name)
-                        extra_deleted.append(item.name)
-                        db.session.delete(item)
-                if extra_deleted:
-                    db.session.commit()
-                    import_payload["deleted_count"] = len(import_payload["deleted_ids"])
-                    log_activity(
-                        "PURCHASE_RECONCILIATION",
-                        details=f"Removed {len(extra_deleted)} watchlist target(s) from synced Gmail orders: {', '.join(extra_deleted[:5])}",
-                        user=user,
-                    )
-
-            # Refresh already_tracked flags on returned orders after auto_import
             for ord_obj in orders:
-                if not ord_obj.get("already_tracked"):
+                if ord_obj.get("sync_action") in ("new", "shipping_update", "shipping_split"):
                     ord_obj["already_tracked"] = True
-                    ord_obj["tracked_status"] = import_payload.get("order_status", "ordered")
-
-            import_result = import_payload
+                    ord_obj["tracked_status"] = (
+                        "shipped"
+                        if (inv_mode == "ordered" and (ord_obj.get("detected_status") == "shipped" or ord_obj.get("tracking_number")))
+                        else import_result.get("order_status", "ordered")
+                    )
 
         return jsonify({
             "success": True,
             "orders_found": len(orders),
             "new_orders_count": new_orders_count,
+            "shipping_updates_count": shipping_updates_count,
+            "already_tracked_count": already_tracked_count,
             "total_cards_quantity": fetch_res.get("total_cards_quantity", 0),
             "orders": orders,
             "manifest_text": effective_manifest,
+            "scan_telemetry": fetch_res.get("scan_telemetry", {}),
             "import_result": import_result,
         })
+
+    @app.route("/api/orders/tcgplayer/commit-gmail", methods=["POST"])
+    @login_required
+    def commit_gmail_orders():
+        """Commits user-selected packages from the Gmail Preview & Confirm workflow."""
+        user = get_current_user()
+        data = request.get_json(silent=True) or {}
+        packages = data.get("packages") or []
+        if not isinstance(packages, list) or not packages:
+            return jsonify({"error": "Select at least one package to import or update."}), 400
+
+        add_inv = bool(data.get("add_to_inventory", True))
+        inv_mode = (data.get("inventory_mode") or "ordered").strip().lower()
+        target_binder = (data.get("target_binder_name") or "Acquired").strip() or "Acquired"
+        auto_remove_watchlist = bool(data.get("auto_remove_watchlist", True))
+
+        payload = _commit_gmail_packages_for_user(
+            user=user,
+            packages=packages,
+            add_to_inventory=add_inv,
+            inventory_mode=inv_mode,
+            target_binder_name=target_binder,
+            auto_remove_watchlist=auto_remove_watchlist,
+        )
+        return jsonify(payload), 200
 
     @app.route("/api/watchlist/reconcile-purchase/preview", methods=["POST"])
     @login_required
@@ -5093,39 +5946,123 @@ def create_app(test_config=None):
         )
         return jsonify(payload), status_code
 
+    @app.route("/orders")
+    @login_required
+    def orders_view():
+        """Dedicated TCGplayer Order & Shipment Tracker page."""
+        user = get_current_user()
+        binder_rows = (
+            db.session.query(UserInventoryCard.binder_name)
+            .filter(
+                UserInventoryCard.user_id == user.id,
+                UserInventoryCard.binder_name.isnot(None),
+                UserInventoryCard.binder_name != "",
+            )
+            .distinct()
+            .all()
+        )
+        binders = sorted({
+            r[0].strip()
+            for r in binder_rows
+            if r[0] and r[0].strip().lower() != "ordered"
+        })
+        if "Acquired" not in binders:
+            binders.insert(0, "Acquired")
+        log_activity("PAGE_VIEW", details="Accessed TCGplayer Order Tracker", user=user)
+        return render_template(
+            "orders.html",
+            user_binders=binders,
+            active_tab="orders",
+        )
+
     @app.route("/api/orders/tcgplayer", methods=["GET"])
     @login_required
     def list_tcgplayer_orders():
-        """Lists the user's tracked TCGplayer orders (both in-transit 'ordered' and 'completed')."""
+        """Lists the user's tracked TCGplayer orders with filtering and expanded telemetry."""
         user = get_current_user()
+        status_filter = (request.args.get("status") or "all").strip().lower()
+        q = (request.args.get("q") or "").strip().lower()
+        limit = max(1, min(200, int(request.args.get("limit") or 100)))
+
         orders = (
             TCGPlayerOrder.query.filter_by(user_id=user.id)
             .order_by(
-                db.case((TCGPlayerOrder.status == "ordered", 0), else_=1),
+                db.case(
+                    (TCGPlayerOrder.status == "shipped", 0),
+                    (TCGPlayerOrder.status == "partial", 1),
+                    (TCGPlayerOrder.status == "ordered", 2),
+                    else_=3,
+                ),
                 TCGPlayerOrder.created_at.desc(),
             )
-            .limit(50)
+            .limit(limit)
             .all()
         )
-        serialized = [o.to_dict() for o in orders]
-        active_orders = [o for o in serialized if o["status"] == "ordered"]
-        completed_orders = [o for o in serialized if o["status"] == "completed"]
-        in_transit_qty = sum(o["total_quantity"] for o in active_orders)
+        all_serialized = [o.to_dict() for o in orders]
+
+        ordered_list = [o for o in all_serialized if o["status"] == "ordered"]
+        shipped_list = [o for o in all_serialized if o["status"] == "shipped"]
+        partial_list = [o for o in all_serialized if o["status"] == "partial"]
+        completed_list = [o for o in all_serialized if o["status"] == "completed"]
+        active_orders = [o for o in all_serialized if o.get("is_in_transit")]
+
+        in_transit_qty = sum(o.get("remaining_quantity", o["total_quantity"]) for o in active_orders)
+        in_transit_val = 0.0
+        for o in active_orders:
+            for it in o.get("items") or []:
+                rem = max(0, int(it.get("quantity") or 1) - int(it.get("received_qty") or 0))
+                if rem > 0 and it.get("price") is not None:
+                    try:
+                        in_transit_val += float(it["price"]) * rem
+                    except (ValueError, TypeError):
+                        pass
+
+        filtered = all_serialized
+        if status_filter == "active":
+            filtered = [o for o in filtered if o.get("is_in_transit")]
+        elif status_filter in ("ordered", "shipped", "partial", "completed"):
+            filtered = [o for o in filtered if o["status"] == status_filter]
+
+        if q:
+            def _matches_q(ord_d: Dict[str, Any]) -> bool:
+                hay = " ".join([
+                    str(ord_d.get("order_number") or ""),
+                    str(ord_d.get("parent_order_number") or ""),
+                    str(ord_d.get("seller_summary") or ""),
+                    str(ord_d.get("tracking_number") or ""),
+                    str(ord_d.get("carrier") or ""),
+                ]).lower()
+                if q in hay:
+                    return True
+                for it in ord_d.get("items") or []:
+                    if q in str(it.get("card_name") or it.get("raw_name") or "").lower() or q in str(it.get("set_name") or "").lower():
+                        return True
+                return False
+
+            filtered = [o for o in filtered if _matches_q(o)]
+
+        dup_summary = _analyze_tcgplayer_order_duplicates(user.id)
 
         return jsonify({
             "success": True,
-            "orders": serialized,
+            "orders": filtered,
             "active_orders_count": len(active_orders),
-            "completed_orders_count": len(completed_orders),
+            "ordered_count": len(ordered_list),
+            "shipped_count": len(shipped_list),
+            "partial_count": len(partial_list),
+            "completed_count": len(completed_list),
             "in_transit_cards_count": in_transit_qty,
+            "in_transit_value": round(in_transit_val, 2),
+            "duplicate_groups_count": dup_summary["duplicate_groups_count"],
+            "ordered_binder_excess_qty": dup_summary["ordered_binder_excess_qty"],
         })
 
     @app.route("/api/orders/tcgplayer/<int:order_id>/complete", methods=["POST"])
     @login_required
     def complete_tcgplayer_order(order_id: int):
         """
-        Marks a tracked TCGplayer order as completed/delivered and automatically moves its cards
-        from binder_name='Ordered' into the user's permanent collection binder.
+        Marks a tracked TCGplayer order as completed/delivered and moves ONLY its remaining
+        unreceived cards from binder_name='Ordered' into the destination binder.
         """
         user = get_current_user()
         order = db.session.get(TCGPlayerOrder, order_id)
@@ -5147,12 +6084,35 @@ def create_app(test_config=None):
                 "promoted_cards": 0,
             })
 
-        move_stats = inventory_manager.complete_order_cards_in_binder(
-            user_id=user.id,
-            order_items=order.get_items(),
-            destination_binder=destination_binder,
-        )
+        items = order.get_items()
+        remaining_items: List[Dict[str, Any]] = []
+        updated_items: List[Dict[str, Any]] = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            it_copy = dict(it)
+            qty = max(1, int(it_copy.get("quantity") or 1))
+            rec_qty = min(qty, max(0, int(it_copy.get("received_qty") or (qty if it_copy.get("received") else 0))))
+            rem = max(0, qty - rec_qty)
+            if rem > 0:
+                rem_item = dict(it_copy)
+                rem_item["quantity"] = rem
+                remaining_items.append(rem_item)
+            it_copy["quantity"] = qty
+            it_copy["received_qty"] = qty
+            it_copy["received"] = True
+            it_copy["received_binder"] = it_copy.get("received_binder") or destination_binder
+            updated_items.append(it_copy)
 
+        move_stats = {"promoted_cards": 0, "total_quantity_moved": 0}
+        if remaining_items:
+            move_stats = inventory_manager.complete_order_cards_in_binder(
+                user_id=user.id,
+                order_items=remaining_items,
+                destination_binder=destination_binder,
+            )
+
+        order.items_json = json.dumps(updated_items)
         order.status = "completed"
         order.target_binder_name = destination_binder
         order.completed_at = utc_now()
@@ -5173,33 +6133,286 @@ def create_app(test_config=None):
             "binder_name": destination_binder,
         })
 
+    @app.route("/api/orders/tcgplayer/<int:order_id>/receive-items", methods=["POST"])
+    @login_required
+    def receive_tcgplayer_order_items(order_id: int):
+        """
+        Updates per-card arrival checkoff state on an order (partial delivery),
+        moving checked cards from 'Ordered' into destination binder and reverting unchecked cards.
+        """
+        user = get_current_user()
+        order = db.session.get(TCGPlayerOrder, order_id)
+        if not order or order.user_id != user.id:
+            return jsonify({"error": "Order not found."}), 404
+
+        data = request.get_json(silent=True) or {}
+        destination_binder = (
+            data.get("binder_name")
+            or order.target_binder_name
+            or "Acquired"
+        ).strip() or "Acquired"
+
+        items = order.get_items()
+        if not items:
+            return jsonify({"error": "Order contains no items."}), 400
+
+        # Normalize existing items
+        norm_items: List[Dict[str, Any]] = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            it_c = dict(it)
+            qty = max(1, int(it_c.get("quantity") or 1))
+            if order.status == "completed":
+                rec = qty
+            else:
+                rec = min(qty, max(0, int(it_c.get("received_qty") or (qty if it_c.get("received") else 0))))
+            it_c["quantity"] = qty
+            it_c["received_qty"] = rec
+            it_c["received"] = rec >= qty
+            norm_items.append(it_c)
+
+        updates_by_idx: Dict[int, int] = {}
+        if data.get("receive_all"):
+            for idx, it in enumerate(norm_items):
+                updates_by_idx[idx] = it["quantity"]
+        else:
+            for upd in data.get("items") or []:
+                try:
+                    idx = int(upd.get("index"))
+                    if 0 <= idx < len(norm_items):
+                        max_q = norm_items[idx]["quantity"]
+                        if "received_qty" in upd:
+                            new_q = min(max_q, max(0, int(upd["received_qty"])))
+                        elif "received" in upd:
+                            new_q = max_q if bool(upd["received"]) else 0
+                        else:
+                            continue
+                        updates_by_idx[idx] = new_q
+                except (ValueError, TypeError):
+                    continue
+
+        to_promote: List[Dict[str, Any]] = []
+        to_revert_by_binder: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+
+        for idx, new_rec in updates_by_idx.items():
+            item = norm_items[idx]
+            prev_rec = item["received_qty"]
+            delta = new_rec - prev_rec
+            if delta > 0:
+                move_it = dict(item)
+                move_it["quantity"] = delta
+                to_promote.append(move_it)
+                item["received_binder"] = destination_binder
+            elif delta < 0:
+                rev_binder = (item.get("received_binder") or order.target_binder_name or destination_binder or "Acquired").strip() or "Acquired"
+                rev_it = dict(item)
+                rev_it["quantity"] = abs(delta)
+                to_revert_by_binder[rev_binder].append(rev_it)
+                if new_rec == 0:
+                    item["received_binder"] = ""
+            item["received_qty"] = new_rec
+            item["received"] = new_rec >= item["quantity"]
+
+        moved_qty = 0
+        reverted_qty = 0
+        if to_promote:
+            p_stats = inventory_manager.complete_order_cards_in_binder(
+                user_id=user.id,
+                order_items=to_promote,
+                destination_binder=destination_binder,
+            )
+            moved_qty = p_stats["total_quantity_moved"]
+        for src_b, rev_list in to_revert_by_binder.items():
+            r_stats = inventory_manager.revert_order_cards_to_ordered(
+                user_id=user.id,
+                order_items=rev_list,
+                source_binder=src_b,
+            )
+            reverted_qty += r_stats["total_quantity_reverted"]
+
+        total_q = sum(it["quantity"] for it in norm_items)
+        total_rec = sum(it["received_qty"] for it in norm_items)
+
+        if total_rec >= total_q and total_q > 0:
+            order.status = "completed"
+            order.completed_at = utc_now()
+        elif total_rec > 0:
+            order.status = "partial"
+            order.completed_at = None
+        else:
+            order.status = "shipped" if (order.tracking_number or order.shipped_at) else "ordered"
+            order.completed_at = None
+
+        order.target_binder_name = destination_binder
+        order.items_json = json.dumps(norm_items)
+        db.session.commit()
+
+        return jsonify({
+            "success": True,
+            "order": order.to_dict(),
+            "moved_to_binder_qty": moved_qty,
+            "reverted_to_ordered_qty": reverted_qty,
+            "binder_name": destination_binder,
+        })
+
+    @app.route("/api/orders/tcgplayer/bulk-complete", methods=["POST"])
+    @login_required
+    def bulk_complete_tcgplayer_orders():
+        """Marks multiple tracked TCGplayer orders complete into a chosen binder."""
+        user = get_current_user()
+        data = request.get_json(silent=True) or {}
+        order_ids = data.get("order_ids") or []
+        dest_binder = (data.get("binder_name") or "").strip()
+        if not order_ids or not isinstance(order_ids, list):
+            return jsonify({"error": "Select at least one order to complete."}), 400
+
+        try:
+            valid_ids = [int(oid) for oid in order_ids]
+        except (ValueError, TypeError):
+            return jsonify({"error": "Invalid order IDs."}), 400
+
+        orders = TCGPlayerOrder.query.filter(
+            TCGPlayerOrder.id.in_(valid_ids),
+            TCGPlayerOrder.user_id == user.id,
+        ).all()
+
+        completed_count = 0
+        total_qty_moved = 0
+        updated_orders: List[Dict[str, Any]] = []
+
+        for order in orders:
+            if order.status == "completed":
+                updated_orders.append(order.to_dict())
+                continue
+            target_b = dest_binder or order.target_binder_name or "Acquired"
+            items = order.get_items()
+            rem_items = []
+            upd_items = []
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                it_c = dict(it)
+                qty = max(1, int(it_c.get("quantity") or 1))
+                rec_qty = min(qty, max(0, int(it_c.get("received_qty") or (qty if it_c.get("received") else 0))))
+                rem = max(0, qty - rec_qty)
+                if rem > 0:
+                    ri = dict(it_c)
+                    ri["quantity"] = rem
+                    rem_items.append(ri)
+                it_c["quantity"] = qty
+                it_c["received_qty"] = qty
+                it_c["received"] = True
+                it_c["received_binder"] = it_c.get("received_binder") or target_b
+                upd_items.append(it_c)
+
+            if rem_items:
+                stats = inventory_manager.complete_order_cards_in_binder(
+                    user_id=user.id,
+                    order_items=rem_items,
+                    destination_binder=target_b,
+                )
+                total_qty_moved += stats["total_quantity_moved"]
+
+            order.items_json = json.dumps(upd_items)
+            order.status = "completed"
+            order.target_binder_name = target_b
+            order.completed_at = utc_now()
+            completed_count += 1
+            updated_orders.append(order.to_dict())
+
+        db.session.commit()
+        if completed_count:
+            log_activity(
+                "ORDER_COMPLETED",
+                details=f"Bulk completed {completed_count} TCGplayer order(s), moving {total_qty_moved} card(s)",
+                user=user,
+            )
+
+        return jsonify({
+            "success": True,
+            "completed_count": completed_count,
+            "total_quantity_moved": total_qty_moved,
+            "orders": updated_orders,
+            "message": f"Marked {completed_count} order(s) complete and moved {total_qty_moved} card(s) to binder.",
+        })
+
+    @app.route("/api/orders/tcgplayer/<int:order_id>", methods=["PATCH"])
+    @login_required
+    def update_tcgplayer_order(order_id: int):
+        """Updates seller, tracking info, destination binder, or ordered/shipped status on an order."""
+        user = get_current_user()
+        order = db.session.get(TCGPlayerOrder, order_id)
+        if not order or order.user_id != user.id:
+            return jsonify({"error": "Order not found."}), 404
+
+        data = request.get_json(silent=True) or {}
+        if "seller_summary" in data and str(data["seller_summary"]).strip():
+            order.seller_summary = str(data["seller_summary"]).strip()[:255]
+        if "target_binder_name" in data and str(data["target_binder_name"]).strip():
+            order.target_binder_name = str(data["target_binder_name"]).strip()[:255]
+        if "carrier" in data:
+            order.carrier = str(data["carrier"] or "").strip()[:50] or None
+        if "tracking_number" in data:
+            t_num = str(data["tracking_number"] or "").strip()[:120]
+            order.tracking_number = t_num or None
+            if t_num and not order.carrier:
+                order.carrier = _infer_carrier_from_url_or_number("", t_num)
+            if t_num and not data.get("tracking_url"):
+                order.tracking_url = _build_tracking_url(order.carrier or "", t_num)
+            elif not t_num and "tracking_url" not in data:
+                order.tracking_url = None
+        if "tracking_url" in data:
+            order.tracking_url = str(data["tracking_url"] or "").strip()[:512] or None
+
+        if "status" in data and order.status in ("ordered", "shipped"):
+            req_status = str(data["status"] or "").strip().lower()
+            if req_status in ("ordered", "shipped"):
+                order.status = req_status
+                if req_status == "shipped" and not order.shipped_at:
+                    order.shipped_at = utc_now()
+        elif order.tracking_number and order.status == "ordered":
+            order.status = "shipped"
+            if not order.shipped_at:
+                order.shipped_at = utc_now()
+
+        db.session.commit()
+        return jsonify({"success": True, "order": order.to_dict()})
+
     @app.route("/api/orders/tcgplayer/<int:order_id>", methods=["DELETE"])
     @login_required
     def delete_tcgplayer_order(order_id: int):
-        """Deletes a tracked TCGplayer order record and optionally removes its in-transit 'Ordered' cards."""
+        """Deletes a tracked TCGplayer order record and removes only its remaining unreceived 'Ordered' cards."""
         user = get_current_user()
         order = db.session.get(TCGPlayerOrder, order_id)
         if not order or order.user_id != user.id:
             return jsonify({"error": "Order not found."}), 404
 
         remove_ordered_cards = request.args.get("remove_ordered_cards", "true").lower() in ("true", "1", "yes")
-        if order.status == "ordered" and remove_ordered_cards:
+        if order.status in ("ordered", "shipped", "partial") and remove_ordered_cards:
             ordered_rows = UserInventoryCard.query.filter(
                 UserInventoryCard.user_id == user.id,
                 db.func.lower(db.func.coalesce(UserInventoryCard.binder_name, "")) == "ordered",
             ).all()
             for item in order.get_items():
+                if not isinstance(item, dict):
+                    continue
+                qty = max(1, int(item.get("quantity") or 1))
+                rec_qty = min(qty, max(0, int(item.get("received_qty") or (qty if item.get("received") else 0))))
+                qty_to_remove = max(0, qty - rec_qty)
+                if qty_to_remove <= 0:
+                    continue
                 c_name = (item.get("card_name") or item.get("name") or "").strip()
-                qty_to_remove = max(1, int(item.get("quantity") or 1))
                 m_keys = get_card_match_keys(c_name)
                 for r in ordered_rows:
                     if r.quantity > 0 and bool(get_card_match_keys(r.name) & m_keys):
-                        if r.quantity > qty_to_remove:
-                            r.quantity -= qty_to_remove
-                        else:
-                            r.quantity = 0
+                        take = min(r.quantity, qty_to_remove)
+                        r.quantity -= take
+                        qty_to_remove -= take
+                        if r.quantity <= 0:
                             db.session.delete(r)
-                        break
+                        if qty_to_remove <= 0:
+                            break
 
         ord_num = order.order_number
         db.session.delete(order)
@@ -5210,6 +6423,92 @@ def create_app(test_config=None):
             "success": True,
             "message": f"Removed order {ord_num}.",
             "deleted_order_id": order_id,
+        })
+
+    @app.route("/api/orders/tcgplayer/duplicates", methods=["GET"])
+    @login_required
+    def scan_tcgplayer_order_duplicates():
+        """Scans existing tracked orders for duplicates/redundant summaries and 'Ordered' binder discrepancies."""
+        user = get_current_user()
+        analysis = _analyze_tcgplayer_order_duplicates(user.id)
+        return jsonify({
+            "success": True,
+            "duplicate_groups": analysis["duplicate_groups"],
+            "duplicate_groups_count": analysis["duplicate_groups_count"],
+            "orders_to_remove_count": analysis["orders_to_remove_count"],
+            "ordered_binder_actual_qty": analysis["ordered_binder_actual_qty"],
+            "ordered_binder_expected_qty": analysis["ordered_binder_expected_qty"],
+            "ordered_binder_excess_qty": analysis["ordered_binder_excess_qty"],
+            "ordered_binder_missing_qty": analysis["ordered_binder_missing_qty"],
+        })
+
+    @app.route("/api/orders/tcgplayer/duplicates/cleanup", methods=["POST"])
+    @login_required
+    def cleanup_tcgplayer_order_duplicates():
+        """Merges metadata into kept orders, deletes duplicate order rows, and reconciles the 'Ordered' binder."""
+        user = get_current_user()
+        data = request.get_json(silent=True) or {}
+        reconcile_binder = bool(data.get("reconcile_ordered_binder", True))
+
+        analysis = _analyze_tcgplayer_order_duplicates(user.id)
+        removed_ids: List[int] = []
+
+        for grp in analysis["duplicate_groups"]:
+            keeper_dict = grp["keep_order"]
+            keeper = db.session.get(TCGPlayerOrder, int(keeper_dict["id"]))
+            if not keeper or keeper.user_id != user.id:
+                continue
+
+            if not keeper.package_fingerprint:
+                keeper.package_fingerprint = compute_package_fingerprint(keeper.get_items())
+            if not keeper.parent_order_number:
+                keeper.parent_order_number = extract_parent_order_number(keeper.order_number or "")
+
+            for rem_dict in grp.get("remove_orders") or []:
+                dup = db.session.get(TCGPlayerOrder, int(rem_dict["id"]))
+                if not dup or dup.user_id != user.id or dup.id == keeper.id:
+                    continue
+                if grp.get("reason") == "duplicate_package":
+                    if _is_generic_seller(keeper.seller_summary or "") and not _is_generic_seller(dup.seller_summary or ""):
+                        keeper.seller_summary = dup.seller_summary
+                    if _is_generic_order_number(keeper.order_number or "") and not _is_generic_order_number(dup.order_number or ""):
+                        keeper.order_number = dup.order_number
+                        keeper.parent_order_number = extract_parent_order_number(dup.order_number or "")
+                    if not keeper.tracking_number and dup.tracking_number:
+                        keeper.tracking_number = dup.tracking_number
+                        keeper.carrier = keeper.carrier or dup.carrier
+                        keeper.tracking_url = keeper.tracking_url or dup.tracking_url
+                    if not keeper.email_message_id and dup.email_message_id:
+                        keeper.email_message_id = dup.email_message_id
+                    if keeper.status == "ordered" and dup.status == "shipped":
+                        keeper.status = "shipped"
+                        keeper.shipped_at = keeper.shipped_at or dup.shipped_at or utc_now()
+                db.session.delete(dup)
+                removed_ids.append(dup.id)
+
+        db.session.flush()
+
+        binder_stats = {"removed_excess_qty": 0, "added_missing_qty": 0, "final_ordered_qty": analysis["ordered_binder_expected_qty"]}
+        if reconcile_binder:
+            binder_stats = inventory_manager.reconcile_ordered_binder(
+                user_id=user.id,
+                expected_unreceived_items=analysis["expected_unreceived_items"],
+            )
+        else:
+            db.session.commit()
+
+        log_activity(
+            "ORDER_DUPLICATE_CLEANUP",
+            details=f"Cleaned {len(removed_ids)} duplicate TCGplayer order(s); adjusted Ordered binder (-{binder_stats['removed_excess_qty']}/+{binder_stats['added_missing_qty']})",
+            user=user,
+        )
+
+        return jsonify({
+            "success": True,
+            "removed_orders_count": len(removed_ids),
+            "removed_order_ids": removed_ids,
+            "binder_reconciliation": binder_stats,
+            "message": f"Removed {len(removed_ids)} duplicate order(s) and reconciled Ordered binder ({binder_stats['final_ordered_qty']} card(s) in transit).",
         })
 
     @app.route("/api/card/price-intel")

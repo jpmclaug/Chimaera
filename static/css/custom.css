@@ -885,6 +885,38 @@ input:focus, select:focus, textarea:focus {
     }
 }
 
+/* TCGplayer Order Tracker Styles */
+.order-progress-track {
+    width: 100%;
+    height: 4px;
+    background-color: #10141D;
+    border: 1px solid #263245;
+    overflow: hidden;
+}
+
+.order-progress-fill {
+    height: 100%;
+    background: linear-gradient(90deg, #00CED1, #10B981);
+    transition: width 0.25s ease;
+}
+
+.order-chevron {
+    transition: transform 0.2s ease;
+}
+
+.order-chevron.open {
+    transform: rotate(180deg);
+}
+
+.order-item-received {
+    opacity: 0.58;
+}
+
+.order-item-received .order-item-name {
+    text-decoration: line-through;
+    text-decoration-color: #10B981;
+}
+
 
 
 

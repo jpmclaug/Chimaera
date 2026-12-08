@@ -1,0 +1,174 @@
+{% extends "base.html" %}
+
+{% block title %}Chimaera // TCGplayer Order Tracker{% endblock %}
+
+{% block content %}
+<div class="space-y-4 sm:space-y-5">
+    <!-- Header Bar -->
+    <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-[#263245] pb-4">
+        <div>
+            <div class="flex items-center space-x-2 text-[11px] font-mono text-[#00CED1] uppercase tracking-wider mb-1">
+                <span class="w-2 h-2 rounded-full bg-[#00CED1]"></span>
+                <span>PROTOCOL // 0x4C • ORDER &amp; SHIPMENT TRACKER</span>
+            </div>
+            <h1 class="text-xl sm:text-2xl font-heading font-black text-white uppercase tracking-wider">
+                TCGplayer Orders &amp; Shipments
+            </h1>
+            <p class="text-xs text-[#94A3B8] font-mono mt-0.5">
+                Track incoming packages by seller, follow carrier tracking, and check off cards as envelopes arrive.
+            </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+            <button type="button" onclick="openTcgPurchaseModal('gmail')" class="px-3.5 py-2 bg-[#00CED1] hover:bg-[#00A3A3] text-slate-950 text-xs font-mono font-bold uppercase transition flex items-center space-x-1.5 h-9">
+                <span>⚡</span>
+                <span>Sync Gmail</span>
+            </button>
+            <button type="button" onclick="openTcgPurchaseModal('paste')" class="px-3.5 py-2 bg-[#1B2230] hover:bg-[#222B3D] text-[#F1F5F9] border border-[#263245] hover:border-[#00CED1] text-xs font-mono font-bold uppercase transition flex items-center space-x-1.5 h-9">
+                <span>📋</span>
+                <span>Paste Manifest</span>
+            </button>
+            <button type="button" id="btn-open-dup-cleanup" onclick="openDuplicateCleanupModal()" class="px-3 py-2 bg-[#1B2230] hover:bg-[#F59E0B]/15 text-[#94A3B8] hover:text-[#F59E0B] border border-[#263245] hover:border-[#F59E0B]/50 text-xs font-mono font-bold uppercase transition flex items-center space-x-1.5 h-9" title="Scan for duplicate orders and repair 'Ordered' binder counts">
+                <span>🧹</span>
+                <span>Clean Duplicates</span>
+                <span id="orders-dup-badge" class="hidden px-1.5 py-0.2 bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/50 text-[10px] font-bold">0</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- 4-Card KPI Telemetry Strip -->
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="bg-[#1B2230] border border-[#263245] p-3.5">
+            <div class="text-[10px] font-mono text-[#94A3B8] uppercase tracking-wider">Ordered (Awaiting Ship)</div>
+            <div id="kpi-ordered-count" class="text-2xl font-mono font-black text-[#F59E0B] mt-1">0</div>
+            <div class="text-[10px] font-mono text-[#64748B] mt-0.5">PACKAGES NOT YET SHIPPED</div>
+        </div>
+        <div class="bg-[#1B2230] border border-[#263245] p-3.5">
+            <div class="text-[10px] font-mono text-[#94A3B8] uppercase tracking-wider">Shipped / In Transit</div>
+            <div id="kpi-shipped-count" class="text-2xl font-mono font-black text-[#00CED1] mt-1">0</div>
+            <div class="text-[10px] font-mono text-[#64748B] mt-0.5">CARRIER / PARTIAL ENVELOPES</div>
+        </div>
+        <div class="bg-[#1B2230] border border-[#263245] p-3.5">
+            <div class="text-[10px] font-mono text-[#94A3B8] uppercase tracking-wider">Cards In Transit</div>
+            <div class="flex items-baseline space-x-2 mt-1">
+                <span id="kpi-transit-cards" class="text-2xl font-mono font-black text-white">0</span>
+                <span id="kpi-transit-value" class="text-xs font-mono font-bold text-[#10B981]"></span>
+            </div>
+            <div class="text-[10px] font-mono text-[#64748B] mt-0.5">HELD IN "ORDERED" BINDER</div>
+        </div>
+        <div class="bg-[#1B2230] border border-[#263245] p-3.5">
+            <div class="text-[10px] font-mono text-[#94A3B8] uppercase tracking-wider">Delivered</div>
+            <div id="kpi-delivered-count" class="text-2xl font-mono font-black text-[#10B981] mt-1">0</div>
+            <div class="text-[10px] font-mono text-[#64748B] mt-0.5">MOVED TO COLLECTION BINDER</div>
+        </div>
+    </div>
+
+    <!-- Filter, Search & View Controls -->
+    <div class="bg-[#1B2230] border border-[#263245] p-3 space-y-3">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+            <!-- Status Filter Tabs -->
+            <div class="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5" id="orders-status-tabs">
+                <button type="button" onclick="setOrderStatusFilter('active')" data-status="active" class="orders-tab-btn px-2.5 py-1.5 text-[11px] font-mono font-bold uppercase bg-[#00CED1] text-slate-950 flex-shrink-0 transition">
+                    In Transit (<span id="tab-count-active">0</span>)
+                </button>
+                <button type="button" onclick="setOrderStatusFilter('ordered')" data-status="ordered" class="orders-tab-btn px-2.5 py-1.5 text-[11px] font-mono font-bold uppercase bg-[#10141D] text-[#94A3B8] border border-[#263245] hover:text-white flex-shrink-0 transition">
+                    Ordered (<span id="tab-count-ordered">0</span>)
+                </button>
+                <button type="button" onclick="setOrderStatusFilter('shipped')" data-status="shipped" class="orders-tab-btn px-2.5 py-1.5 text-[11px] font-mono font-bold uppercase bg-[#10141D] text-[#94A3B8] border border-[#263245] hover:text-white flex-shrink-0 transition">
+                    Shipped (<span id="tab-count-shipped">0</span>)
+                </button>
+                <button type="button" onclick="setOrderStatusFilter('partial')" data-status="partial" class="orders-tab-btn px-2.5 py-1.5 text-[11px] font-mono font-bold uppercase bg-[#10141D] text-[#94A3B8] border border-[#263245] hover:text-white flex-shrink-0 transition">
+                    Partial (<span id="tab-count-partial">0</span>)
+                </button>
+                <button type="button" onclick="setOrderStatusFilter('completed')" data-status="completed" class="orders-tab-btn px-2.5 py-1.5 text-[11px] font-mono font-bold uppercase bg-[#10141D] text-[#94A3B8] border border-[#263245] hover:text-white flex-shrink-0 transition">
+                    Delivered (<span id="tab-count-completed">0</span>)
+                </button>
+                <button type="button" onclick="setOrderStatusFilter('all')" data-status="all" class="orders-tab-btn px-2.5 py-1.5 text-[11px] font-mono font-bold uppercase bg-[#10141D] text-[#94A3B8] border border-[#263245] hover:text-white flex-shrink-0 transition">
+                    All (<span id="tab-count-all">0</span>)
+                </button>
+            </div>
+
+            <!-- Search & View Mode -->
+            <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <div class="relative flex-1 sm:w-72">
+                    <input type="text" id="orders-search-input" oninput="handleOrdersSearchInput()" placeholder="Search card, seller, order #, tracking..."
+                        autocorrect="off" autocapitalize="off" spellcheck="false"
+                        class="w-full bg-[#10141D] border border-[#263245] pl-3 pr-8 py-1.5 text-xs font-mono text-white placeholder-[#64748B] focus:border-[#00CED1] focus:outline-none">
+                    <button type="button" id="btn-orders-clear-search" onclick="clearOrdersSearch()" class="hidden absolute right-2 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-white text-xs font-mono px-1">&times;</button>
+                </div>
+                <div class="flex items-center bg-[#10141D] border border-[#263245] p-0.5 font-mono text-[11px] flex-shrink-0">
+                    <button type="button" id="btn-view-packages" onclick="setOrdersViewMode('packages')" class="px-2.5 py-1 bg-[#222B3D] text-white font-bold uppercase transition">Packages</button>
+                    <button type="button" id="btn-view-grouped" onclick="setOrdersViewMode('grouped')" class="px-2.5 py-1 text-[#94A3B8] hover:text-white font-bold uppercase transition">By Order #</button>
+                </div>
+                <button type="button" onclick="loadOrdersDashboard()" class="px-2.5 py-1.5 bg-[#10141D] hover:bg-[#222B3D] border border-[#263245] text-[#00CED1] text-xs font-mono font-bold uppercase transition flex-shrink-0">
+                    ↻ Refresh
+                </button>
+            </div>
+        </div>
+
+        <!-- Bulk Action Bar (visible when >= 1 package checked) -->
+        <div id="orders-bulk-bar" class="hidden pt-2.5 border-t border-[#263245] flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-[#10141D] p-2.5 border border-[#00CED1]/40">
+            <div class="flex items-center space-x-2 text-xs font-mono">
+                <span class="px-2 py-0.5 bg-[#00CED1]/20 text-[#00CED1] border border-[#00CED1]/40 font-bold" id="orders-bulk-count">0 selected</span>
+                <button type="button" onclick="clearBulkOrderSelection()" class="text-[11px] text-[#94A3B8] hover:text-white underline">Clear</button>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs font-mono">
+                <label class="text-[11px] text-[#94A3B8]">Destination Binder:</label>
+                <input type="text" id="orders-bulk-binder" list="orders-binder-datalist" value="Acquired" placeholder="Acquired"
+                    class="bg-[#1B2230] border border-[#263245] text-white px-2.5 py-1 text-xs w-36 focus:border-[#10B981]">
+                <button type="button" onclick="bulkCompleteSelectedOrders()" class="px-3 py-1 bg-[#10B981] hover:bg-[#059669] text-slate-950 font-bold uppercase transition">
+                    ✓ Mark Selected Delivered
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Binder Datalist for Autocomplete -->
+    <datalist id="orders-binder-datalist">
+        {% for b in user_binders %}
+        <option value="{{ b }}">
+        {% endfor %}
+    </datalist>
+
+    <!-- Orders List Container -->
+    <div id="orders-list-container" class="space-y-3">
+        <div class="p-8 text-center text-xs font-mono text-[#94A3B8] bg-[#1B2230] border border-[#263245]">
+            Loading tracked TCGplayer packages...
+        </div>
+    </div>
+</div>
+
+<!-- Duplicate Cleanup & Ordered Binder Reconciliation Modal -->
+<div id="modal-dup-cleanup" class="fixed inset-0 bg-black/80 z-50 hidden flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+    <div class="bg-[#1B2230] border-2 border-[#F59E0B]/60 max-w-2xl w-full p-4 sm:p-6 relative max-h-[90vh] max-h-[90dvh] flex flex-col my-auto shadow-2xl">
+        <div class="flex items-center justify-between border-b border-[#263245] pb-3 mb-3 flex-shrink-0">
+            <div>
+                <span class="text-[10px] font-mono text-[#F59E0B] uppercase tracking-widest block font-bold">DATABASE HYGIENE</span>
+                <h3 class="text-base font-heading font-black text-white uppercase tracking-wider">Duplicate Order &amp; Binder Cleanup</h3>
+            </div>
+            <button type="button" onclick="closeDuplicateCleanupModal()" class="text-[#94A3B8] hover:text-white text-2xl leading-none font-mono min-w-[40px] min-h-[40px] flex items-center justify-center">&times;</button>
+        </div>
+
+        <div id="dup-cleanup-body" class="space-y-3 overflow-y-auto flex-1 min-h-0 pr-1 font-mono text-xs">
+            <div class="p-4 text-center text-[#94A3B8]">Scanning orders and "Ordered" binder...</div>
+        </div>
+
+        <div class="pt-3 mt-3 border-t border-[#263245] flex flex-col sm:flex-row sm:items-center justify-between gap-2 flex-shrink-0">
+            <label class="flex items-center space-x-2 text-xs font-mono text-[#F1F5F9] cursor-pointer">
+                <input type="checkbox" id="chk-reconcile-ordered-binder" checked class="w-4 h-4 text-[#10B981] bg-[#10141D] border-[#263245]">
+                <span>Also reconcile "Ordered" binder card quantities</span>
+            </label>
+            <div class="flex items-center space-x-2 justify-end">
+                <button type="button" onclick="closeDuplicateCleanupModal()" class="btn-bridge px-3.5 py-2 text-xs font-mono">Cancel</button>
+                <button type="button" id="btn-execute-dup-cleanup" onclick="executeDuplicateCleanup()" class="px-4 py-2 bg-[#F59E0B] hover:bg-[#D97706] text-slate-950 text-xs font-mono font-bold uppercase transition">
+                    🧹 Clean Up Now
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/orders.js') }}"></script>
+{% endblock %}

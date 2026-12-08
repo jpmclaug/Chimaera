@@ -1277,21 +1277,32 @@ async function submitBulkAdd() {
 }
 
 // =========================================================================
-// TCGplayer Order Import & Watchlist Reconciliation Modal
+// TCGplayer Order Import & Gmail Preview Modal
 // =========================================================================
 let currentTcgFetchedGmailOrders = [];
-let currentTcgModalMode = "reconcile";
+let selectedGmailPreviewIndices = new Set();
+let currentTcgModalMode = "gmail";
 
-function openTcgPurchaseModal(initialMode = "reconcile") {
+function openTcgPurchaseModal(initialMode = "gmail") {
+    if (initialMode === "tracker") {
+        if (window.location.pathname === "/orders") {
+            if (typeof window.refreshOrdersPage === "function") window.refreshOrdersPage();
+            return;
+        }
+        window.location.href = "/orders";
+        return;
+    }
+
     const modal = document.getElementById("modal-tcgplayer-purchase");
     if (modal) {
         modal.classList.remove("hidden");
         lockBody();
-        switchTcgModalMode(initialMode);
+        const mappedMode = initialMode === "paste" ? "paste" : "gmail";
+        switchTcgModalMode(mappedMode);
         loadTcgGmailSettingsStatus();
         loadTrackedTcgOrders(true);
         const textarea = document.getElementById("tcg-purchase-input");
-        if (textarea && initialMode === "reconcile") {
+        if (textarea && mappedMode === "paste") {
             if (window.matchMedia("(min-width: 768px)").matches) {
                 textarea.focus();
             }
@@ -1315,23 +1326,26 @@ function closeTcgPurchaseModal() {
 }
 
 function switchTcgModalMode(mode) {
-    currentTcgModalMode = mode === "tracker" ? "tracker" : "reconcile";
-    const recView = document.getElementById("tcg-mode-reconcile-view");
-    const trkView = document.getElementById("tcg-mode-tracker-view");
-    const btnRec = document.getElementById("btn-tcg-mode-reconcile");
-    const btnTrk = document.getElementById("btn-tcg-mode-tracker");
+    currentTcgModalMode = mode === "paste" ? "paste" : "gmail";
+    const gmailView = document.getElementById("tcg-mode-gmail-view");
+    const pasteView = document.getElementById("tcg-mode-paste-view");
+    const btnGmail = document.getElementById("btn-tcg-mode-gmail");
+    const btnPaste = document.getElementById("btn-tcg-mode-paste");
+    const commitBtn = document.getElementById("btn-tcg-commit-gmail");
 
-    if (currentTcgModalMode === "tracker") {
-        if (recView) recView.classList.add("hidden");
-        if (trkView) trkView.classList.remove("hidden");
-        if (btnRec) btnRec.className = "px-2.5 py-1 text-[#94A3B8] hover:text-white font-bold uppercase transition";
-        if (btnTrk) btnTrk.className = "px-2.5 py-1 bg-[#00CED1] text-slate-950 font-bold uppercase transition flex items-center space-x-1";
-        loadTrackedTcgOrders(false);
+    if (currentTcgModalMode === "paste") {
+        if (gmailView) gmailView.classList.add("hidden");
+        if (pasteView) pasteView.classList.remove("hidden");
+        if (btnGmail) btnGmail.className = "px-2.5 py-1 text-[#94A3B8] hover:text-white font-bold uppercase transition";
+        if (btnPaste) btnPaste.className = "px-2.5 py-1 bg-[#00CED1] text-slate-950 font-bold uppercase transition";
+        if (commitBtn) commitBtn.classList.add("hidden");
+        onTcgInputChange();
     } else {
-        if (recView) recView.classList.remove("hidden");
-        if (trkView) trkView.classList.add("hidden");
-        if (btnRec) btnRec.className = "px-2.5 py-1 bg-[#00CED1] text-slate-950 font-bold uppercase transition";
-        if (btnTrk) btnTrk.className = "px-2.5 py-1 text-[#94A3B8] hover:text-white font-bold uppercase transition flex items-center space-x-1";
+        if (gmailView) gmailView.classList.remove("hidden");
+        if (pasteView) pasteView.classList.add("hidden");
+        if (btnGmail) btnGmail.className = "px-2.5 py-1 bg-[#00CED1] text-slate-950 font-bold uppercase transition";
+        if (btnPaste) btnPaste.className = "px-2.5 py-1 text-[#94A3B8] hover:text-white font-bold uppercase transition";
+        updateGmailCommitButtonCount();
     }
 }
 
@@ -1426,19 +1440,22 @@ function applyWatchlistRemovalsInDom(deletedIds) {
     }
 }
 
-async function fetchTcgOrdersFromGmail() {
+async function scanTcgOrdersFromGmail() {
     const btn = document.getElementById("btn-tcg-fetch-gmail");
     const daysSelect = document.getElementById("tcg-gmail-days-select");
     const progressBox = document.getElementById("tcg-progress-box");
     const progressText = document.getElementById("tcg-progress-text");
+    const resultsContainer = document.getElementById("tcg-results-container");
+    const previewBox = document.getElementById("tcg-gmail-preview-box");
+    const telemetryBox = document.getElementById("tcg-gmail-telemetry");
     const daysBack = daysSelect ? parseInt(daysSelect.value, 10) || 30 : 30;
-    const addInventory = document.getElementById("tcg-add-inventory-check")?.checked ?? true;
-    const invMode = document.getElementById("tcg-inventory-mode-select")?.value || "ordered";
-    const targetBinder = document.getElementById("tcg-target-binder-input")?.value?.trim() || "Acquired";
 
     if (btn) btn.disabled = true;
     if (progressBox) progressBox.classList.remove("hidden");
-    if (progressText) progressText.textContent = `Connecting to Gmail IMAP, importing TCGplayer orders (last ${daysBack} days) & reconciling watchlist...`;
+    if (progressText) progressText.textContent = `Scanning Gmail (last ${daysBack} days) & deduplicating packages...`;
+    if (resultsContainer) resultsContainer.classList.add("hidden");
+    if (previewBox) previewBox.classList.add("hidden");
+    if (telemetryBox) telemetryBox.classList.add("hidden");
 
     try {
         const res = await fetch("/api/watchlist/tcgplayer-email/fetch", {
@@ -1446,10 +1463,7 @@ async function fetchTcgOrdersFromGmail() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 days_back: daysBack,
-                auto_import: true,
-                add_to_inventory: addInventory,
-                inventory_mode: invMode,
-                target_binder_name: targetBinder,
+                auto_import: false,
             }),
         });
         const data = await res.json();
@@ -1461,50 +1475,142 @@ async function fetchTcgOrdersFromGmail() {
                 const drawer = document.getElementById("tcg-gmail-setup-drawer");
                 if (drawer) drawer.classList.remove("hidden");
             }
-            showToast(data.error || "Failed to fetch TCGplayer emails.", "error");
+            showToast(data.error || "Failed to scan TCGplayer emails.", "error");
             return;
         }
 
         currentTcgFetchedGmailOrders = data.orders || [];
-        renderFetchedGmailOrdersList(currentTcgFetchedGmailOrders);
-
-        if (currentTcgFetchedGmailOrders.length === 0) {
-            showToast(`No TCGplayer order confirmation emails found in the last ${daysBack} days.`, "info");
-            return;
-        }
-
-        const textarea = document.getElementById("tcg-purchase-input");
-        if (textarea && data.manifest_text) {
-            textarea.value = data.manifest_text;
-            onTcgInputChange();
-        }
-
-        const imp = data.import_result || {};
-        if (imp.deleted_ids && imp.deleted_ids.length > 0) {
-            applyWatchlistRemovalsInDom(imp.deleted_ids);
-        }
-        renderTcgImportSummary({
-            ...imp,
-            orders_found: data.orders_found,
-            total_purchased_qty: imp.total_purchased_qty || data.total_cards_quantity || 0,
+        selectedGmailPreviewIndices = new Set();
+        currentTcgFetchedGmailOrders.forEach((o, idx) => {
+            if (o.sync_action !== "already_tracked") {
+                selectedGmailPreviewIndices.add(idx);
+            }
         });
 
-        await loadTrackedTcgOrders(true);
-        if (typeof loadCardsPage === "function") loadCardsPage(1);
-        if (typeof loadInventoryActiveOrdersBanner === "function") loadInventoryActiveOrdersBanner();
+        renderGmailScanTelemetry(data);
+        renderGmailPreviewChecklist(currentTcgFetchedGmailOrders);
+        updateGmailCommitButtonCount();
 
-        showToast(imp.message || `Synced ${data.orders_found} Gmail order(s).`, "success");
+        if (currentTcgFetchedGmailOrders.length === 0) {
+            showToast(`No TCGplayer order emails found in the last ${daysBack} days.`, "info");
+        } else {
+            const actionable = (data.new_orders_count || 0) + (data.shipping_updates_count || 0);
+            showToast(
+                actionable > 0
+                    ? `Found ${actionable} new/updated package(s). Review and click Import Selected.`
+                    : `All ${currentTcgFetchedGmailOrders.length} scanned package(s) are already tracked.`,
+                "info"
+            );
+        }
     } catch (err) {
         if (btn) btn.disabled = false;
         if (progressBox) progressBox.classList.add("hidden");
-        showToast("Communication error while fetching Gmail orders.", "error");
+        showToast("Communication error while scanning Gmail orders.", "error");
     }
 }
 
-function renderFetchedGmailOrdersList(orders) {
-    const box = document.getElementById("tcg-fetched-orders-box");
-    const list = document.getElementById("tcg-fetched-orders-list");
-    const label = document.getElementById("tcg-fetched-orders-label");
+// Keep alias for backwards compatibility
+const fetchTcgOrdersFromGmail = scanTcgOrdersFromGmail;
+
+function renderGmailScanTelemetry(data) {
+    const telemetryBox = document.getElementById("tcg-gmail-telemetry");
+    if (!telemetryBox) return;
+    const tel = data.scan_telemetry || {};
+    const scanned = tel.emails_scanned ?? 0;
+    const skipped = tel.emails_skipped_non_order ?? 0;
+    const newCnt = data.new_orders_count ?? 0;
+    const updCnt = data.shipping_updates_count ?? 0;
+    const trkCnt = data.already_tracked_count ?? 0;
+
+    telemetryBox.innerHTML = `
+        <div class="flex items-center space-x-2 flex-wrap gap-y-1">
+            <span>Scanned <strong class="text-white">${scanned}</strong> email(s)</span>
+            <span class="text-[#64748B]">•</span>
+            <span>Skipped <strong class="text-[#94A3B8]">${skipped}</strong> promo/non-order</span>
+        </div>
+        <div class="flex items-center space-x-2 flex-wrap gap-y-1">
+            <span class="px-1.5 py-0.2 bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/40 font-bold">${newCnt} New</span>
+            <span class="px-1.5 py-0.2 bg-[#00CED1]/15 text-[#00CED1] border border-[#00CED1]/40 font-bold">${updCnt} Shipping Updates</span>
+            <span class="px-1.5 py-0.2 bg-[#1B2230] text-[#94A3B8] border border-[#263245]">${trkCnt} Already Tracked</span>
+        </div>
+    `;
+    telemetryBox.classList.remove("hidden");
+}
+
+function toggleGmailPreviewPackage(idx, checked) {
+    if (checked) {
+        selectedGmailPreviewIndices.add(idx);
+    } else {
+        selectedGmailPreviewIndices.delete(idx);
+    }
+    updateGmailCommitButtonCount();
+}
+
+function updateGmailCommitButtonCount() {
+    const commitBtn = document.getElementById("btn-tcg-commit-gmail");
+    if (!commitBtn) return;
+    if (currentTcgModalMode !== "gmail" || currentTcgFetchedGmailOrders.length === 0) {
+        commitBtn.classList.add("hidden");
+        return;
+    }
+    commitBtn.classList.remove("hidden");
+    const count = selectedGmailPreviewIndices.size;
+    commitBtn.textContent = `✓ Import Selected (${count})`;
+    commitBtn.disabled = count === 0;
+}
+
+function renderGmailPreviewPackageRow(o, idx, isMuted = false) {
+    const checked = selectedGmailPreviewIndices.has(idx);
+    const sellerName = o.seller_summary || "TCGplayer Marketplace";
+    const action = o.sync_action || "new";
+
+    let actionBadge = `<span class="text-[9px] px-1.5 py-0.2 bg-[#10B981]/20 text-[#10B981] border border-[#10B981]/40 uppercase font-bold">NEW</span>`;
+    if (action === "shipping_update") {
+        actionBadge = `<span class="text-[9px] px-1.5 py-0.2 bg-[#00CED1]/20 text-[#00CED1] border border-[#00CED1]/40 uppercase font-bold">🚚 SHIPPING UPDATE</span>`;
+    } else if (action === "shipping_split") {
+        actionBadge = `<span class="text-[9px] px-1.5 py-0.2 bg-[#A855F7]/20 text-[#C084FC] border border-[#A855F7]/40 uppercase font-bold">✂️ SHIPPED SPLIT</span>`;
+    } else if (action === "already_tracked") {
+        actionBadge = `<span class="text-[9px] px-1.5 py-0.2 bg-[#1B2230] text-[#94A3B8] border border-[#263245] uppercase font-bold">TRACKED (${escapeHtml(o.tracked_status || "ordered")})</span>`;
+    }
+
+    const updateNote = o.update_summary
+        ? `<div class="text-[10px] text-[#00CED1] mt-0.5">${escapeHtml(o.update_summary)} (0 duplicate cards)</div>`
+        : "";
+
+    const wlMatches = o.watchlist_matches || [];
+    const wlHtml = wlMatches.length > 0 && action !== "already_tracked"
+        ? `<div class="text-[10px] text-[#FF3358] mt-0.5">Will remove from Watchlist: ${wlMatches.map(n => escapeHtml(n)).join(", ")}</div>`
+        : "";
+
+    const cardsPreview = (o.items || []).slice(0, 6).map(c =>
+        `<span class="inline-block mr-2">${c.quantity || 1}x ${escapeHtml(c.card_name || c.raw_name)}</span>`
+    ).join("") + ((o.items || []).length > 6 ? `<span>+${(o.items || []).length - 6} more</span>` : "");
+
+    return `
+        <label class="flex items-start justify-between gap-2 p-2.5 bg-[#10141D] border ${isMuted ? "border-[#263245] opacity-70" : "border-[#263245] hover:border-[#00CED1]/50"} text-xs font-mono cursor-pointer transition">
+            <div class="flex items-start space-x-2.5 min-w-0">
+                <input type="checkbox" ${checked ? "checked" : ""} onchange="toggleGmailPreviewPackage(${idx}, this.checked)"
+                    class="w-4 h-4 mt-0.5 text-[#00CED1] bg-[#1B2230] border-[#263245] flex-shrink-0">
+                <div class="min-w-0">
+                    <div class="flex items-center space-x-1.5 flex-wrap gap-y-1">
+                        ${actionBadge}
+                        <span class="text-white font-bold">🏪 ${escapeHtml(sellerName)}</span>
+                        <span class="text-[10px] text-[#94A3B8] bg-[#1B2230] border border-[#263245] px-1.5 py-0.2">#${escapeHtml(o.order_number)}</span>
+                        <span class="text-[10px] text-[#94A3B8]">${escapeHtml(o.order_date_str || "")}</span>
+                    </div>
+                    ${updateNote}
+                    ${wlHtml}
+                    <div class="text-[10px] text-[#64748B] mt-1 truncate">${cardsPreview}</div>
+                </div>
+            </div>
+            <span class="text-[#00CED1] font-bold flex-shrink-0 text-[11px]">${o.total_quantity} card${o.total_quantity === 1 ? "" : "s"}</span>
+        </label>
+    `;
+}
+
+function renderGmailPreviewChecklist(orders) {
+    const box = document.getElementById("tcg-gmail-preview-box");
+    const list = document.getElementById("tcg-gmail-preview-list");
     if (!box || !list) return;
 
     if (!orders || orders.length === 0) {
@@ -1512,28 +1618,114 @@ function renderFetchedGmailOrdersList(orders) {
         return;
     }
 
-    box.classList.remove("hidden");
-    const newCount = orders.filter(o => !o.already_tracked).length;
-    if (label) {
-        label.textContent = `${orders.length} Order Package${orders.length === 1 ? '' : 's'} Found (${newCount} New)`;
+    const newRows = [];
+    const updateRows = [];
+    const trackedRows = [];
+
+    orders.forEach((o, idx) => {
+        if (o.sync_action === "already_tracked") trackedRows.push({ o, idx });
+        else if (o.sync_action === "shipping_update" || o.sync_action === "shipping_split") updateRows.push({ o, idx });
+        else newRows.push({ o, idx });
+    });
+
+    let html = "";
+    if (newRows.length > 0) {
+        html += `<div class="space-y-1.5">
+            <div class="text-[10px] font-mono font-bold text-[#10B981] uppercase tracking-wider">New Packages (${newRows.length})</div>
+            ${newRows.map(x => renderGmailPreviewPackageRow(x.o, x.idx, false)).join("")}
+        </div>`;
+    }
+    if (updateRows.length > 0) {
+        html += `<div class="space-y-1.5">
+            <div class="text-[10px] font-mono font-bold text-[#00CED1] uppercase tracking-wider">Shipping &amp; Tracking Updates (${updateRows.length})</div>
+            ${updateRows.map(x => renderGmailPreviewPackageRow(x.o, x.idx, false)).join("")}
+        </div>`;
+    }
+    if (trackedRows.length > 0) {
+        html += `<details class="bg-[#10141D] border border-[#263245] p-2">
+            <summary class="text-[11px] font-mono text-[#94A3B8] cursor-pointer select-none font-bold uppercase">
+                Already Tracked (${trackedRows.length}) — skipped by default
+            </summary>
+            <div class="space-y-1.5 mt-2">
+                ${trackedRows.map(x => renderGmailPreviewPackageRow(x.o, x.idx, true)).join("")}
+            </div>
+        </details>`;
     }
 
-    list.innerHTML = orders.map(o => {
-        const sellerName = o.seller_summary || "TCGplayer Marketplace";
-        const statusBadge = `<span class="text-[9px] px-1.5 py-0.2 bg-[#10B981]/20 text-[#10B981] border border-[#10B981]/40 uppercase font-bold">${escapeHtml(o.tracked_status || 'imported')}</span>`;
+    list.innerHTML = html;
+    box.classList.remove("hidden");
+}
 
-        return `
-            <div class="flex items-center justify-between p-1.5 bg-[#1B2230] border border-[#263245] text-[11px] font-mono">
-                <div class="flex items-center space-x-2 min-w-0 flex-wrap gap-y-0.5">
-                    <span class="text-white font-bold truncate">#${escapeHtml(o.order_number)}</span>
-                    <span class="text-[10px] px-1.5 py-0.2 bg-[#00CED1]/15 text-[#00CED1] border border-[#00CED1]/40 font-bold truncate">🏪 ${escapeHtml(sellerName)}</span>
-                    <span class="text-[#94A3B8] text-[10px]">${escapeHtml(o.order_date_str || '')}</span>
-                    ${statusBadge}
-                </div>
-                <span class="text-[#00CED1] font-bold flex-shrink-0 ml-2">${o.total_quantity} card${o.total_quantity === 1 ? '' : 's'}</span>
-            </div>
-        `;
-    }).join("");
+async function commitSelectedGmailOrders() {
+    const selectedPackages = Array.from(selectedGmailPreviewIndices)
+        .map(idx => currentTcgFetchedGmailOrders[idx])
+        .filter(Boolean);
+
+    if (selectedPackages.length === 0) {
+        showToast("Select at least one package to import.", "error");
+        return;
+    }
+
+    const commitBtn = document.getElementById("btn-tcg-commit-gmail");
+    const progressBox = document.getElementById("tcg-progress-box");
+    const progressText = document.getElementById("tcg-progress-text");
+    const addInventory = document.getElementById("tcg-add-inventory-check")?.checked ?? true;
+    const invMode = document.getElementById("tcg-inventory-mode-select")?.value || "ordered";
+    const targetBinder = document.getElementById("tcg-target-binder-input")?.value?.trim() || "Acquired";
+
+    if (commitBtn) commitBtn.disabled = true;
+    if (progressBox) progressBox.classList.remove("hidden");
+    if (progressText) progressText.textContent = `Committing ${selectedPackages.length} selected package(s)...`;
+
+    try {
+        const res = await fetch("/api/orders/tcgplayer/commit-gmail", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                packages: selectedPackages,
+                add_to_inventory: addInventory,
+                inventory_mode: invMode,
+                target_binder_name: targetBinder,
+                auto_remove_watchlist: true,
+            }),
+        });
+        const data = await safeParseJsonResponse(res);
+        if (progressBox) progressBox.classList.add("hidden");
+        if (commitBtn) commitBtn.disabled = false;
+
+        if (!res.ok) {
+            showToast(data.error || "Failed importing selected Gmail packages.", "error");
+            return;
+        }
+
+        if (data.deleted_ids && data.deleted_ids.length > 0) {
+            applyWatchlistRemovalsInDom(data.deleted_ids);
+        }
+
+        // Mark committed packages as already_tracked in current preview state
+        selectedGmailPreviewIndices.forEach(idx => {
+            if (currentTcgFetchedGmailOrders[idx]) {
+                currentTcgFetchedGmailOrders[idx].sync_action = "already_tracked";
+                currentTcgFetchedGmailOrders[idx].already_tracked = true;
+                currentTcgFetchedGmailOrders[idx].tracked_status = invMode === "completed" ? "completed" : "ordered";
+            }
+        });
+        selectedGmailPreviewIndices.clear();
+        renderGmailPreviewChecklist(currentTcgFetchedGmailOrders);
+        updateGmailCommitButtonCount();
+
+        renderTcgImportSummary(data);
+        await loadTrackedTcgOrders(true);
+        if (typeof window.refreshOrdersPage === "function") window.refreshOrdersPage();
+        if (typeof loadCardsPage === "function") loadCardsPage(1);
+        if (typeof loadInventoryActiveOrdersBanner === "function") loadInventoryActiveOrdersBanner();
+
+        showToast(data.message || "Gmail orders imported!", "success");
+    } catch (err) {
+        if (progressBox) progressBox.classList.add("hidden");
+        if (commitBtn) commitBtn.disabled = false;
+        showToast("Network error committing Gmail packages.", "error");
+    }
 }
 
 function onTcgInputChange() {
@@ -1552,7 +1744,7 @@ function onTcgInputChange() {
         return s && !s.startsWith("qty") && !s.startsWith("order #") && !s.startsWith("===");
     });
     const count = lines.length;
-    badge.textContent = `[ ${count} Line${count === 1 ? '' : 's'} ]`;
+    badge.textContent = `[ ${count} Line${count === 1 ? "" : "s"} ]`;
     badge.className = "text-[11px] font-mono text-[#00CED1] font-bold bg-[#10141D] px-2 py-0.5 border border-[#00CED1]/40";
 }
 
@@ -1562,7 +1754,7 @@ async function importTcgPurchaseOrder() {
     const textarea = document.getElementById("tcg-purchase-input");
     const text = textarea ? textarea.value.trim() : "";
     if (!text) {
-        showToast("Paste a TCGplayer purchase manifest or sync from Gmail first.", "error");
+        showToast("Paste a TCGplayer purchase manifest first.", "error");
         return;
     }
 
@@ -1608,6 +1800,7 @@ async function importTcgPurchaseOrder() {
 
         renderTcgImportSummary(data);
         await loadTrackedTcgOrders(true);
+        if (typeof window.refreshOrdersPage === "function") window.refreshOrdersPage();
         if (typeof loadCardsPage === "function") loadCardsPage(1);
         if (typeof loadInventoryActiveOrdersBanner === "function") loadInventoryActiveOrdersBanner();
 
@@ -1643,7 +1836,7 @@ function renderTcgImportSummary(data) {
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#263245] pb-2">
             <div class="flex items-center space-x-2">
                 <span class="w-2 h-2 rounded-full bg-[#10B981] inline-block"></span>
-                <span class="font-bold text-white uppercase">Import Complete</span>
+                <span class="font-bold text-white uppercase">Sync Complete</span>
             </div>
             <div class="flex items-center space-x-2 flex-wrap gap-y-1 text-[11px]">
                 <span class="px-2 py-0.5 bg-[#DC143C]/20 text-[#FF3358] border border-[#DC143C]/40 font-bold">${deletedCount} Removed from Watchlist</span>
@@ -1666,7 +1859,7 @@ function renderTcgImportSummary(data) {
                         <div class="flex items-center space-x-1.5 flex-wrap">
                             <span class="text-[#10B981] font-bold">${c.quantity || 1}x</span>
                             <span class="text-white font-bold">${escapeHtml(c.card_name || c.raw_name)}</span>
-                            <span class="text-[10px] text-[#94A3B8]">${escapeHtml(c.set_name || '')}${c.condition ? ' • ' + escapeHtml(c.condition) : ''}</span>
+                            <span class="text-[10px] text-[#94A3B8]">${escapeHtml(c.set_name || "")}${c.condition ? " • " + escapeHtml(c.condition) : ""}</span>
                         </div>
                     </div>
                 `).join("");
@@ -1680,10 +1873,10 @@ function renderTcgImportSummary(data) {
                                 ${dateLabel}
                             </div>
                             <span class="px-2 py-0.5 bg-[#1B2230] border border-[#263245] text-white text-[11px] font-bold">
-                                ${pkg.total_quantity} Card${pkg.total_quantity === 1 ? '' : 's'}
+                                ${pkg.total_quantity} Card${pkg.total_quantity === 1 ? "" : "s"}
                             </span>
                         </div>
-                        <div class="space-y-1 max-h-40 overflow-y-auto pr-1">
+                        <div class="space-y-1 max-h-36 overflow-y-auto pr-1">
                             ${pkgCardsHtml}
                         </div>
                     </div>
@@ -1692,138 +1885,23 @@ function renderTcgImportSummary(data) {
         }
     }
 
-    if (viewTrackerBtn && (data.orders || []).length > 0) {
+    if (viewTrackerBtn) {
         viewTrackerBtn.classList.remove("hidden");
     }
     resultsContainer.classList.remove("hidden");
 }
 
-async function loadTrackedTcgOrders(badgeOnly = false) {
+async function loadTrackedTcgOrders(badgeOnly = true) {
     const badge = document.getElementById("tcg-active-orders-badge");
-    const container = document.getElementById("tcg-tracked-orders-container");
     try {
-        const res = await fetch("/api/orders/tcgplayer");
+        const res = await fetch("/api/orders/tcgplayer?status=active");
         if (!res.ok) return;
         const data = await res.json();
         if (badge) {
             badge.textContent = data.active_orders_count || 0;
         }
-        if (badgeOnly || !container) return;
-
-        const orders = data.orders || [];
-        if (orders.length === 0) {
-            container.innerHTML = `
-                <div class="p-6 text-center text-xs font-mono text-[#94A3B8] bg-[#10141D] border border-[#263245]">
-                    No tracked TCGplayer orders yet. Import an order in the <strong>📥 Import Orders</strong> tab to track in-transit cards as "Ordered" in your binder.
-                </div>
-            `;
-            return;
-        }
-
-        container.innerHTML = orders.map(ord => {
-            const isOrdered = ord.status === "ordered";
-            const sellerName = ord.seller_summary || "TCGplayer Marketplace";
-            const statusPill = isOrdered
-                ? `<span class="px-2 py-0.5 bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/50 text-[10px] font-bold uppercase">🚚 In Transit ("Ordered" Binder)</span>`
-                : `<span class="px-2 py-0.5 bg-[#10B981]/20 text-[#10B981] border border-[#10B981]/50 text-[10px] font-bold uppercase">✅ Completed (${escapeHtml(ord.target_binder_name || 'Acquired')})</span>`;
-
-            const itemsHtml = (ord.items || []).map(it => `
-                <div class="flex items-center justify-between py-1 border-b border-[#263245]/40 last:border-0 text-[11px] font-mono">
-                    <div>
-                        <span class="text-[#10B981] font-bold">${it.quantity || 1}x</span>
-                        <span class="text-white font-bold ml-1">${escapeHtml(it.card_name || it.raw_name)}</span>
-                        <span class="text-[#64748B] text-[10px] ml-1">${escapeHtml(it.set_name || '')}</span>
-                    </div>
-                    <div class="text-right text-[10px] text-[#94A3B8]">
-                        ${escapeHtml(it.condition || '')}
-                    </div>
-                </div>
-            `).join("");
-
-            const actionHtml = isOrdered
-                ? `
-                    <div class="flex items-center space-x-2">
-                        <input type="text" id="tcg-complete-binder-${ord.id}" value="${escapeHtml(ord.target_binder_name || 'Acquired')}" placeholder="Target Binder" class="bg-[#1B2230] border border-[#263245] text-white px-2 py-1 text-[11px] font-mono w-28 focus:border-[#10B981]" title="Binder to move cards into">
-                        <button type="button" onclick="completeTrackedTcgOrder(${ord.id})" class="px-3 py-1 bg-[#10B981] hover:bg-[#059669] text-slate-950 font-mono text-[11px] font-bold uppercase transition">
-                            ✓ Mark Complete &amp; Add to Binder
-                        </button>
-                    </div>
-                `
-                : `<span class="text-[10px] font-mono text-[#64748B]">Delivered ${ord.completed_at ? new Date(ord.completed_at).toLocaleDateString() : ''}</span>`;
-
-            return `
-                <div class="bg-[#10141D] border ${isOrdered ? 'border-[#F59E0B]/40' : 'border-[#263245]'} p-3 space-y-2">
-                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#263245] pb-2">
-                        <div class="flex items-center space-x-2 flex-wrap gap-y-1">
-                            <span class="text-xs font-mono font-bold text-white bg-[#1B2230] border border-[#263245] px-2 py-0.5">#${escapeHtml(ord.order_number)}</span>
-                            <span class="text-xs font-mono font-bold text-[#00CED1] bg-[#00CED1]/15 border border-[#00CED1]/40 px-2 py-0.5">🏪 ${escapeHtml(sellerName)}</span>
-                            <span class="text-[11px] font-mono text-[#94A3B8]">${escapeHtml(ord.order_date_str || '')}</span>
-                            <span class="text-[11px] font-mono text-white font-bold">(${ord.total_quantity} card${ord.total_quantity === 1 ? '' : 's'})</span>
-                            ${statusPill}
-                        </div>
-                        <div class="flex items-center space-x-2">
-                            ${actionHtml}
-                            <button type="button" onclick="deleteTrackedTcgOrder(${ord.id})" class="text-[#64748B] hover:text-[#FF3358] text-xs font-mono px-1" title="Delete order record">&times;</button>
-                        </div>
-                    </div>
-                    <div class="max-h-40 overflow-y-auto pr-1">
-                        ${itemsHtml}
-                    </div>
-                </div>
-            `;
-        }).join("");
     } catch (e) {
-        console.error("Failed to load tracked TCGplayer orders:", e);
-    }
-}
-
-async function completeTrackedTcgOrder(orderId) {
-    const binderInput = document.getElementById(`tcg-complete-binder-${orderId}`);
-    const binderName = binderInput ? binderInput.value.trim() || "Acquired" : "Acquired";
-
-    try {
-        const res = await fetch(`/api/orders/tcgplayer/${orderId}/complete`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ binder_name: binderName }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-            showToast(data.error || "Failed to complete order.", "error");
-            return;
-        }
-        showToast(data.message || "Order marked complete and moved to binder!", "success");
-        await loadTrackedTcgOrders(false);
-        if (typeof loadCardsPage === "function") {
-            loadCardsPage(1);
-        }
-        if (typeof loadInventoryActiveOrdersBanner === "function") {
-            loadInventoryActiveOrdersBanner();
-        }
-    } catch (err) {
-        showToast("Network error completing order.", "error");
-    }
-}
-
-async function deleteTrackedTcgOrder(orderId) {
-    if (!confirm("Remove this tracked order record? (If still 'Ordered', its in-transit placeholder cards will also be removed from your binder.)")) {
-        return;
-    }
-    try {
-        const res = await fetch(`/api/orders/tcgplayer/${orderId}`, { method: "DELETE" });
-        const data = await safeParseJsonResponse(res);
-        if (res.ok) {
-            showToast(data.message || "Order removed.", "success");
-            await loadTrackedTcgOrders(false);
-            if (typeof loadCardsPage === "function") {
-                loadCardsPage(1);
-            }
-            if (typeof loadInventoryActiveOrdersBanner === "function") {
-                loadInventoryActiveOrdersBanner();
-            }
-        }
-    } catch (err) {
-        showToast("Error deleting order.", "error");
+        console.debug("Failed to load active TCGplayer order badge:", e);
     }
 }
 
@@ -4785,6 +4863,7 @@ function getCommandPaletteCatalog() {
         { id: "nav-evaluator", category: "SECTOR NAVIGATION", title: "04 // Add Evaluator", subtitle: "Evaluate cards for collection & watchlist", badge: "SECTOR 04", action: () => { window.location.href = "/add-evaluator"; } },
         { id: "nav-commander", category: "SECTOR NAVIGATION", title: "05 // Commander Hub", subtitle: "EDH decklist builder, salt analysis & mana telemetry", badge: "SECTOR 05", action: () => { window.location.href = "/commander"; } },
         { id: "nav-inventory", category: "SECTOR NAVIGATION", title: "06 // Collection Binder", subtitle: "Physical ManaBox collection & deck allocation vault", badge: "SECTOR 06", action: () => { window.location.href = "/inventory"; } },
+        { id: "nav-orders", category: "SECTOR NAVIGATION", title: "06B // TCGplayer Order Tracker", subtitle: "Track shipments, carrier links & check off arriving cards", badge: "ORDERS", action: () => { window.location.href = "/orders"; } },
         { id: "nav-sealed", category: "SECTOR NAVIGATION", title: "08 // Sealed Product", subtitle: "Booster boxes, bundles & collector EV intelligence", badge: "SECTOR 08", action: () => { window.location.href = "/deals#sealed"; } },
         { id: "nav-settings", category: "SECTOR NAVIGATION", title: "09 // Settings Hub", subtitle: "Surveillance cadence, webhooks & IMAP configuration", badge: "SECTOR 09", action: () => { window.location.href = "/settings"; } },
         { id: "nav-timewalked", category: "SECTOR NAVIGATION", title: "11 // Timewalked Bracket Analyzer", subtitle: "On-Paper WotC Bracket (1-5) vs. Feels-Like Score & Itemized Receipts", badge: "SECTOR 11", action: () => { window.location.href = "/timewalked"; } },

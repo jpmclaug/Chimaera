@@ -762,6 +762,372 @@ class TestTCGPlayerPurchaseReconciliation(unittest.TestCase):
             remaining = WatchlistItem.query.filter_by(user_id=user_id).all()
             self.assertEqual([r.name for r in remaining], ["Rhystic Study"])
 
+    def test_deterministic_fallback_id_promo_filter_and_tracking_extraction(self):
+        from email.message import EmailMessage
+        from tcgplayer_parser import (
+            classify_tcgplayer_email,
+            extract_tracking_info,
+            deterministic_fallback_order_number,
+        )
+
+        # Deterministic fallback ID never changes
+        id1 = deterministic_fallback_order_number("<abc@tcgplayer.com>")
+        id2 = deterministic_fallback_order_number("<abc@tcgplayer.com>")
+        self.assertEqual(id1, id2)
+        self.assertTrue(id1.startswith("TCG-"))
+
+        # Email classification
+        self.assertEqual(classify_tcgplayer_email("10% Bonus Bucks Flash Sale!", "promo@tcgplayer.com"), "non_order")
+        self.assertEqual(classify_tcgplayer_email("How was your TCGplayer order?", "sales@tcgplayer.com"), "non_order")
+        self.assertEqual(classify_tcgplayer_email("Your TCGplayer.com Order #261108-A1B2C3 has shipped!"), "shipping_notification")
+        self.assertEqual(classify_tcgplayer_email("Thank you for your TCGplayer order #261108-A1B2C3"), "order_confirmation")
+
+        # Tracking extraction (UPS & USPS link)
+        t_ups = extract_tracking_info(text_content="Shipped via UPS Tracking Number: 1Z999AA10123456784")
+        self.assertEqual(t_ups["carrier"], "UPS")
+        self.assertEqual(t_ups["tracking_number"], "1Z999AA10123456784")
+        self.assertIn("ups.com/track", t_ups["tracking_url"])
+
+        t_usps = extract_tracking_info(
+            html_content='<a href="https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223344556677">Track Package</a>'
+        )
+        self.assertEqual(t_usps["carrier"], "USPS")
+        self.assertEqual(t_usps["tracking_number"], "9400111899223344556677")
+
+        # Two-phase IMAP fetch skips promo emails and sorts numerically
+        promo_msg = EmailMessage()
+        promo_msg["Subject"] = "10% Bonus Bucks Weekend Only!"
+        promo_msg["From"] = "marketing@tcgplayer.com"
+        promo_msg["Message-ID"] = "<promo-1@tcgplayer.com>"
+        promo_msg.set_content("Shop now for Magic singles!")
+
+        ship_msg = EmailMessage()
+        ship_msg["Subject"] = "Your order #261108-A1B2C3-11111 from AlphaCards has shipped!"
+        ship_msg["From"] = "sales@tcgplayer.com"
+        ship_msg["Date"] = "Mon, 09 Nov 2026 10:00:00 -0500"
+        ship_msg["Message-ID"] = "<ship-1@tcgplayer.com>"
+        ship_msg.set_content(
+            "Tracking Number: 9400111899223344556677\n"
+            "1\tMagic - Aether Revolt - Metallic Rebuke - Near Mint\t$0.49\n"
+        )
+
+        raw_map = {b"2": promo_msg.as_bytes(), b"10": ship_msg.as_bytes()}
+
+        class TwoPhaseFakeIMAP:
+            def select(self, folder, readonly=True):
+                return ("OK", [b"2"])
+
+            def search(self, charset, *criteria):
+                return ("OK", [b"2 10"])
+
+            def fetch(self, msg_id, parts):
+                return ("OK", [(b"MSG", raw_map[msg_id])])
+
+            def logout(self):
+                return ("BYE", [b""])
+
+        fetcher = TCGPlayerEmailFetcher("test@chimera.local", "abcd efgh ijkl mnop", imap_conn=TwoPhaseFakeIMAP())
+        res = fetcher.fetch_recent_orders(days_back=30, max_emails=10)
+        self.assertEqual(res["orders_found"], 1)
+        self.assertEqual(res["scan_telemetry"]["emails_skipped_non_order"], 1)
+        self.assertEqual(res["orders"][0]["detected_status"], "shipped")
+        self.assertEqual(res["orders"][0]["tracking_number"], "9400111899223344556677")
+        self.assertEqual(res["orders"][0]["carrier"], "USPS")
+
+    def test_small_order_and_suborder_confirmation_vs_shipping_dedup(self):
+        from email.message import EmailMessage
+
+        # Order confirmation for a small 2-card order (previously skipped by len<6 threshold)
+        conf_msg = EmailMessage()
+        conf_msg["Subject"] = "Thank you for your TCGplayer.com Order (#261108-A1B2C3)"
+        conf_msg["From"] = "sales@tcgplayer.com"
+        conf_msg["Date"] = "Sun, 08 Nov 2026 12:00:00 -0500"
+        conf_msg["Message-ID"] = "<conf-small@tcgplayer.com>"
+        conf_msg.set_content(
+            "Order #261108-A1B2C3\n"
+            "1\tMagic - Aether Revolt - Metallic Rebuke - Near Mint\t$0.49\n"
+            "1\tMagic - Mirrodin - Silver Myr - Lightly Played\t$0.25\n"
+        )
+
+        # Shipping notification arrives later with sub-order ID, seller name, and tracking
+        ship1_msg = EmailMessage()
+        ship1_msg["Subject"] = "Package from AlphaCards has shipped! (Order #261108-A1B2C3-11111)"
+        ship1_msg["From"] = "sales@tcgplayer.com"
+        ship1_msg["Date"] = "Mon, 09 Nov 2026 14:00:00 -0500"
+        ship1_msg["Message-ID"] = "<ship-small-1@tcgplayer.com>"
+        ship1_msg.set_content(
+            "Seller: AlphaCards\n"
+            "USPS Tracking: 9400111899223344556688\n"
+            "1\tMagic - Aether Revolt - Metallic Rebuke - Near Mint\n"
+        )
+
+        raw_map = {b"1": conf_msg.as_bytes(), b"2": ship1_msg.as_bytes()}
+
+        class SmallMultiIMAP:
+            def select(self, folder, readonly=True):
+                return ("OK", [b"2"])
+
+            def search(self, charset, *criteria):
+                return ("OK", [b"1 2"])
+
+            def fetch(self, msg_id, parts):
+                return ("OK", [(b"MSG", raw_map[msg_id])])
+
+            def logout(self):
+                return ("BYE", [b""])
+
+        fetcher = TCGPlayerEmailFetcher("test@chimera.local", "abcd efgh ijkl mnop", imap_conn=SmallMultiIMAP())
+        res = fetcher.fetch_recent_orders(days_back=30, max_emails=10)
+        # Should reconcile into 2 distinct packages: AlphaCards (1 card, shipped) + remaining unshipped (1 card, ordered)
+        self.assertEqual(res["orders_found"], 2)
+        self.assertEqual(res["total_cards_quantity"], 2)
+        shipped_pkg = next(o for o in res["orders"] if o["seller_summary"] == "AlphaCards")
+        self.assertEqual(shipped_pkg["detected_status"], "shipped")
+        self.assertEqual(shipped_pkg["tracking_number"], "9400111899223344556688")
+        self.assertEqual(shipped_pkg["parent_order_number"], "261108-A1B2C3")
+
+    def test_gmail_preview_commit_shipping_upgrade_and_completed_protection(self):
+        from unittest.mock import patch
+        user_id = self.login_as()
+
+        with self.app.app_context():
+            w1 = WatchlistItem(user_id=user_id, name="Metallic Rebuke", target_price=0.50)
+            db.session.add(w1)
+            db.session.commit()
+
+        order_conf_fetch = {
+            "orders_found": 1,
+            "total_cards_quantity": 2,
+            "scan_telemetry": {"emails_scanned": 3, "emails_skipped_non_order": 2, "emails_parsed": 1},
+            "orders": [
+                {
+                    "order_number": "261110-DDD444",
+                    "parent_order_number": "261110-DDD444",
+                    "package_fingerprint": "fp-ddd444",
+                    "email_message_id": "<conf-ddd444@tcgplayer.com>",
+                    "order_date_str": "Nov 10, 2026",
+                    "seller_summary": "TCGplayer Marketplace",
+                    "detected_status": "ordered",
+                    "carrier": "",
+                    "tracking_number": "",
+                    "tracking_url": "",
+                    "total_quantity": 2,
+                    "unique_cards_count": 2,
+                    "items": [
+                        {"card_name": "Metallic Rebuke", "raw_name": "Metallic Rebuke", "quantity": 1, "set_name": "Aether Revolt", "condition": "Near Mint", "finish": "nonfoil", "price": 0.49},
+                        {"card_name": "Silver Myr", "raw_name": "Silver Myr", "quantity": 1, "set_name": "Mirrodin", "condition": "Lightly Played", "finish": "nonfoil", "price": 0.25},
+                    ],
+                }
+            ],
+            "manifest_text": "",
+        }
+
+        with patch("tcgplayer_parser.TCGPlayerEmailFetcher.fetch_recent_orders", return_value=order_conf_fetch):
+            # 1. Read-only Preview does NOT mutate DB or delete watchlist
+            prev_res = self.client.post(
+                "/api/watchlist/tcgplayer-email/fetch",
+                data=json.dumps({"email": "t@chimera.local", "app_password": "abcd efgh ijkl mnop", "auto_import": False}),
+                content_type="application/json",
+            )
+            self.assertEqual(prev_res.status_code, 200)
+            prev = prev_res.get_json()
+            self.assertEqual(prev["new_orders_count"], 1)
+            self.assertEqual(prev["orders"][0]["sync_action"], "new")
+            self.assertEqual(prev["orders"][0]["watchlist_matches"], ["Metallic Rebuke"])
+
+        with self.app.app_context():
+            self.assertEqual(TCGPlayerOrder.query.filter_by(user_id=user_id).count(), 0)
+            self.assertEqual(WatchlistItem.query.filter_by(user_id=user_id).count(), 1)
+
+        # 2. Commit selected package
+        commit_res = self.client.post(
+            "/api/orders/tcgplayer/commit-gmail",
+            data=json.dumps({
+                "packages": prev["orders"],
+                "add_to_inventory": True,
+                "inventory_mode": "ordered",
+                "target_binder_name": "Acquired",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(commit_res.status_code, 200)
+        c_data = commit_res.get_json()
+        self.assertEqual(c_data["created_count"], 1)
+        self.assertEqual(c_data["inventory_added_count"], 2)
+        self.assertEqual(c_data["deleted_names"], ["Metallic Rebuke"])
+
+        with self.app.app_context():
+            ord_row = TCGPlayerOrder.query.filter_by(user_id=user_id).one()
+            self.assertEqual(ord_row.email_message_id, "<conf-ddd444@tcgplayer.com>")
+            self.assertTrue(bool(ord_row.package_fingerprint))
+            self.assertEqual(ord_row.status, "ordered")
+            ord_id = ord_row.id
+
+        # 3. Later shipping email arrives with different Message-ID, sub-order ID, seller & tracking
+        shipping_fetch = {
+            "orders_found": 1,
+            "total_cards_quantity": 2,
+            "scan_telemetry": {"emails_scanned": 1, "emails_skipped_non_order": 0, "emails_parsed": 1},
+            "orders": [
+                {
+                    "order_number": "261110-DDD444-11111",
+                    "parent_order_number": "261110-DDD444",
+                    "package_fingerprint": ord_row.package_fingerprint,
+                    "email_message_id": "<ship-ddd444@tcgplayer.com>",
+                    "order_date_str": "Nov 11, 2026",
+                    "seller_summary": "CardVaultShop",
+                    "detected_status": "shipped",
+                    "carrier": "USPS",
+                    "tracking_number": "9400111899223344556699",
+                    "tracking_url": "https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223344556699",
+                    "total_quantity": 2,
+                    "unique_cards_count": 2,
+                    "items": order_conf_fetch["orders"][0]["items"],
+                }
+            ],
+            "manifest_text": "",
+        }
+
+        with patch("tcgplayer_parser.TCGPlayerEmailFetcher.fetch_recent_orders", return_value=shipping_fetch):
+            prev2 = self.client.post(
+                "/api/watchlist/tcgplayer-email/fetch",
+                data=json.dumps({"email": "t@chimera.local", "app_password": "abcd efgh ijkl mnop", "auto_import": False}),
+                content_type="application/json",
+            ).get_json()
+            self.assertEqual(prev2["shipping_updates_count"], 1)
+            self.assertEqual(prev2["orders"][0]["sync_action"], "shipping_update")
+
+        commit2 = self.client.post(
+            "/api/orders/tcgplayer/commit-gmail",
+            data=json.dumps({"packages": prev2["orders"], "inventory_mode": "ordered"}),
+            content_type="application/json",
+        ).get_json()
+        self.assertEqual(commit2["updated_count"], 1)
+        self.assertEqual(commit2["inventory_added_count"], 0)  # Zero duplicate cards!
+
+        with self.app.app_context():
+            all_orders = TCGPlayerOrder.query.filter_by(user_id=user_id).all()
+            self.assertEqual(len(all_orders), 1)
+            self.assertEqual(all_orders[0].status, "shipped")
+            self.assertEqual(all_orders[0].seller_summary, "CardVaultShop")
+            self.assertEqual(all_orders[0].tracking_number, "9400111899223344556699")
+            ordered_cards = UserInventoryCard.query.filter_by(user_id=user_id, binder_name="Ordered").all()
+            self.assertEqual(sum(c.quantity for c in ordered_cards), 2)
+
+        # 4. Complete order and verify subsequent re-fetch NEVER downgrades completed status
+        self.client.post(f"/api/orders/tcgplayer/{ord_id}/complete", data=json.dumps({"binder_name": "Acquired"}), content_type="application/json")
+        with patch("tcgplayer_parser.TCGPlayerEmailFetcher.fetch_recent_orders", return_value=shipping_fetch):
+            prev3 = self.client.post(
+                "/api/watchlist/tcgplayer-email/fetch",
+                data=json.dumps({"email": "t@chimera.local", "app_password": "abcd efgh ijkl mnop", "auto_import": True}),
+                content_type="application/json",
+            ).get_json()
+            self.assertEqual(prev3["orders"][0]["sync_action"], "already_tracked")
+        with self.app.app_context():
+            self.assertEqual(db.session.get(TCGPlayerOrder, ord_id).status, "completed")
+
+    def test_partial_delivery_checklist_and_duplicate_cleanup(self):
+        from tcgplayer_parser import compute_package_fingerprint
+        user_id = self.login_as()
+
+        items = [
+            {"card_name": "Metallic Rebuke", "raw_name": "Metallic Rebuke", "quantity": 1, "set_name": "Aether Revolt", "condition": "Near Mint", "finish": "nonfoil", "price": 0.49},
+            {"card_name": "Frogmite", "raw_name": "Frogmite", "quantity": 2, "set_name": "Mirrodin", "condition": "Moderately Played", "finish": "nonfoil", "price": 0.25},
+        ]
+        fp = compute_package_fingerprint(items)
+
+        with self.app.app_context():
+            # Seed duplicate orders + inflated Ordered binder (6 instead of 3 cards)
+            o1 = TCGPlayerOrder(
+                user_id=user_id, order_number="ORD-DUP-1", package_fingerprint=fp,
+                seller_summary="TCGplayer Marketplace", status="ordered", total_quantity=3,
+                unique_cards_count=2, items_json=json.dumps(items),
+            )
+            o2 = TCGPlayerOrder(
+                user_id=user_id, order_number="ORD-DUP-1-111", parent_order_number="ORD-DUP-1",
+                package_fingerprint=fp, seller_summary="AlphaCards", status="shipped",
+                tracking_number="9400111899223344550000", total_quantity=3,
+                unique_cards_count=2, items_json=json.dumps(items),
+            )
+            db.session.add_all([o1, o2])
+            db.session.add(UserInventoryCard(user_id=user_id, name="Metallic Rebuke", quantity=2, binder_name="Ordered"))
+            db.session.add(UserInventoryCard(user_id=user_id, name="Frogmite", quantity=4, binder_name="Ordered"))
+            db.session.commit()
+            o2_id = o2.id
+
+        # 1. Scan & clean duplicates
+        scan_res = self.client.get("/api/orders/tcgplayer/duplicates").get_json()
+        self.assertEqual(scan_res["duplicate_groups_count"], 1)
+        self.assertEqual(scan_res["ordered_binder_actual_qty"], 6)
+        self.assertEqual(scan_res["ordered_binder_expected_qty"], 3)
+        self.assertEqual(scan_res["ordered_binder_excess_qty"], 3)
+
+        clean_res = self.client.post(
+            "/api/orders/tcgplayer/duplicates/cleanup",
+            data=json.dumps({"reconcile_ordered_binder": True}),
+            content_type="application/json",
+        ).get_json()
+        self.assertTrue(clean_res["success"])
+        self.assertEqual(clean_res["removed_orders_count"], 1)
+        self.assertEqual(clean_res["binder_reconciliation"]["final_ordered_qty"], 3)
+
+        # Kept order should be o2 (shipped + tracking + real seller)
+        with self.app.app_context():
+            surviving = TCGPlayerOrder.query.filter_by(user_id=user_id).all()
+            self.assertEqual(len(surviving), 1)
+            self.assertEqual(surviving[0].id, o2_id)
+            self.assertEqual(surviving[0].seller_summary, "AlphaCards")
+
+        # 2. Partial delivery checkoff: receive Metallic Rebuke only -> status becomes 'partial'
+        rec1 = self.client.post(
+            f"/api/orders/tcgplayer/{o2_id}/receive-items",
+            data=json.dumps({"binder_name": "Acquired", "items": [{"index": 0, "received_qty": 1}]}),
+            content_type="application/json",
+        ).get_json()
+        self.assertEqual(rec1["order"]["status"], "partial")
+        self.assertEqual(rec1["order"]["received_quantity"], 1)
+        self.assertEqual(rec1["order"]["remaining_quantity"], 2)
+
+        with self.app.app_context():
+            self.assertEqual(sum(c.quantity for c in UserInventoryCard.query.filter_by(user_id=user_id, binder_name="Acquired").all()), 1)
+            self.assertEqual(sum(c.quantity for c in UserInventoryCard.query.filter_by(user_id=user_id, binder_name="Ordered").all()), 2)
+
+        # 3. Uncheck Metallic Rebuke -> reverts to 'shipped' and back to Ordered binder
+        rec2 = self.client.post(
+            f"/api/orders/tcgplayer/{o2_id}/receive-items",
+            data=json.dumps({"binder_name": "Acquired", "items": [{"index": 0, "received_qty": 0}]}),
+            content_type="application/json",
+        ).get_json()
+        self.assertEqual(rec2["order"]["status"], "shipped")
+        self.assertEqual(rec2["order"]["received_quantity"], 0)
+
+        # 4. Receive all remaining -> status becomes 'completed'
+        rec3 = self.client.post(
+            f"/api/orders/tcgplayer/{o2_id}/receive-items",
+            data=json.dumps({"binder_name": "Acquired", "receive_all": True}),
+            content_type="application/json",
+        ).get_json()
+        self.assertEqual(rec3["order"]["status"], "completed")
+        with self.app.app_context():
+            self.assertEqual(UserInventoryCard.query.filter_by(user_id=user_id, binder_name="Ordered").count(), 0)
+            self.assertEqual(sum(c.quantity for c in UserInventoryCard.query.filter_by(user_id=user_id, binder_name="Acquired").all()), 3)
+
+    def test_orders_page_and_settings_payload_compatibility(self):
+        self.login_as()
+        page_res = self.client.get("/orders")
+        self.assertEqual(page_res.status_code, 200)
+        self.assertIn(b"TCGplayer Orders &amp; Shipments", page_res.data)
+        self.assertIn(b"orders.js", page_res.data)
+
+        # Verify /api/watchlist/tcgplayer-email/settings accepts both app_password and legacy password
+        s_res = self.client.post(
+            "/api/watchlist/tcgplayer-email/settings",
+            data=json.dumps({"email": "collector@gmail.com", "password": "abcd efgh ijkl mnop"}),
+            content_type="application/json",
+        )
+        self.assertEqual(s_res.status_code, 200)
+        self.assertTrue(s_res.get_json()["configured"])
+
 
 if __name__ == "__main__":
     unittest.main()

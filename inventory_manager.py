@@ -1357,21 +1357,21 @@ class InventoryManager:
             foil_val = "foil" if "foil" in finish_raw and "non" not in finish_raw else ("etched" if "etched" in finish_raw else "normal")
 
             match_keys = get_card_match_keys(c_name)
-            matched_ordered_row = None
+            source_meta = None
+            to_deduct = qty_needed
             for r in ordered_rows:
                 if r.quantity <= 0:
                     continue
                 if bool(get_card_match_keys(r.name) & match_keys):
-                    matched_ordered_row = r
-                    break
-
-            source_meta = matched_ordered_row
-            if matched_ordered_row is not None:
-                if matched_ordered_row.quantity > qty_needed:
-                    matched_ordered_row.quantity -= qty_needed
-                else:
-                    matched_ordered_row.quantity = 0
-                    db.session.delete(matched_ordered_row)
+                    if source_meta is None:
+                        source_meta = r
+                    take = min(r.quantity, to_deduct)
+                    r.quantity -= take
+                    to_deduct -= take
+                    if r.quantity <= 0:
+                        db.session.delete(r)
+                    if to_deduct <= 0:
+                        break
 
             eff_set_code = set_code or (source_meta.set_code if source_meta else "") or ""
             eff_col_num = col_num or (source_meta.collector_number if source_meta else "") or ""
@@ -1423,5 +1423,212 @@ class InventoryManager:
         return {
             "promoted_cards": promoted_cards,
             "total_quantity_moved": total_qty_moved,
+        }
+
+    def revert_order_cards_to_ordered(
+        self,
+        user_id: int,
+        order_items: List[Dict[str, Any]],
+        source_binder: str = "Acquired",
+    ) -> Dict[str, int]:
+        """
+        Reverts specified cards from `source_binder` back into binder_name='Ordered'
+        (used when unchecking a received item in the partial delivery checklist).
+        """
+        source_binder = (source_binder or "Acquired").strip() or "Acquired"
+        if source_binder.lower() == "ordered":
+            return {"reverted_cards": 0, "total_quantity_reverted": 0}
+
+        src_rows = UserInventoryCard.query.filter(
+            UserInventoryCard.user_id == user_id,
+            func.lower(func.coalesce(UserInventoryCard.binder_name, "")) == source_binder.lower(),
+        ).all()
+
+        ordered_rows = UserInventoryCard.query.filter(
+            UserInventoryCard.user_id == user_id,
+            func.lower(func.coalesce(UserInventoryCard.binder_name, "")) == "ordered",
+        ).all()
+        ordered_map = {
+            self._build_card_key(c.name, c.set_code, c.collector_number, c.foil): c
+            for c in ordered_rows
+        }
+
+        reverted_cards = 0
+        total_qty_reverted = 0
+        names_to_enrich: List[str] = []
+
+        for item in order_items:
+            c_name = (item.get("card_name") or item.get("name") or "").strip()
+            if not c_name:
+                continue
+            qty_needed = max(1, int(item.get("quantity") or 1))
+            set_code = (item.get("set_code") or "").strip().upper()
+            col_num = str(item.get("collector_number") or "").strip()
+            finish_raw = (item.get("finish") or item.get("foil") or "normal").strip().lower()
+            foil_val = "foil" if "foil" in finish_raw and "non" not in finish_raw else ("etched" if "etched" in finish_raw else "normal")
+
+            match_keys = get_card_match_keys(c_name)
+            source_meta = None
+            to_deduct = qty_needed
+            for r in src_rows:
+                if r.quantity <= 0:
+                    continue
+                if bool(get_card_match_keys(r.name) & match_keys):
+                    if source_meta is None:
+                        source_meta = r
+                    take = min(r.quantity, to_deduct)
+                    r.quantity -= take
+                    to_deduct -= take
+                    if r.quantity <= 0:
+                        db.session.delete(r)
+                    if to_deduct <= 0:
+                        break
+
+            eff_set_code = set_code or (source_meta.set_code if source_meta else "") or ""
+            eff_col_num = col_num or (source_meta.collector_number if source_meta else "") or ""
+            eff_foil = (source_meta.foil if source_meta else None) or foil_val
+            ord_key = self._build_card_key(c_name, eff_set_code, eff_col_num, eff_foil)
+
+            if ord_key in ordered_map:
+                ord_card = ordered_map[ord_key]
+                ord_card.quantity += qty_needed
+                ord_card.updated_at = utc_now()
+            else:
+                new_card = UserInventoryCard(
+                    user_id=user_id,
+                    name=source_meta.name if source_meta else c_name,
+                    raw_name=(source_meta.raw_name if source_meta else None) or item.get("raw_name") or c_name,
+                    set_code=eff_set_code,
+                    set_name=(source_meta.set_name if source_meta else None) or item.get("set_name") or "",
+                    collector_number=eff_col_num,
+                    scryfall_id=(source_meta.scryfall_id if source_meta else None) or item.get("scryfall_id"),
+                    quantity=qty_needed,
+                    foil=eff_foil,
+                    condition=(source_meta.condition if source_meta else None) or item.get("condition") or "Near Mint",
+                    language="en",
+                    purchase_price=(source_meta.purchase_price if source_meta else None) or item.get("price"),
+                    binder_name="Ordered",
+                    rarity=source_meta.rarity if source_meta else None,
+                    mana_cost=(source_meta.mana_cost if source_meta else None) or item.get("mana_cost"),
+                    cmc=(source_meta.cmc if source_meta else None) or item.get("cmc"),
+                    type_line=(source_meta.type_line if source_meta else None) or item.get("type_line"),
+                    oracle_text=source_meta.oracle_text if source_meta else None,
+                    color_identity=source_meta.color_identity if source_meta else None,
+                    image_uri=(source_meta.image_uri if source_meta else None) or item.get("image_uri"),
+                    price_usd=(source_meta.price_usd if source_meta else None) or item.get("price_usd"),
+                    price_usd_foil=(source_meta.price_usd_foil if source_meta else None) or item.get("price_usd_foil"),
+                )
+                db.session.add(new_card)
+                ordered_map[ord_key] = new_card
+                if not new_card.image_uri or new_card.color_identity is None:
+                    names_to_enrich.append(c_name)
+
+            reverted_cards += 1
+            total_qty_reverted += qty_needed
+
+        db.session.commit()
+        self.bump_inventory_version(user_id)
+        if names_to_enrich:
+            self.start_background_enrichment(user_id, card_names=names_to_enrich)
+
+        return {
+            "reverted_cards": reverted_cards,
+            "total_quantity_reverted": total_qty_reverted,
+        }
+
+    def reconcile_ordered_binder(
+        self,
+        user_id: int,
+        expected_unreceived_items: List[Dict[str, Any]],
+    ) -> Dict[str, int]:
+        """
+        Reconciles all UserInventoryCard rows in binder_name='Ordered' against the exact
+        remaining unreceived quantities across the user's active TCGPlayerOrder rows.
+        Fixes double-counted quantities created by past duplicate imports.
+        """
+        if not user_id:
+            return {"removed_excess_qty": 0, "added_missing_qty": 0, "final_ordered_qty": 0}
+
+        expected_by_name: Dict[str, int] = defaultdict(int)
+        sample_item_by_name: Dict[str, Dict[str, Any]] = {}
+        for item in expected_unreceived_items or []:
+            c_name = (item.get("card_name") or item.get("name") or "").strip()
+            if not c_name:
+                continue
+            qty = max(0, int(item.get("quantity") or 0))
+            if qty <= 0:
+                continue
+            norm = normalize_card_name(c_name).lower().strip()
+            if not norm:
+                continue
+            expected_by_name[norm] += qty
+            if norm not in sample_item_by_name:
+                sample_item_by_name[norm] = dict(item)
+
+        ordered_rows = UserInventoryCard.query.filter(
+            UserInventoryCard.user_id == user_id,
+            func.lower(func.coalesce(UserInventoryCard.binder_name, "")) == "ordered",
+        ).order_by(UserInventoryCard.id.asc()).all()
+
+        rows_by_name: Dict[str, List[UserInventoryCard]] = defaultdict(list)
+        for r in ordered_rows:
+            norm = normalize_card_name(r.name).lower().strip()
+            rows_by_name[norm].append(r)
+
+        removed_excess_qty = 0
+        added_missing_qty = 0
+        items_to_add: List[Dict[str, Any]] = []
+
+        # 1. Trim or delete excess / unexpected rows
+        for norm, r_list in rows_by_name.items():
+            exp_qty = expected_by_name.get(norm, 0)
+            cur_qty = sum(max(0, int(r.quantity or 0)) for r in r_list)
+            if cur_qty > exp_qty:
+                excess = cur_qty - exp_qty
+                removed_excess_qty += excess
+                # Trim from newest rows backwards so earliest enriched row survives
+                for r in reversed(r_list):
+                    if excess <= 0:
+                        break
+                    r_q = max(0, int(r.quantity or 0))
+                    if r_q <= excess:
+                        excess -= r_q
+                        r.quantity = 0
+                        db.session.delete(r)
+                    else:
+                        r.quantity = r_q - excess
+                        r.updated_at = utc_now()
+                        excess = 0
+            elif cur_qty < exp_qty:
+                deficit = exp_qty - cur_qty
+                added_missing_qty += deficit
+                primary = next((r for r in r_list if (r.quantity or 0) > 0), r_list[0])
+                primary.quantity = max(0, int(primary.quantity or 0)) + deficit
+                primary.updated_at = utc_now()
+
+        # 2. Add any expected cards missing completely from Ordered binder
+        for norm, exp_qty in expected_by_name.items():
+            if norm not in rows_by_name and exp_qty > 0:
+                sample = dict(sample_item_by_name[norm])
+                sample["quantity"] = exp_qty
+                items_to_add.append(sample)
+                added_missing_qty += exp_qty
+
+        db.session.flush()
+        if items_to_add:
+            self.add_ordered_cards_to_binder(
+                user_id=user_id,
+                purchased_items=items_to_add,
+                binder_name="Ordered",
+            )
+        else:
+            db.session.commit()
+            self.bump_inventory_version(user_id)
+
+        final_ordered_qty = sum(expected_by_name.values())
+        return {
+            "removed_excess_qty": removed_excess_qty,
+            "added_missing_qty": added_missing_qty,
+            "final_ordered_qty": final_ordered_qty,
         }
 

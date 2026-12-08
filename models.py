@@ -2073,7 +2073,7 @@ class CommanderPlaytestSession(db.Model):
 
 
 class TCGPlayerOrder(db.Model):
-    """Tracks a TCGplayer purchase order from 'ordered' (in transit) to 'completed' (in binder)."""
+    """Tracks a TCGplayer purchase order from 'ordered' / 'shipped' / 'partial' (in transit) to 'completed' (in binder)."""
 
     __tablename__ = "tcgplayer_order"
 
@@ -2085,17 +2085,28 @@ class TCGPlayerOrder(db.Model):
         index=True,
     )
     order_number = db.Column(db.String(120), nullable=False, index=True)
+    parent_order_number = db.Column(db.String(120), nullable=True, index=True)
+    package_fingerprint = db.Column(db.String(64), nullable=True, index=True)
     email_message_id = db.Column(db.String(255), nullable=True, index=True)
     order_date_str = db.Column(db.String(100), nullable=True)
     seller_summary = db.Column(db.String(255), nullable=True)
-    source = db.Column(db.String(50), default="manual_paste")  # 'gmail_imap' | 'manual_paste'
-    status = db.Column(db.String(30), default="ordered", nullable=False, index=True)  # 'ordered' | 'completed'
+    source = db.Column(db.String(50), default="manual_paste")  # 'gmail_imap' | 'manual_paste' | 'mcp_import'
+    status = db.Column(db.String(30), default="ordered", nullable=False, index=True)  # 'ordered' | 'shipped' | 'partial' | 'completed'
     target_binder_name = db.Column(db.String(255), default="Acquired")
+    carrier = db.Column(db.String(50), nullable=True)
+    tracking_number = db.Column(db.String(120), nullable=True)
+    tracking_url = db.Column(db.String(512), nullable=True)
+    total_price = db.Column(db.Float, nullable=True)
     total_quantity = db.Column(db.Integer, default=0, nullable=False)
     unique_cards_count = db.Column(db.Integer, default=0, nullable=False)
-    items_json = db.Column(db.Text, nullable=True)  # JSON list of ordered card items + deck_fit telemetry
+    items_json = db.Column(db.Text, nullable=True)  # JSON list of ordered card items + per-item arrival telemetry
     created_at = db.Column(db.DateTime, default=utc_now, index=True)
+    shipped_at = db.Column(db.DateTime, nullable=True)
     completed_at = db.Column(db.DateTime, nullable=True)
+
+    @property
+    def is_in_transit(self) -> bool:
+        return (self.status or "ordered") in ("ordered", "shipped", "partial")
 
     def get_items(self) -> list[dict]:
         """Returns deserialized items list."""
@@ -2108,22 +2119,77 @@ class TCGPlayerOrder(db.Model):
             return []
 
     def to_dict(self) -> dict:
-        """Serializes TCGPlayerOrder record into dict."""
-        items = self.get_items()
+        """Serializes TCGPlayerOrder record into dict with normalized receipt and price telemetry."""
+        raw_items = self.get_items()
+        status_val = self.status or "ordered"
+        normalized_items: list[dict] = []
+        price_sum = 0.0
+        has_any_price = False
+        computed_total_qty = 0
+        received_qty_sum = 0
+
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            item_copy = dict(item)
+            qty = max(1, int(item_copy.get("quantity") or 1))
+            computed_total_qty += qty
+            if status_val == "completed":
+                rec_qty = qty
+            else:
+                try:
+                    rec_qty = min(qty, max(0, int(item_copy.get("received_qty") or (qty if item_copy.get("received") else 0))))
+                except (ValueError, TypeError):
+                    rec_qty = 0
+            item_copy["quantity"] = qty
+            item_copy["received_qty"] = rec_qty
+            item_copy["received"] = rec_qty >= qty
+            if "received_binder" not in item_copy:
+                item_copy["received_binder"] = self.target_binder_name or "Acquired" if item_copy["received"] else ""
+            raw_price = item_copy.get("price")
+            if raw_price is not None:
+                try:
+                    p_float = float(raw_price)
+                    if p_float >= 0:
+                        price_sum += p_float * qty
+                        has_any_price = True
+                except (ValueError, TypeError):
+                    pass
+            received_qty_sum += rec_qty
+            normalized_items.append(item_copy)
+
+        total_qty = computed_total_qty or self.total_quantity or 0
+        remaining_qty = max(0, total_qty - received_qty_sum)
+        computed_price = (
+            round(float(self.total_price), 2)
+            if self.total_price is not None
+            else (round(price_sum, 2) if has_any_price else None)
+        )
+
         return {
             "id": self.id,
             "user_id": self.user_id,
             "order_number": self.order_number,
+            "parent_order_number": self.parent_order_number or "",
+            "package_fingerprint": self.package_fingerprint or "",
             "email_message_id": self.email_message_id,
             "order_date_str": self.order_date_str or (self.created_at.strftime("%b %d, %Y") if self.created_at else ""),
             "seller_summary": self.seller_summary or "TCGplayer Seller",
             "source": self.source or "manual_paste",
-            "status": self.status or "ordered",
+            "status": status_val,
+            "is_in_transit": status_val in ("ordered", "shipped", "partial"),
             "target_binder_name": self.target_binder_name or "Acquired",
-            "total_quantity": self.total_quantity or sum(int(i.get("quantity") or 1) for i in items),
-            "unique_cards_count": self.unique_cards_count or len(items),
-            "items": items,
+            "carrier": self.carrier or "",
+            "tracking_number": self.tracking_number or "",
+            "tracking_url": self.tracking_url or "",
+            "total_price": computed_price,
+            "total_quantity": total_qty,
+            "received_quantity": received_qty_sum,
+            "remaining_quantity": remaining_qty,
+            "unique_cards_count": self.unique_cards_count or len(normalized_items),
+            "items": normalized_items,
             "created_at": self.created_at.isoformat() if self.created_at else None,
+            "shipped_at": self.shipped_at.isoformat() if self.shipped_at else None,
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
         }
 
