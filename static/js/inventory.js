@@ -3,9 +3,12 @@ let selectedFile = null;
 let pickedDriveFile = null;
 let driveAccessToken = null;
 let pickerApiLoaded = false;
+let pickerLoadPromise = null;
+let activeDrivePicker = null;
 let isUploading = false;
 
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const DRIVE_PICKER_MIME_TYPES = 'text/csv,text/comma-separated-values,application/csv,text/x-csv,application/vnd.ms-excel,text/plain,application/vnd.google-apps.spreadsheet';
 
 function updateStartUploadButtonState() {
     const btn = document.getElementById('btnStartUpload');
@@ -46,14 +49,26 @@ function switchUploadTab(tab) {
 }
 
 function ensurePickerLoaded() {
-    return new Promise((resolve, reject) => {
-        if (pickerApiLoaded && window.google && window.google.picker) return resolve();
-        if (!window.gapi) return reject(new Error('Google API script not loaded yet. Please try again.'));
+    if (pickerApiLoaded && window.google && window.google.picker) {
+        return Promise.resolve();
+    }
+    if (pickerLoadPromise) return pickerLoadPromise;
+    if (!window.gapi) {
+        return Promise.reject(new Error('Google API script not loaded yet. Please try again.'));
+    }
+    pickerLoadPromise = new Promise((resolve, reject) => {
         window.gapi.load('picker', {
-            callback: () => { pickerApiLoaded = true; resolve(); },
-            onerror: () => reject(new Error('Failed to load Google Picker.'))
+            callback: () => {
+                pickerApiLoaded = true;
+                resolve();
+            },
+            onerror: () => {
+                pickerLoadPromise = null;
+                reject(new Error('Failed to load Google Picker.'));
+            }
         });
     });
+    return pickerLoadPromise;
 }
 
 function requestDriveToken(silent) {
@@ -73,19 +88,28 @@ function requestDriveToken(silent) {
                 if (resp && resp.access_token) resolve(resp.access_token);
                 else reject(new Error((resp && (resp.error_description || resp.error)) || 'Google Drive authorization cancelled.'));
             },
-            error_callback: (err) => reject(new Error((err && err.message) || 'Google auth popup blocked or closed.'))
+            error_callback: (err) => reject(new Error((err && (err.message || err.type)) || 'Google auth popup blocked or closed.'))
         });
         tokenClient.requestAccessToken({ prompt: silent ? '' : 'consent' });
     });
 }
 
 function setPickedDriveFile(doc) {
-    pickedDriveFile = { id: doc.id, name: doc.name || 'Drive CSV' };
+    const docEnum = window.google && window.google.picker && window.google.picker.Document;
+    const id = doc && (doc.id || (docEnum && doc[docEnum.ID]));
+    const name = (doc && (doc.name || (docEnum && doc[docEnum.NAME]))) || 'Drive CSV';
+    if (!id) {
+        showToast('Could not read the selected Google Drive file ID. Please try again.', 'error');
+        return;
+    }
+    pickedDriveFile = { id, name };
     const nameEl = document.getElementById('selectedDriveFileName');
     const infoEl = document.getElementById('selectedDriveFileInfo');
     if (nameEl) nameEl.innerText = pickedDriveFile.name;
     if (infoEl) infoEl.classList.remove('hidden');
     updateStartUploadButtonState();
+    showToast(`Selected "${name}" — tap Start Ingestion to sync.`, 'success');
+    document.getElementById('btnStartUpload')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function clearPickedDriveFile() {
@@ -94,6 +118,13 @@ function clearPickedDriveFile() {
     const infoEl = document.getElementById('selectedDriveFileInfo');
     if (infoEl) infoEl.classList.add('hidden');
     updateStartUploadButtonState();
+}
+
+function dismissActiveDrivePicker() {
+    if (!activeDrivePicker) return;
+    try { activeDrivePicker.setVisible(false); } catch (_) {}
+    try { activeDrivePicker.dispose && activeDrivePicker.dispose(); } catch (_) {}
+    activeDrivePicker = null;
 }
 
 async function openDrivePicker() {
@@ -106,22 +137,49 @@ async function openDrivePicker() {
         const [token] = await Promise.all([requestDriveToken(false), ensurePickerLoaded()]);
         driveAccessToken = token;
         const view = new google.picker.DocsView(google.picker.ViewId.DOCS)
-            .setMimeTypes('text/csv,application/vnd.ms-excel,text/plain,application/vnd.google-apps.spreadsheet');
-        const pickerWidth = Math.max(300, Math.min(window.innerWidth - 16, 1051));
-        const pickerHeight = Math.max(400, Math.min(window.innerHeight - 32, 650));
-        const picker = new google.picker.PickerBuilder()
+            .setIncludeFolders(true)
+            .setMode(google.picker.DocsViewMode.LIST)
+            .setMimeTypes(DRIVE_PICKER_MIME_TYPES);
+        const isMobile = window.innerWidth < 768;
+        const viewportHeight = Math.round((window.visualViewport && window.visualViewport.height) || window.innerHeight);
+        const pickerWidth = Math.max(566, Math.min(window.innerWidth - 16, 1051));
+        const pickerHeight = Math.max(350, Math.min(viewportHeight - 32, 650));
+
+        dismissActiveDrivePicker();
+
+        const builder = new google.picker.PickerBuilder()
             .addView(view)
             .setOAuthToken(token)
             .setDeveloperKey(cfg.apiKey)
             .setAppId(cfg.appId)
             .setOrigin(window.location.origin)
-            .setSize(pickerWidth, pickerHeight)
+            .setSize(pickerWidth, pickerHeight);
+
+        if (isMobile && google.picker.Feature && google.picker.Feature.NAV_HIDDEN) {
+            builder.enableFeature(google.picker.Feature.NAV_HIDDEN);
+        }
+
+        const picker = builder
             .setCallback((data) => {
-                if (data.action === google.picker.Action.PICKED && data.docs && data.docs.length) {
-                    setPickedDriveFile(data.docs[0]);
+                const respEnum = google.picker.Response || {};
+                const action = data && (data[respEnum.ACTION] || data.action);
+                const docs = (data && (data[respEnum.DOCUMENTS] || data.docs)) || [];
+                if (action === google.picker.Action.PICKED) {
+                    try { activeDrivePicker && activeDrivePicker.setVisible(false); } catch (_) {}
+                    if (docs.length) {
+                        setPickedDriveFile(docs[0]);
+                    } else {
+                        showToast('No file was returned by Google Drive Picker. Please try again.', 'error');
+                    }
+                } else if (action === google.picker.Action.CANCEL) {
+                    try { activeDrivePicker && activeDrivePicker.setVisible(false); } catch (_) {}
+                } else if (google.picker.Action.ERROR && action === google.picker.Action.ERROR) {
+                    try { activeDrivePicker && activeDrivePicker.setVisible(false); } catch (_) {}
+                    showToast('Google Drive Picker reported an error. Try again or use Local File Upload.', 'error');
                 }
             })
             .build();
+        activeDrivePicker = picker;
         picker.setVisible(true);
     } catch (err) {
         showToast(err.message || 'Failed to open Google Drive Picker.', 'error');
@@ -131,6 +189,9 @@ async function openDrivePicker() {
 function openUploadModal() {
     document.getElementById('uploadModal').classList.remove('hidden');
     switchUploadTab(currentUploadTab);
+    if (window.CHIMERA_DRIVE_PICKER?.configured && window.gapi) {
+        ensurePickerLoaded().catch(() => {});
+    }
 }
 
 function closeUploadModal() {
@@ -270,8 +331,11 @@ async function triggerQuickGdriveSync() {
         let token;
         try {
             token = await requestDriveToken(true);
-        } catch (_) {
-            token = await requestDriveToken(false);
+        } catch (authErr) {
+            openUploadModal();
+            switchUploadTab('gdrive');
+            showToast(`Google Drive authorization needed: ${authErr.message || 'Please choose your file from Drive.'}`, "error");
+            return;
         }
 
         openUploadModal();

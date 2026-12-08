@@ -260,8 +260,8 @@
 <!-- ========================================================================= -->
 <!-- Upload / Sync ManaBox CSV Modal                                            -->
 <!-- ========================================================================= -->
-<div id="uploadModal" class="hidden fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
-    <div class="bg-[#1B2230] border-2 border-[#263245] max-w-lg w-full p-6 space-y-5 shadow-2xl relative">
+<div id="uploadModal" class="hidden fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-3 sm:p-4 sm:backdrop-blur-sm">
+    <div class="bg-[#1B2230] border-2 border-[#263245] max-w-lg w-full p-4 sm:p-6 space-y-4 sm:space-y-5 max-h-[90vh] max-h-[90dvh] overflow-y-auto modal-scrollable shadow-2xl relative">
         <button onclick="closeUploadModal()" class="absolute top-3 right-3 text-[#64748B] hover:text-white font-mono text-2xl leading-none min-w-[40px] min-h-[40px] inline-flex items-center justify-center">&times;</button>
         
         <div>
@@ -319,6 +319,7 @@
                     <span>☁️</span>
                     <span>Choose file from Drive</span>
                 </button>
+                <p class="sm:hidden text-[10px] font-mono text-[#94A3B8] text-center">Tip: tap your file in Google Drive, then tap <strong>Select</strong> at the bottom.</p>
 
                 <!-- Selected Drive File Banner -->
                 <div id="selectedDriveFileInfo" class="hidden bg-[#10141D] border border-[#10B981]/50 p-3 flex items-center justify-between font-mono text-xs">
@@ -365,7 +366,7 @@
                 <div class="text-3xl">📄</div>
                 <div class="text-xs font-mono font-bold text-white uppercase" id="dropLabel">Drag & Drop ManaBox .CSV file here</div>
                 <p class="text-[10px] text-[#64748B] font-mono">or click to browse your files (smaller files)</p>
-                <input type="file" id="csvFileInput" accept=".csv" class="hidden" onchange="handleFileSelect(event)">
+                <input type="file" id="csvFileInput" accept=".csv,text/csv,text/comma-separated-values,application/csv,text/plain" class="hidden" onchange="handleFileSelect(event)">
             </div>
 
             <!-- Selected File Banner -->

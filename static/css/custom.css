@@ -799,5 +799,92 @@ input:focus, select:focus, textarea:focus {
     }
 }
 
+/* =========================================================================
+   Upload Modal Mobile Scroll & Backdrop Utilities
+   ========================================================================= */
+.max-h-\[90dvh\] {
+    max-height: 90dvh;
+}
+
+@media (min-width: 640px) {
+    .sm\:backdrop-blur-sm {
+        --tw-backdrop-blur: blur(4px);
+        -webkit-backdrop-filter: var(--tw-backdrop-blur);
+        backdrop-filter: var(--tw-backdrop-blur);
+    }
+    .sm\:space-y-5 > :not([hidden]) ~ :not([hidden]) {
+        --tw-space-y-reverse: 0;
+        margin-top: calc(1.25rem * calc(1 - var(--tw-space-y-reverse)));
+        margin-bottom: calc(1.25rem * var(--tw-space-y-reverse));
+    }
+}
+
+/* =========================================================================
+   Google Drive Picker Mobile & Z-Index Overrides
+   ========================================================================= */
+.picker-dialog-bg {
+    z-index: 9998 !important;
+}
+
+.picker-dialog,
+.picker.modal-dialog {
+    z-index: 9999 !important;
+}
+
+@media screen and (max-width: 767px) {
+    .picker-dialog-bg {
+        position: fixed !important;
+        inset: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+    }
+
+    .picker-dialog,
+    .picker.modal-dialog {
+        position: fixed !important;
+        top: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        bottom: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+        height: 100dvh !important;
+        max-width: 100vw !important;
+        max-height: 100dvh !important;
+        min-width: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border: 0 !important;
+        transform: none !important;
+        display: flex !important;
+        flex-direction: column !important;
+        box-sizing: border-box !important;
+    }
+
+    .picker-dialog-content,
+    .picker.modal-dialog-content {
+        flex: 1 1 auto !important;
+        width: 100% !important;
+        height: 100% !important;
+        max-width: 100% !important;
+        max-height: 100% !important;
+        min-width: 0 !important;
+        min-height: 0 !important;
+        padding: 0 !important;
+    }
+
+    .picker-dialog iframe,
+    .picker-frame {
+        width: 100% !important;
+        height: 100% !important;
+        max-width: 100% !important;
+        max-height: 100% !important;
+        min-width: 0 !important;
+        border: 0 !important;
+        display: block !important;
+    }
+}
+
+
 
 

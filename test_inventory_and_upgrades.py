@@ -680,6 +680,9 @@ class InventoryAndUpgradeTestSuite(unittest.TestCase):
             self.assertIn('id="driveNotConfiguredNotice"', html_text)
             self.assertIn('id="btnStartUpload"', html_text)
             self.assertIn('id="dropZone"', html_text)
+            self.assertIn('max-h-[90dvh]', html_text)
+            self.assertIn('overflow-y-auto', html_text)
+            self.assertIn('accept=".csv,text/csv', html_text)
             self.assertNotIn('id="gdriveUrlInput"', html_text)
             self.assertNotIn('<!-- ====================================================================<div id="uploadModal"', html_text)
 
