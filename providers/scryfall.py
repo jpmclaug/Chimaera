@@ -751,6 +751,8 @@ class ScryfallProvider:
                         "released_at": card.get("released_at", ""),
                         "image_uri": image_uri,
                         "finishes": finishes,
+                        "tcgplayer_id": card.get("tcgplayer_id"),
+                        "tcgplayer_etched_id": card.get("tcgplayer_etched_id"),
                         "prices": {
                             "usd": prices.get("usd"),
                             "usd_foil": prices.get("usd_foil"),

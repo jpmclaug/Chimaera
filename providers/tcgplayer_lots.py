@@ -69,6 +69,119 @@ RESKIN_SET_MARKERS: Tuple[str, ...] = (
     "star trek",
 )
 
+_SCRYFALL_TO_TCG_SET_CODES: Dict[str, Set[str]] = {
+    "PLST": {"PLST", "LIST"},
+}
+
+
+def _accepted_tcg_set_codes(set_code: str) -> Set[str]:
+    clean = str(set_code or "").strip().upper()
+    if not clean:
+        return set()
+    return set(_SCRYFALL_TO_TCG_SET_CODES.get(clean, {clean}))
+
+
+def _safe_int_pid(raw: Any) -> Optional[int]:
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return None
+    try:
+        val = int(float(raw))
+        return val if val > 0 else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _normalize_collector_number(raw: Optional[str]) -> str:
+    if not raw:
+        return ""
+    s = str(raw).strip().lower()
+    if "/" in s:
+        s = s.split("/", 1)[0].strip()
+    s = s.rstrip("★*")
+    return re.sub(r"^0+(?=\d)", "", s)
+
+
+def _is_specific_version_item(item: Any) -> bool:
+    set_code = str(getattr(item, "set_code", None) or "").strip().upper()
+    return bool(set_code and set_code != "ANY")
+
+
+def _normalize_finish(item: Any) -> str:
+    finish = str(getattr(item, "finish", None) or "any").strip().lower()
+    return finish if finish in ("nonfoil", "foil", "etched", "any") else "any"
+
+
+def _item_slot_key(item: Any) -> str:
+    item_id = getattr(item, "id", None)
+    if item_id is not None:
+        return f"id:{item_id}"
+    name_key = card_identity_key(getattr(item, "name", "") or "")
+    set_code = str(getattr(item, "set_code", None) or "").strip().upper()
+    num = _normalize_collector_number(getattr(item, "collector_number", None))
+    finish = _normalize_finish(item)
+    return f"card:{name_key}:{set_code}:{num}:{finish}"
+
+
+def _listing_matches_finish(listing: Dict[str, Any], prod: Dict[str, Any], desired_finish: str) -> bool:
+    df = (desired_finish or "any").strip().lower()
+    if df in ("", "any"):
+        return True
+    printing = str(listing.get("printing") or "Normal").strip().lower()
+    prod_name = str(prod.get("productName") or "").strip().lower()
+    is_etched = ("etched" in printing) or ("etched" in prod_name)
+    is_foil = (not is_etched) and (("foil" in printing) or bool(prod.get("foilOnly")))
+    if df == "etched":
+        return is_etched
+    if df == "foil":
+        return is_foil
+    if df == "nonfoil":
+        return not is_foil and not is_etched
+    return True
+
+
+def _product_matches_specific_version(prod: Dict[str, Any], spec: Dict[str, Any]) -> bool:
+    if not isinstance(prod, dict):
+        return False
+    pid = _safe_int_pid(prod.get("productId"))
+    product_ids = spec.get("product_ids") or set()
+    if product_ids and pid is not None and pid in product_ids:
+        return True
+
+    prod_set = str(prod.get("setCode") or "").strip().upper()
+    accepted_sets = _accepted_tcg_set_codes(spec.get("set_code") or "")
+    if accepted_sets and prod_set not in accepted_sets:
+        return False
+
+    prod_name = str(prod.get("productName") or "").strip()
+    name_keys: Set[str] = set()
+    if prod_name:
+        k_full = card_identity_key(prod_name)
+        if k_full:
+            name_keys.add(k_full)
+        if " - " in prod_name:
+            left, right = prod_name.split(" - ", 1)
+            for part in (left, right):
+                k_part = card_identity_key(part)
+                if k_part:
+                    name_keys.add(k_part)
+        paren_alias = extract_parenthetical_alias(prod_name)
+        if paren_alias:
+            k_paren = card_identity_key(paren_alias)
+            if k_paren:
+                name_keys.add(k_paren)
+
+    target_keys = {k for k in (spec.get("canonical_key"), spec.get("flavor_key")) if k}
+    if not target_keys or not (name_keys & target_keys):
+        return False
+
+    spec_num = spec.get("collector_number") or ""
+    if spec_num:
+        prod_num = _normalize_collector_number((prod.get("customAttributes") or {}).get("number"))
+        return prod_num == spec_num
+
+    # Without collector_number, only loosely match set+name if no concrete product_ids were resolved
+    return not bool(product_ids)
+
 
 def is_reskin_tcg_product(prod: Dict[str, Any]) -> bool:
     """
@@ -97,8 +210,14 @@ class TCGplayerLotProvider:
     with support for anchor card bundling and budget/dollar amount constraints.
     """
 
-    def __init__(self, session: Optional[requests.Session] = None):
+    def __init__(
+        self,
+        session: Optional[requests.Session] = None,
+        scryfall_provider: Optional[Any] = None,
+    ):
         self.session = session or requests.Session()
+        self.scryfall_provider = scryfall_provider
+        self._specific_version_cache: Dict[Tuple[Any, ...], Dict[str, Any]] = {}
         self.headers = {
             "User-Agent": DEFAULT_USER_AGENT,
             "Origin": "https://www.tcgplayer.com",
@@ -106,6 +225,157 @@ class TCGplayerLotProvider:
             "Accept": "application/json, text/plain, */*",
             "Content-Type": "application/json",
         }
+
+    def _get_scryfall_provider(self) -> Any:
+        if self.scryfall_provider is None:
+            from providers.scryfall import ScryfallProvider
+            self.scryfall_provider = ScryfallProvider()
+        return self.scryfall_provider
+
+    def _resolve_specific_version_specs(self, items: List[Any]) -> Dict[str, Dict[str, Any]]:
+        """
+        Resolves specific-version watchlist items (those with a concrete set_code != 'ANY')
+        to exact TCGplayer productId(s), flavor_name, and collector-number/finish constraints.
+        """
+        specific_items = [it for it in items if _is_specific_version_item(it)]
+        if not specific_items:
+            return {}
+
+        sf = self._get_scryfall_provider()
+        sf_ids = [
+            str(getattr(it, "scryfall_id", None) or "").strip()
+            for it in specific_items
+            if getattr(it, "scryfall_id", None)
+        ]
+        if sf_ids and hasattr(sf, "prefetch_cards_by_ids"):
+            try:
+                sf.prefetch_cards_by_ids(sf_ids)
+            except Exception as err:
+                logger.debug(f"Scryfall prefetch failed for specific-version items: {err}")
+
+        specs: Dict[str, Dict[str, Any]] = {}
+        for item in specific_items:
+            slot_key = _item_slot_key(item)
+            sf_id = str(getattr(item, "scryfall_id", None) or "").strip()
+            set_code = str(getattr(item, "set_code", None) or "").strip().upper()
+            raw_num = str(getattr(item, "collector_number", None) or "").strip()
+            norm_num = _normalize_collector_number(raw_num)
+            canonical_name = str(getattr(item, "name", "") or "").strip()
+            finish = _normalize_finish(item)
+            explicit_pid = getattr(item, "tcgplayer_id", None)
+
+            cache_key = (sf_id, set_code, raw_num, canonical_name, finish, explicit_pid)
+            cached = self._specific_version_cache.get(cache_key)
+            if cached is not None:
+                spec_copy = dict(cached)
+                spec_copy["slot_key"] = slot_key
+                spec_copy["product_ids"] = set(cached.get("product_ids") or ())
+                specs[slot_key] = spec_copy
+                continue
+
+            tcg_id = _safe_int_pid(explicit_pid)
+            tcg_etched_id = _safe_int_pid(getattr(item, "tcgplayer_etched_id", None))
+            flavor_name = getattr(item, "flavor_name", None)
+
+            if sf_id and hasattr(sf, "get_card_by_id"):
+                try:
+                    sf_card = sf.get_card_by_id(sf_id)
+                    if isinstance(sf_card, dict):
+                        tcg_id = tcg_id or _safe_int_pid(sf_card.get("tcgplayer_id"))
+                        tcg_etched_id = tcg_etched_id or _safe_int_pid(sf_card.get("tcgplayer_etched_id"))
+                        flavor_name = flavor_name or sf_card.get("flavor_name")
+                except Exception as err:
+                    logger.debug(f"Scryfall get_card_by_id failed for {sf_id}: {err}")
+
+            if tcg_id is None and canonical_name and hasattr(sf, "search_card_prints"):
+                try:
+                    prints = sf.search_card_prints(canonical_name) or []
+                    for p in prints:
+                        p_set = str(p.get("set_code") or "").strip().upper()
+                        if p_set != set_code:
+                            continue
+                        if norm_num and _normalize_collector_number(p.get("collector_number")) != norm_num:
+                            continue
+                        tcg_id = _safe_int_pid(p.get("tcgplayer_id"))
+                        tcg_etched_id = tcg_etched_id or _safe_int_pid(p.get("tcgplayer_etched_id"))
+                        flavor_name = flavor_name or p.get("flavor_name")
+                        if tcg_id or flavor_name:
+                            break
+                except Exception as err:
+                    logger.debug(f"Scryfall search_card_prints failed for '{canonical_name}': {err}")
+
+            product_ids: Set[int] = set()
+            if finish == "etched":
+                if tcg_etched_id:
+                    product_ids.add(tcg_etched_id)
+                elif tcg_id:
+                    product_ids.add(tcg_id)
+            else:
+                if tcg_id:
+                    product_ids.add(tcg_id)
+                if finish == "any" and tcg_etched_id:
+                    product_ids.add(tcg_etched_id)
+
+            spec: Dict[str, Any] = {
+                "slot_key": slot_key,
+                "is_specific": True,
+                "set_code": set_code,
+                "raw_collector_number": raw_num,
+                "collector_number": norm_num,
+                "finish": finish,
+                "canonical_name": canonical_name,
+                "canonical_key": card_identity_key(canonical_name),
+                "flavor_name": flavor_name,
+                "flavor_key": card_identity_key(flavor_name) if flavor_name else "",
+                "product_ids": product_ids,
+            }
+
+            # Sibling finish discovery (e.g. Secret Lair Rainbow Foil productId alongside Normal productId)
+            if (not product_ids) or (set_code == "SLD") or bool(flavor_name):
+                query_text = (flavor_name or canonical_name).strip()
+                if query_text:
+                    sib_term: Dict[str, Any] = {
+                        "productLineName": ["magic"],
+                        "productTypeName": ["Cards"],
+                    }
+                    accepted_sets = sorted(_accepted_tcg_set_codes(set_code))
+                    if accepted_sets:
+                        sib_term["setCode"] = accepted_sets
+                    sib_payload = {
+                        "algorithm": "sales_dismax",
+                        "from": 0,
+                        "size": 25,
+                        "filters": {"term": sib_term, "range": {}, "match": {}},
+                        "listingSearch": {
+                            "context": {"cart": {}},
+                            "filters": {
+                                "term": {"sellerStatus": "Live", "channelId": 0},
+                                "range": {"quantity": {"gte": 1}},
+                                "exclude": {"channelExclusion": 0},
+                            },
+                        },
+                        "context": {"cart": {}, "shippingCountry": "US"},
+                        "settings": {"useFuzzySearch": False, "didYouMean": {}},
+                        "sort": {"field": "price", "order": "asc"},
+                    }
+                    sib_url = (
+                        "https://mp-search-api.tcgplayer.com/v1/search/request"
+                        f"?q={urllib.parse.quote_plus(query_text)}&isList=false"
+                    )
+                    sib_data = self._post_json(sib_url, sib_payload)
+                    if sib_data and sib_data.get("results"):
+                        for prod in sib_data["results"][0].get("results", []):
+                            if _product_matches_specific_version(prod, spec):
+                                sib_pid = _safe_int_pid(prod.get("productId"))
+                                if sib_pid is not None:
+                                    product_ids.add(sib_pid)
+
+            cache_entry = dict(spec)
+            cache_entry["product_ids"] = set(product_ids)
+            self._specific_version_cache[cache_key] = cache_entry
+            specs[slot_key] = spec
+
+        return specs
 
     def _post_json(self, url: str, payload: dict, timeout: float = 12.0) -> Optional[dict]:
         """Performs a POST request against TCGplayer internal MP APIs with retry on 429."""
@@ -217,35 +487,68 @@ class TCGplayerLotProvider:
         allow_mp: bool = False,
         english_only: bool = True,
         max_candidates: int = 20,
+        version_spec: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Discovers top active sellers offering the specified anchor card at a decent price.
+        When version_spec is provided for a specific printing, restricts discovery and
+        listing matching to that exact printing (including UB/SLD reskins) and finish.
         """
-        search_names = tcg_product_name_variants(
-            anchor_card_name,
-            include_treatments=True,
-            extra_aliases=UNIVERSES_WITHIN_ALIASES,
-        )
-        if not search_names:
-            clean_name = anchor_card_name.split(" // ")[0].strip()
-            search_names = [clean_name] if clean_name else []
-        if not search_names:
-            return []
+        is_specific = bool(version_spec and version_spec.get("is_specific"))
 
-        term_filter = {"sellerStatus": "Live", "channelId": 0}
+        term_filter: Dict[str, Any] = {"sellerStatus": "Live", "channelId": 0}
         if english_only:
             term_filter["language"] = ["English"]
+
+        if is_specific:
+            assert version_spec is not None
+            pids = sorted(version_spec.get("product_ids") or ())
+            if pids:
+                search_url = TCG_MP_SEARCH_URL
+                search_term: Dict[str, Any] = {
+                    "productLineName": ["magic"],
+                    "productTypeName": ["Cards"],
+                    "productId": pids,
+                }
+            else:
+                q_text = (version_spec.get("flavor_name") or anchor_card_name or "").strip()
+                if not q_text:
+                    return []
+                search_url = (
+                    "https://mp-search-api.tcgplayer.com/v1/search/request"
+                    f"?q={urllib.parse.quote_plus(q_text)}&isList=false"
+                )
+                search_term = {
+                    "productLineName": ["magic"],
+                    "productTypeName": ["Cards"],
+                }
+                accepted_sets = sorted(_accepted_tcg_set_codes(version_spec.get("set_code") or ""))
+                if accepted_sets:
+                    search_term["setCode"] = accepted_sets
+        else:
+            search_names = tcg_product_name_variants(
+                anchor_card_name,
+                include_treatments=True,
+                extra_aliases=UNIVERSES_WITHIN_ALIASES,
+            )
+            if not search_names:
+                clean_name = anchor_card_name.split(" // ")[0].strip()
+                search_names = [clean_name] if clean_name else []
+            if not search_names:
+                return []
+            search_url = TCG_MP_SEARCH_URL
+            search_term = {
+                "productLineName": ["magic"],
+                "productTypeName": ["Cards"],
+                "productName": search_names,
+            }
 
         payload = {
             "algorithm": "sales_dismax",
             "from": 0,
             "size": 50,
             "filters": {
-                "term": {
-                    "productLineName": ["magic"],
-                    "productTypeName": ["Cards"],
-                    "productName": search_names,
-                },
+                "term": search_term,
                 "range": {},
                 "match": {},
             },
@@ -262,32 +565,35 @@ class TCGplayerLotProvider:
             "sort": {"field": "price", "order": "asc"},
         }
 
-        data = self._post_json(TCG_MP_SEARCH_URL, payload)
+        data = self._post_json(search_url, payload)
         if not data or not data.get("results"):
             return []
 
-        products = [
-            p for p in data["results"][0].get("results", [])
-            if not is_reskin_tcg_product(p)
-        ]
+        raw_products = data["results"][0].get("results", [])
+        if is_specific:
+            assert version_spec is not None
+            products = [p for p in raw_products if _product_matches_specific_version(p, version_spec)]
+            effective_anchor_baseline = None
+        else:
+            products = [p for p in raw_products if not is_reskin_tcg_product(p)]
+            # Guard against a stale reskin-poisoned anchor_market_price (e.g. $67.58 Star Trek reskin)
+            # clamping regular non-reskin printings ($103+) down.
+            non_reskin_markets = []
+            for p in products:
+                try:
+                    mp = float(p.get("marketPrice") or 0.0)
+                    if mp > 0:
+                        non_reskin_markets.append(mp)
+                except (ValueError, TypeError):
+                    pass
+            effective_anchor_baseline = anchor_market_price
+            if non_reskin_markets and anchor_market_price and anchor_market_price > 0:
+                min_non_reskin_market = min(non_reskin_markets)
+                if anchor_market_price < min_non_reskin_market * 0.75:
+                    effective_anchor_baseline = min_non_reskin_market
+
         if not products:
             return []
-
-        # Guard against a stale reskin-poisoned anchor_market_price (e.g. $67.58 Star Trek reskin)
-        # clamping regular non-reskin printings ($103+) down.
-        non_reskin_markets = []
-        for p in products:
-            try:
-                mp = float(p.get("marketPrice") or 0.0)
-                if mp > 0:
-                    non_reskin_markets.append(mp)
-            except (ValueError, TypeError):
-                pass
-        effective_anchor_baseline = anchor_market_price
-        if non_reskin_markets and anchor_market_price and anchor_market_price > 0:
-            min_non_reskin_market = min(non_reskin_markets)
-            if anchor_market_price < min_non_reskin_market * 0.75:
-                effective_anchor_baseline = min_non_reskin_market
 
         candidates = []
         seen_sellers: Set[str] = set()
@@ -297,15 +603,16 @@ class TCGplayerLotProvider:
         for prod in products:
             prod_m_price = prod.get("marketPrice")
             p_id = prod.get("productId")
+            p_id_int = _safe_int_pid(p_id)
+            entry_pid = p_id_int if p_id_int is not None else p_id
             p_name = prod.get("productName")
             s_name = prod.get("setName")
 
             # Fetch active listings from dedicated product endpoint (capped across printings for speed),
             # falling back to the search payload's embedded preview listings for remaining printings.
             listings = []
-            if p_id is not None and deep_listing_fetches < max_deep_listing_fetches:
+            if p_id_int is not None and deep_listing_fetches < max_deep_listing_fetches:
                 try:
-                    p_id_int = int(p_id)
                     deep_listing_fetches += 1
                     l_payload = {
                         "filters": {
@@ -342,13 +649,20 @@ class TCGplayerLotProvider:
                 if not allow_mp and cond in ("Moderately Played", "Heavily Played", "Damaged"):
                     continue
 
+                if is_specific:
+                    assert version_spec is not None
+                    if not _listing_matches_finish(listing, prod, version_spec.get("finish", "any")):
+                        continue
+
                 price = float(listing.get("price", 0.0))
+                eval_market = (prod_m_price or anchor_market_price) if is_specific else prod_m_price
+                eval_baseline = None if is_specific else effective_anchor_baseline
                 qualifies, label, delta_pct = self.evaluate_listing_decent_price(
                     listing_price=price,
-                    market_price=prod_m_price,
+                    market_price=eval_market,
                     target_price=anchor_target_price,
                     tolerance_mode=tolerance_mode,
-                    baseline_cheapest_market=effective_anchor_baseline,
+                    baseline_cheapest_market=eval_baseline,
                 )
 
                 if qualifies:
@@ -361,7 +675,7 @@ class TCGplayerLotProvider:
                         "directSeller": bool(listing.get("directSeller")),
                         "goldSeller": bool(listing.get("goldSeller")),
                         "anchorListing": {
-                            "productId": p_id,
+                            "productId": entry_pid,
                             "productName": p_name,
                             "setName": s_name,
                             "price": price,
@@ -370,7 +684,7 @@ class TCGplayerLotProvider:
                             "printing": listing.get("printing", "Normal"),
                             "quantity": int(listing.get("quantity", 1)),
                             "marketPrice": prod_m_price,
-                            "baseMarketPrice": effective_anchor_baseline or prod_m_price,
+                            "baseMarketPrice": eval_market if is_specific else (effective_anchor_baseline or prod_m_price),
                             "priceLabel": label,
                             "deltaPct": delta_pct,
                         },
@@ -391,6 +705,7 @@ class TCGplayerLotProvider:
         allow_mp: bool = False,
         english_only: bool = True,
         max_total_candidates: int = 30,
+        version_specs: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Discovers active sellers for one or more anchor cards.
@@ -402,31 +717,28 @@ class TCGplayerLotProvider:
         if not anchor_items:
             return []
 
+        def _call_anchor_discover(it: Any, max_c: int) -> List[Dict[str, Any]]:
+            spec = (version_specs or {}).get(_item_slot_key(it))
+            kwargs: Dict[str, Any] = {
+                "anchor_card_name": getattr(it, "name", ""),
+                "anchor_target_price": getattr(it, "target_price", None),
+                "anchor_market_price": getattr(it, "market_price", None),
+                "tolerance_mode": tolerance_mode,
+                "allow_mp": allow_mp,
+                "english_only": english_only,
+                "max_candidates": max_c,
+            }
+            if spec is not None:
+                kwargs["version_spec"] = spec
+            return self._discover_sellers_for_anchor(**kwargs)
+
         if len(anchor_items) == 1:
-            anchor_item = anchor_items[0]
-            return self._discover_sellers_for_anchor(
-                anchor_card_name=getattr(anchor_item, "name", ""),
-                anchor_target_price=getattr(anchor_item, "target_price", None),
-                anchor_market_price=getattr(anchor_item, "market_price", None),
-                tolerance_mode=tolerance_mode,
-                allow_mp=allow_mp,
-                english_only=english_only,
-                max_candidates=25,
-            )
+            return _call_anchor_discover(anchor_items[0], 25)
 
         per_anchor_lists: List[List[Dict[str, Any]]] = []
         with ThreadPoolExecutor(max_workers=min(4, len(anchor_items))) as executor:
             futures = [
-                executor.submit(
-                    self._discover_sellers_for_anchor,
-                    anchor_card_name=getattr(it, "name", ""),
-                    anchor_target_price=getattr(it, "target_price", None),
-                    anchor_market_price=getattr(it, "market_price", None),
-                    tolerance_mode=tolerance_mode,
-                    allow_mp=allow_mp,
-                    english_only=english_only,
-                    max_candidates=50,
-                )
+                executor.submit(_call_anchor_discover, it, 50)
                 for it in anchor_items
             ]
             for f in as_completed(futures):
@@ -472,93 +784,129 @@ class TCGplayerLotProvider:
         candidate_card_names: List[str],
         seed_count: int = 8,
         english_only: bool = True,
+        specific_product_ids: Optional[List[int]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Samples candidate cards across the watchlist and finds sellers that frequently
         stock these cards at competitive prices.
         """
-        if not candidate_card_names:
+        if not candidate_card_names and not specific_product_ids:
             return []
 
-        # Select diverse seeds from the candidate names list
-        step = max(1, len(candidate_card_names) // seed_count)
-        seed_names = [candidate_card_names[i] for i in range(0, len(candidate_card_names), step)][:seed_count]
-        if not seed_names:
-            seed_names = candidate_card_names[:seed_count]
-
-        clean_seeds: List[str] = []
-        seen_seed_terms: Set[str] = set()
-        for name in seed_names:
-            for term in tcg_product_name_variants(
-                name,
-                include_treatments=True,
-                extra_aliases=UNIVERSES_WITHIN_ALIASES,
-            ):
-                if term not in seen_seed_terms:
-                    seen_seed_terms.add(term)
-                    clean_seeds.append(term)
-        term_filter = {"sellerStatus": "Live", "channelId": 0}
+        term_filter: Dict[str, Any] = {"sellerStatus": "Live", "channelId": 0}
         if english_only:
             term_filter["language"] = ["English"]
 
-        payload = {
-            "algorithm": "sales_dismax",
-            "from": 0,
-            "size": 50,
-            "filters": {
-                "term": {
-                    "productLineName": ["magic"],
-                    "productTypeName": ["Cards"],
-                    "productName": clean_seeds,
-                },
-                "range": {},
-                "match": {},
-            },
-            "listingSearch": {
-                "context": {"cart": {}},
-                "filters": {
-                    "term": term_filter,
-                    "range": {"quantity": {"gte": 1}},
-                    "exclude": {"channelExclusion": 0},
-                },
-            },
-            "context": {"cart": {}, "shippingCountry": "US"},
-            "settings": {"useFuzzySearch": False, "didYouMean": {}},
-            "sort": {"field": "price", "order": "asc"},
-        }
-
-        data = self._post_json(TCG_MP_SEARCH_URL, payload)
-        if not data or not data.get("results"):
-            return []
-
-        products = data["results"][0].get("results", [])
         seller_frequency: Dict[str, Dict[str, Any]] = {}
 
-        for prod in products:
-            if is_reskin_tcg_product(prod):
-                continue
-            for listing in prod.get("listings", []):
-                s_key = listing.get("sellerKey")
-                if not s_key:
+        def _accumulate_products(products: List[Dict[str, Any]], ignore_reskins: bool) -> None:
+            for prod in products:
+                if ignore_reskins and is_reskin_tcg_product(prod):
                     continue
-
-                if english_only:
-                    lang = listing.get("language", "English") or "English"
-                    lang_abbr = (listing.get("languageAbbreviation") or "EN").upper()
-                    if str(lang).strip().lower() != "english" or lang_abbr != "EN":
+                for listing in prod.get("listings", []):
+                    s_key = listing.get("sellerKey")
+                    if not s_key:
                         continue
 
-                if s_key not in seller_frequency:
-                    seller_frequency[s_key] = {
-                        "sellerKey": s_key,
-                        "sellerName": listing.get("sellerName", "TCGplayer Seller"),
-                        "sellerRating": listing.get("sellerRating", 100.0),
-                        "sellerSales": listing.get("sellerSales", "1000+"),
-                        "directSeller": bool(listing.get("directSeller")),
-                        "goldSeller": bool(listing.get("goldSeller")),
-                        "count": 0,
-                    }
-                seller_frequency[s_key]["count"] += 1
+                    if english_only:
+                        lang = listing.get("language", "English") or "English"
+                        lang_abbr = (listing.get("languageAbbreviation") or "EN").upper()
+                        if str(lang).strip().lower() != "english" or lang_abbr != "EN":
+                            continue
+
+                    if s_key not in seller_frequency:
+                        seller_frequency[s_key] = {
+                            "sellerKey": s_key,
+                            "sellerName": listing.get("sellerName", "TCGplayer Seller"),
+                            "sellerRating": listing.get("sellerRating", 100.0),
+                            "sellerSales": listing.get("sellerSales", "1000+"),
+                            "directSeller": bool(listing.get("directSeller")),
+                            "goldSeller": bool(listing.get("goldSeller")),
+                            "count": 0,
+                        }
+                    seller_frequency[s_key]["count"] += 1
+
+        if candidate_card_names:
+            # Select diverse seeds from the candidate names list
+            step = max(1, len(candidate_card_names) // seed_count)
+            seed_names = [candidate_card_names[i] for i in range(0, len(candidate_card_names), step)][:seed_count]
+            if not seed_names:
+                seed_names = candidate_card_names[:seed_count]
+
+            clean_seeds: List[str] = []
+            seen_seed_terms: Set[str] = set()
+            for name in seed_names:
+                for term in tcg_product_name_variants(
+                    name,
+                    include_treatments=True,
+                    extra_aliases=UNIVERSES_WITHIN_ALIASES,
+                ):
+                    if term not in seen_seed_terms:
+                        seen_seed_terms.add(term)
+                        clean_seeds.append(term)
+
+            if clean_seeds:
+                payload = {
+                    "algorithm": "sales_dismax",
+                    "from": 0,
+                    "size": 50,
+                    "filters": {
+                        "term": {
+                            "productLineName": ["magic"],
+                            "productTypeName": ["Cards"],
+                            "productName": clean_seeds,
+                        },
+                        "range": {},
+                        "match": {},
+                    },
+                    "listingSearch": {
+                        "context": {"cart": {}},
+                        "filters": {
+                            "term": term_filter,
+                            "range": {"quantity": {"gte": 1}},
+                            "exclude": {"channelExclusion": 0},
+                        },
+                    },
+                    "context": {"cart": {}, "shippingCountry": "US"},
+                    "settings": {"useFuzzySearch": False, "didYouMean": {}},
+                    "sort": {"field": "price", "order": "asc"},
+                }
+
+                data = self._post_json(TCG_MP_SEARCH_URL, payload)
+                if data and data.get("results"):
+                    _accumulate_products(data["results"][0].get("results", []), ignore_reskins=True)
+
+        if specific_product_ids:
+            pid_seeds = list(dict.fromkeys(p for p in specific_product_ids if p is not None))[:seed_count]
+            if pid_seeds:
+                pid_payload = {
+                    "algorithm": "sales_dismax",
+                    "from": 0,
+                    "size": 50,
+                    "filters": {
+                        "term": {
+                            "productLineName": ["magic"],
+                            "productTypeName": ["Cards"],
+                            "productId": pid_seeds,
+                        },
+                        "range": {},
+                        "match": {},
+                    },
+                    "listingSearch": {
+                        "context": {"cart": {}},
+                        "filters": {
+                            "term": term_filter,
+                            "range": {"quantity": {"gte": 1}},
+                            "exclude": {"channelExclusion": 0},
+                        },
+                    },
+                    "context": {"cart": {}, "shippingCountry": "US"},
+                    "settings": {"useFuzzySearch": False, "didYouMean": {}},
+                    "sort": {"field": "price", "order": "asc"},
+                }
+                pid_data = self._post_json(TCG_MP_SEARCH_URL, pid_payload)
+                if pid_data and pid_data.get("results"):
+                    _accumulate_products(pid_data["results"][0].get("results", []), ignore_reskins=False)
 
         # Sort sellers by frequency appearance
         sorted_sellers = sorted(seller_frequency.values(), key=lambda x: x["count"], reverse=True)
@@ -569,40 +917,26 @@ class TCGplayerLotProvider:
         seller_key: str,
         all_card_names: List[str],
         english_only: bool = True,
+        specific_product_ids: Optional[List[int]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Queries TCGplayer for all cards in all_card_names (including ASCII-folded names and
-        Borderless / Showcase / Extended Art suffixed products) stocked by this sellerKey.
-        Splits into chunks of 25 base cards and paginates through totalResults.
+        Borderless / Showcase / Extended Art suffixed products) and any specific_product_ids
+        stocked by this sellerKey.
+        Splits into chunks and paginates through totalResults.
         """
         all_products: List[Dict[str, Any]] = []
         seen_pids: Set[Any] = set()
         chunk_size = 25
+        pid_chunk_size = 50
         page_size = 50
         max_pages = 10
 
-        term_filter = {"sellerStatus": "Live", "channelId": 0, "sellerKey": [seller_key]}
+        term_filter: Dict[str, Any] = {"sellerStatus": "Live", "channelId": 0, "sellerKey": [seller_key]}
         if english_only:
             term_filter["language"] = ["English"]
 
-        for i in range(0, len(all_card_names), chunk_size):
-            chunk = all_card_names[i : i + chunk_size]
-            clean_chunk: List[str] = []
-            seen_terms: Set[str] = set()
-            for name in chunk:
-                if not name:
-                    continue
-                for term in tcg_product_name_variants(
-                    name,
-                    include_treatments=True,
-                    extra_aliases=UNIVERSES_WITHIN_ALIASES,
-                ):
-                    if term not in seen_terms:
-                        seen_terms.add(term)
-                        clean_chunk.append(term)
-            if not clean_chunk:
-                continue
-
+        def _query_paginated_term(filter_term: Dict[str, Any]) -> None:
             for page_idx in range(max_pages):
                 offset = page_idx * page_size
                 payload = {
@@ -610,11 +944,7 @@ class TCGplayerLotProvider:
                     "from": offset,
                     "size": page_size,
                     "filters": {
-                        "term": {
-                            "productLineName": ["magic"],
-                            "productTypeName": ["Cards"],
-                            "productName": clean_chunk,
-                        },
+                        "term": filter_term,
                         "range": {},
                         "match": {},
                     },
@@ -641,15 +971,54 @@ class TCGplayerLotProvider:
 
                 for prod in results:
                     pid = prod.get("productId")
-                    if pid is not None:
-                        if pid in seen_pids:
+                    pid_key = _safe_int_pid(pid)
+                    if pid_key is None:
+                        pid_key = pid
+                    if pid_key is not None:
+                        if pid_key in seen_pids:
                             continue
-                        seen_pids.add(pid)
+                        seen_pids.add(pid_key)
                     all_products.append(prod)
 
                 total_results = int(res0.get("totalResults") or 0)
                 if len(results) < page_size or (offset + len(results)) >= total_results:
                     break
+
+        for i in range(0, len(all_card_names), chunk_size):
+            chunk = all_card_names[i : i + chunk_size]
+            clean_chunk: List[str] = []
+            seen_terms: Set[str] = set()
+            for name in chunk:
+                if not name:
+                    continue
+                for term in tcg_product_name_variants(
+                    name,
+                    include_treatments=True,
+                    extra_aliases=UNIVERSES_WITHIN_ALIASES,
+                ):
+                    if term not in seen_terms:
+                        seen_terms.add(term)
+                        clean_chunk.append(term)
+            if not clean_chunk:
+                continue
+
+            _query_paginated_term({
+                "productLineName": ["magic"],
+                "productTypeName": ["Cards"],
+                "productName": clean_chunk,
+            })
+
+        if specific_product_ids:
+            clean_pids = list(dict.fromkeys(p for p in specific_product_ids if p is not None))
+            for i in range(0, len(clean_pids), pid_chunk_size):
+                pid_chunk = clean_pids[i : i + pid_chunk_size]
+                if not pid_chunk:
+                    continue
+                _query_paginated_term({
+                    "productLineName": ["magic"],
+                    "productTypeName": ["Cards"],
+                    "productId": pid_chunk,
+                })
 
         return all_products
 
@@ -742,7 +1111,8 @@ class TCGplayerLotProvider:
 
         # Resolve all requested anchor items (supports both single and multi-anchor inputs)
         anchor_items: List[Any] = []
-        anchor_norms: Set[str] = set()
+        anchor_slot_keys: Set[str] = set()
+        resolved_id_name_keys: Set[str] = set()
         if mode == "anchor_card":
             req_ids: List[int] = list(anchor_card_ids or [])
             if anchor_card_id is not None and anchor_card_id not in req_ids:
@@ -757,36 +1127,44 @@ class TCGplayerLotProvider:
             for it in watchlist_items:
                 nm = getattr(it, "name", "")
                 if nm:
-                    all_by_norm[card_identity_key(nm)] = it
+                    k = card_identity_key(nm)
+                    if k and (k not in all_by_norm or not _is_specific_version_item(it)):
+                        all_by_norm[k] = it
 
             for aid in req_ids:
                 it = item_by_id.get(aid)
                 if it:
-                    norm_a = card_identity_key(getattr(it, "name", ""))
-                    if norm_a and norm_a not in anchor_norms:
-                        anchor_norms.add(norm_a)
+                    sk = _item_slot_key(it)
+                    if sk not in anchor_slot_keys:
+                        anchor_slot_keys.add(sk)
                         anchor_items.append(it)
+                    nm_key = card_identity_key(getattr(it, "name", "") or "")
+                    if nm_key:
+                        resolved_id_name_keys.add(nm_key)
 
             for aname in req_names:
                 norm_a = card_identity_key(str(aname))
-                if norm_a and norm_a not in anchor_norms:
+                if norm_a and norm_a not in resolved_id_name_keys:
                     it = all_by_norm.get(norm_a)
                     if not it:
                         alias = UNIVERSES_WITHIN_ALIASES.get(norm_a)
                         if alias:
                             it = all_by_norm.get(card_identity_key(alias))
                     if it:
-                        it_key = card_identity_key(getattr(it, "name", "")) or norm_a
-                        if it_key not in anchor_norms:
-                            anchor_norms.add(it_key)
+                        sk = _item_slot_key(it)
+                        if sk not in anchor_slot_keys:
+                            anchor_slot_keys.add(sk)
                             anchor_items.append(it)
+                        resolved_id_name_keys.add(card_identity_key(getattr(it, "name", "") or "") or norm_a)
 
-        # Build fast lookup map for WatchlistItems by canonical identity key
-        item_by_name: Dict[str, Any] = {}
+        # Build fast lookup map for WatchlistItems keyed by unique slot_key
+        active_items: Dict[str, Any] = {}
         for item in watchlist_items:
             name = getattr(item, "name", "")
-            norm = card_identity_key(name) if name else ""
-            is_anchor_item = bool(norm and norm in anchor_norms)
+            if not name:
+                continue
+            sk = _item_slot_key(item)
+            is_anchor_item = sk in anchor_slot_keys
 
             if not is_anchor_item:
                 # Tag filter check
@@ -806,18 +1184,14 @@ class TCGplayerLotProvider:
                     if min_card_price is not None and ref_price < min_card_price:
                         continue
 
-            if name and norm:
-                item_by_name[norm] = item
+            active_items[sk] = item
 
-        # Ensure all resolved anchors are in item_by_name
+        # Ensure all resolved anchors are in active_items
         for a_it in anchor_items:
-            a_name = getattr(a_it, "name", "")
-            if a_name:
-                a_norm = card_identity_key(a_name)
-                if a_norm:
-                    item_by_name.setdefault(a_norm, a_it)
+            if getattr(a_it, "name", ""):
+                active_items.setdefault(_item_slot_key(a_it), a_it)
 
-        if not item_by_name:
+        if not active_items:
             return {
                 "success": True,
                 "sellers": [],
@@ -827,33 +1201,69 @@ class TCGplayerLotProvider:
                 "duration_seconds": round(time.time() - start_time, 2),
             }
 
-        all_names = [getattr(it, "name", "") for it in item_by_name.values()]
+        version_specs = self._resolve_specific_version_specs(list(active_items.values()))
+        any_version_slots_by_norm: Dict[str, str] = {}
+        query_card_names: List[str] = []
+        seen_query_names: Set[str] = set()
+
+        for sk, it in active_items.items():
+            nm = getattr(it, "name", "")
+            if not nm:
+                continue
+            spec = version_specs.get(sk)
+            if spec:
+                if not spec.get("product_ids"):
+                    q_nm = spec.get("flavor_name") or nm
+                    if q_nm and q_nm not in seen_query_names:
+                        seen_query_names.add(q_nm)
+                        query_card_names.append(q_nm)
+            else:
+                norm = card_identity_key(nm)
+                if norm:
+                    any_version_slots_by_norm[norm] = sk
+                if nm not in seen_query_names:
+                    seen_query_names.add(nm)
+                    query_card_names.append(nm)
+
+        specific_pids: List[int] = sorted({
+            pid
+            for spec in version_specs.values()
+            for pid in (spec.get("product_ids") or ())
+            if pid is not None
+        })
+        scanned_cards_count = len(active_items)
 
         # Step 1: Discover candidate sellers
         candidate_sellers: List[Dict[str, Any]] = []
 
         if mode == "anchor_card" and anchor_items:
-            candidate_sellers = self._discover_sellers_for_anchors(
-                anchor_items=anchor_items,
-                anchor_match_mode=anchor_match_mode,
-                tolerance_mode=price_tolerance_mode,
-                allow_mp=allow_mp,
-                english_only=english_only,
-            )
+            anchor_kwargs: Dict[str, Any] = {
+                "anchor_items": anchor_items,
+                "anchor_match_mode": anchor_match_mode,
+                "tolerance_mode": price_tolerance_mode,
+                "allow_mp": allow_mp,
+                "english_only": english_only,
+            }
+            if version_specs:
+                anchor_kwargs["version_specs"] = version_specs
+            candidate_sellers = self._discover_sellers_for_anchors(**anchor_kwargs)
         else:
             # Watchlist lot or dollar amount mode: discover sellers from candidate items
-            candidate_sellers = self._discover_sellers_for_watchlist(
-                candidate_card_names=all_names,
-                seed_count=10,
-                english_only=english_only,
-            )
+            disc_kwargs: Dict[str, Any] = {
+                "candidate_card_names": query_card_names,
+                "seed_count": 10,
+                "english_only": english_only,
+            }
+            if specific_pids:
+                disc_kwargs["specific_product_ids"] = specific_pids
+            candidate_sellers = self._discover_sellers_for_watchlist(**disc_kwargs)
 
         if not candidate_sellers:
             return {
                 "success": True,
                 "sellers": [],
                 "total_sellers_found": 0,
-                "scanned_cards_count": len(all_names),
+                "scanned_cards_count": scanned_cards_count,
                 "message": "No active sellers found stocking candidate watchlist cards at current filters.",
                 "duration_seconds": round(time.time() - start_time, 2),
             }
@@ -866,26 +1276,34 @@ class TCGplayerLotProvider:
             if not s_key:
                 return None
 
-            products = self._query_seller_watchlist_inventory(s_key, all_names, english_only=english_only)
+            inv_kwargs: Dict[str, Any] = {"english_only": english_only}
+            if specific_pids:
+                inv_kwargs["specific_product_ids"] = specific_pids
+            products = self._query_seller_watchlist_inventory(s_key, query_card_names, **inv_kwargs)
             if not products:
                 return None
 
-            # Group products by canonical card identity key (folding accents, stripping variant suffixes,
-            # and resolving Universes Within / parenthetical aliases)
-            products_by_card: Dict[str, List[dict]] = {}
+            # Group products by slot_key: specific-version slots match exact printings (including reskins);
+            # any-version slots match canonical card names while excluding reskins.
+            products_by_slot: Dict[str, List[dict]] = {}
             for prod in products:
+                prod_name = prod.get("productName", "")
+                for sk, spec in version_specs.items():
+                    if _product_matches_specific_version(prod, spec):
+                        products_by_slot.setdefault(sk, []).append(prod)
+
                 if is_reskin_tcg_product(prod):
                     continue
-                prod_name = prod.get("productName", "")
+
                 norm_name = card_identity_key(prod_name)
-                if norm_name and norm_name in item_by_name:
-                    products_by_card.setdefault(norm_name, []).append(prod)
+                if norm_name and norm_name in any_version_slots_by_norm:
+                    products_by_slot.setdefault(any_version_slots_by_norm[norm_name], []).append(prod)
                     continue
 
                 paren_alias = extract_parenthetical_alias(prod_name)
                 paren_key = card_identity_key(paren_alias) if paren_alias else ""
-                if paren_key and paren_key in item_by_name:
-                    products_by_card.setdefault(paren_key, []).append(prod)
+                if paren_key and paren_key in any_version_slots_by_norm:
+                    products_by_slot.setdefault(any_version_slots_by_norm[paren_key], []).append(prod)
                     continue
 
                 for cand_k in (norm_name, paren_key):
@@ -893,22 +1311,35 @@ class TCGplayerLotProvider:
                         continue
                     alias = UNIVERSES_WITHIN_ALIASES.get(cand_k)
                     alias_key = card_identity_key(alias) if alias else ""
-                    if alias_key and alias_key in item_by_name:
-                        products_by_card.setdefault(alias_key, []).append(prod)
+                    if alias_key and alias_key in any_version_slots_by_norm:
+                        products_by_slot.setdefault(any_version_slots_by_norm[alias_key], []).append(prod)
                         break
 
             qualifying_cards = []
             above_tolerance_cards = []
             shipping_estimates = []
 
-            for norm_name, prod_list in products_by_card.items():
-                w_item = item_by_name[norm_name]
+            # Process specific-version and anchor slots before any-version slots so duplicate
+            # watchlist entries for the same card name do not double-count the same productId.
+            ordered_slots = sorted(
+                products_by_slot.keys(),
+                key=lambda sk: (0 if sk in version_specs else 1, 0 if sk in anchor_slot_keys else 1),
+            )
+            claimed_specific_pids_by_norm: Dict[str, Set[int]] = {}
+
+            for slot_key in ordered_slots:
+                prod_list = products_by_slot[slot_key]
+                w_item = active_items[slot_key]
+                spec = version_specs.get(slot_key)
+                is_specific = bool(spec)
+                item_norm = card_identity_key(getattr(w_item, "name", "") or "")
+                desired_finish = spec["finish"] if spec else _normalize_finish(w_item)
                 t_price = getattr(w_item, "target_price", None)
 
                 # Determine the true baseline market price for ANY regular version of this card
-                baseline_market = getattr(w_item, "lowest_in_stock_price", None) or getattr(w_item, "market_price", None)
-                if not getattr(w_item, "is_any_version", True):
-                    baseline_market = getattr(w_item, "market_price", None) or baseline_market
+                baseline_market = None if is_specific else (
+                    getattr(w_item, "lowest_in_stock_price", None) or getattr(w_item, "market_price", None)
+                )
 
                 candidate_qualifying = []
                 candidate_above_tolerance = []
@@ -919,8 +1350,14 @@ class TCGplayerLotProvider:
                     clean_name = stripped_prod.split(" // ")[0].strip()
                     prod_m_price = prod.get("marketPrice")
                     p_id = prod.get("productId")
+                    p_id_int = _safe_int_pid(p_id)
+                    entry_pid = p_id_int if p_id_int is not None else p_id
                     s_name = prod.get("setName", "")
 
+                    if (not is_specific) and p_id_int is not None and p_id_int in claimed_specific_pids_by_norm.get(item_norm, set()):
+                        continue
+
+                    prod_matched_any = False
                     for l in prod.get("listings", []):
                         lang = l.get("language", "English") or "English"
                         lang_abbr = (l.get("languageAbbreviation") or "EN").upper()
@@ -931,42 +1368,64 @@ class TCGplayerLotProvider:
                         if not allow_mp and cond in ("Moderately Played", "Heavily Played", "Damaged"):
                             continue
 
+                        if is_specific:
+                            if not _listing_matches_finish(l, prod, desired_finish):
+                                continue
+                        elif desired_finish in ("foil", "etched"):
+                            if not _listing_matches_finish(l, prod, desired_finish):
+                                continue
+
                         price = float(l.get("price", 0.0))
                         if price <= 0:
                             continue
 
                         # Check max/min card price filters if specified in dollar mode (anchors bypass)
-                        is_anchor_card = norm_name in anchor_norms
+                        is_anchor_card = slot_key in anchor_slot_keys
                         if not is_anchor_card:
                             if max_card_price is not None and price > max_card_price:
                                 continue
                             if min_card_price is not None and price < min_card_price:
                                 continue
 
+                        prod_matched_any = True
                         ship = float(l.get("shippingPrice", 0.0) or l.get("sellerShippingPrice", 0.0) or 0.0)
                         shipping_estimates.append(ship)
 
-                        # Evaluate against baseline cheapest version of the card
+                        eval_market = (prod_m_price or getattr(w_item, "market_price", None)) if is_specific else prod_m_price
+                        eval_baseline = None if is_specific else baseline_market
+
                         qualifies, label, delta_pct = self.evaluate_listing_decent_price(
                             listing_price=price,
-                            market_price=prod_m_price,
+                            market_price=eval_market,
                             target_price=t_price,
                             tolerance_mode=price_tolerance_mode,
-                            baseline_cheapest_market=baseline_market,
+                            baseline_cheapest_market=eval_baseline,
                         )
 
                         # Identify if this specific printing is an expensive special treatment
-                        is_fancy = bool(prod_m_price and baseline_market and prod_m_price > baseline_market * 1.5)
+                        is_fancy = False if is_specific else bool(
+                            prod_m_price and baseline_market and prod_m_price > baseline_market * 1.5
+                        )
+                        entry_base_market = eval_market if is_specific else (baseline_market or prod_m_price)
 
                         card_entry = {
                             "id": getattr(w_item, "id", None),
                             "name": getattr(w_item, "name", prod_name),
+                            "productName": prod_name,
                             "cleanName": clean_name,
                             "setName": s_name,
-                            "productId": p_id,
+                            "setCode": str(prod.get("setCode") or (spec["set_code"] if spec else "")).upper(),
+                            "collectorNumber": str(
+                                (prod.get("customAttributes") or {}).get("number")
+                                or (spec["raw_collector_number"] if spec else "")
+                            ),
+                            "isSpecificVersion": is_specific,
+                            "flavorName": spec.get("flavor_name") if spec else None,
+                            "slotKey": slot_key,
+                            "productId": entry_pid,
                             "price": price,
                             "marketPrice": prod_m_price,
-                            "baseMarketPrice": baseline_market or prod_m_price,
+                            "baseMarketPrice": entry_base_market,
                             "isFancyTreatment": is_fancy,
                             "targetPrice": t_price,
                             "condition": cond,
@@ -981,7 +1440,7 @@ class TCGplayerLotProvider:
                             "priceLabel": label,
                             "deltaPct": delta_pct,
                             "isAnchor": is_anchor_card,
-                            "tcgplayerUrl": f"https://www.tcgplayer.com/product/{p_id}?seller={s_key}&page=1",
+                            "tcgplayerUrl": f"https://www.tcgplayer.com/product/{entry_pid}?seller={s_key}&page=1",
                             "storeSearchUrl": f"https://www.tcgplayer.com/search/magic/product?seller={s_key}&q={urllib.parse.quote_plus(clean_name)}&view=grid",
                         }
 
@@ -989,6 +1448,9 @@ class TCGplayerLotProvider:
                             candidate_qualifying.append(card_entry)
                         else:
                             candidate_above_tolerance.append(card_entry)
+
+                    if is_specific and prod_matched_any and p_id_int is not None and item_norm:
+                        claimed_specific_pids_by_norm.setdefault(item_norm, set()).add(p_id_int)
 
                 if candidate_qualifying:
                     # Select the lowest-priced qualifying printing (best value for user's money)
@@ -999,12 +1461,12 @@ class TCGplayerLotProvider:
 
             # If anchor card mode, verify anchor cards are present in qualifying cards
             matched_anchor_count = 0
-            if mode == "anchor_card" and anchor_norms:
-                qualifying_names = {card_identity_key(c["name"]) for c in qualifying_cards if c.get("name")}
-                matched_anchors = anchor_norms & qualifying_names
+            if mode == "anchor_card" and anchor_slot_keys:
+                qualifying_slots = {c.get("slotKey") for c in qualifying_cards if c.get("slotKey")}
+                matched_anchors = anchor_slot_keys & qualifying_slots
                 matched_anchor_count = len(matched_anchors)
                 if anchor_match_mode == "all":
-                    if not anchor_norms.issubset(qualifying_names):
+                    if not anchor_slot_keys.issubset(qualifying_slots):
                         return None
                 else:
                     if matched_anchor_count == 0:
@@ -1057,8 +1519,8 @@ class TCGplayerLotProvider:
 
                 # Primary presentation and purchase target becomes the optimized bundle
                 display_cards = b_cards
-                b_pids = {c.get("productId") for c in b_cards}
-                other_in_stock_cards = [c for c in qualifying_cards if c.get("productId") not in b_pids]
+                b_keys = {(c.get("slotKey"), c.get("productId")) for c in b_cards}
+                other_in_stock_cards = [c for c in qualifying_cards if (c.get("slotKey"), c.get("productId")) not in b_keys]
 
             # Compute financial totals against baseline market price for the displayed bundle/lot
             subtotal = sum(c["price"] for c in display_cards)
@@ -1142,7 +1604,7 @@ class TCGplayerLotProvider:
             "success": True,
             "sellers": qualifying_sellers,
             "total_sellers_found": len(qualifying_sellers),
-            "scanned_cards_count": len(all_names),
+            "scanned_cards_count": scanned_cards_count,
             "duration_seconds": elapsed,
             "mode": mode,
             "anchor_match_mode": anchor_match_mode if mode == "anchor_card" else None,

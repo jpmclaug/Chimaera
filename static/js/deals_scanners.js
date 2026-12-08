@@ -125,9 +125,12 @@ function addAnchorCardFromSelect() {
     const opt = select.selectedOptions[0];
     const name = opt?.dataset?.name || opt?.textContent?.trim() || "";
     const setCode = opt?.dataset?.set || "";
+    const collectorNumber = opt?.dataset?.collectorNumber || "";
+    const finish = opt?.dataset?.finish || "";
+    const flavor = opt?.dataset?.flavor || "";
 
     if (id && !selectedAnchorCards.some(c => c.id === id)) {
-        selectedAnchorCards.push({ id, name, setCode });
+        selectedAnchorCards.push({ id, name, setCode, collectorNumber, finish, flavor });
         renderSelectedAnchorCards();
     }
     select.value = "";
@@ -153,10 +156,18 @@ function renderSelectedAnchorCards() {
     }
 
     const chipsHtml = selectedAnchorCards.map(c => {
-        const setLabel = c.setCode ? ` <span class="text-[#94A3B8]">[${escapeHtml(c.setCode)}]</span>` : "";
+        const flavorLabel = c.flavor ? ` (${escapeHtml(c.flavor)})` : "";
+        const metaParts = [];
+        if (c.setCode && c.setCode.toUpperCase() !== "ANY") {
+            metaParts.push(`${c.setCode.toUpperCase()}${c.collectorNumber ? ` #${c.collectorNumber}` : ""}`);
+        }
+        if (c.finish && c.finish.toLowerCase() !== "any") {
+            metaParts.push(c.finish.toUpperCase());
+        }
+        const setLabel = metaParts.length > 0 ? ` <span class="text-[#94A3B8]">[${escapeHtml(metaParts.join(" • "))}]</span>` : "";
         return `
             <span class="inline-flex items-center gap-1.5 px-2 py-1 bg-[#00CED1]/15 border border-[#00CED1]/50 text-[#00CED1] text-[11px] font-mono font-bold">
-                <span>🎯 ${escapeHtml(c.name)}${setLabel}</span>
+                <span>🎯 ${escapeHtml(c.name)}${flavorLabel}${setLabel}</span>
                 <button type="button" onclick="removeAnchorCard(${c.id})" class="text-[#94A3B8] hover:text-white leading-none" title="Remove anchor">&times;</button>
             </span>
         `;
@@ -373,8 +384,12 @@ function renderSellerLotResults(data) {
                 </span>
             ` : "";
 
-            const tagBadge = card.tag ? `<span class="bg-[#9333EA]/20 text-[#C084FC] border border-[#9333EA]/40 text-[9px] px-1 py-0.2 uppercase font-bold">🏷️ ${card.tag}</span>` : "";
+            const tagBadge = card.tag ? `<span class="bg-[#9333EA]/20 text-[#C084FC] border border-[#9333EA]/40 text-[9px] px-1 py-0.2 uppercase font-bold">🏷️ ${escapeHtml(card.tag)}</span>` : "";
             const anchorBadge = card.isAnchor ? `<span class="bg-[#00CED1]/20 text-[#00CED1] border border-[#00CED1]/50 text-[9px] px-1 py-0.2 uppercase font-bold">🎯 ANCHOR</span>` : "";
+            const exactPrintBadge = card.isSpecificVersion
+                ? `<span class="bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/40 text-[9px] px-1 py-0.2 uppercase font-bold" title="Exact Printing Matched">${escapeHtml((card.setCode || "").toUpperCase())}${card.collectorNumber ? ` #${escapeHtml(card.collectorNumber)}` : ""}</span>`
+                : "";
+            const displayTitle = (card.isSpecificVersion && card.productName) ? card.productName : card.name;
 
             const baseMktText = card.baseMarketPrice ? `$${card.baseMarketPrice.toFixed(2)}` : "--";
             const deltaBadge = card.deltaPct !== null ? (
@@ -390,22 +405,23 @@ function renderSellerLotResults(data) {
             ` : "";
 
             const imgHtml = card.imageUri ? `
-                <img src="${toScryfallThumb(card.imageUri)}" alt="${card.name}" loading="lazy" decoding="async" class="w-8 h-11 object-cover border border-[#263245] bg-[#10141D] flex-shrink-0 cursor-pointer"
-                    onclick="openCardImageOverlay(this)" data-card-image="${card.imageUri}" data-card-name="${card.name}">
+                <img src="${toScryfallThumb(card.imageUri)}" alt="${escapeHtml(displayTitle)}" loading="lazy" decoding="async" class="w-8 h-11 object-cover border border-[#263245] bg-[#10141D] flex-shrink-0 cursor-pointer"
+                    onclick="openCardImageOverlay(this)" data-card-image="${card.imageUri}" data-card-name="${escapeHtml(displayTitle)}">
             ` : `<div class="w-8 h-11 border border-[#263245] bg-[#10141D] flex items-center justify-center text-[8px] text-[#64748B] flex-shrink-0">NO ART</div>`;
 
             cardsTableRows += `
                 <tr class="border-b border-[#263245]/60 hover:bg-[#161C28] transition font-mono text-xs">
                     <td class="p-2 w-10">${imgHtml}</td>
                     <td class="p-2 min-w-0">
-                        <div class="font-bold text-white truncate" title="${card.name}">${card.name}</div>
+                        <div class="font-bold text-white truncate" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</div>
                         <div class="text-[10px] text-[#94A3B8] truncate flex flex-wrap items-center gap-1 mt-0.5">
-                            <span>${card.setName || "Magic: The Gathering"}</span>
-                            <span class="text-[#00CED1]">&bull; ${card.condition}</span>
-                            <span>&bull; ${card.printing}</span>
-                            <span class="bg-[#00CED1]/15 text-[#00CED1] border border-[#00CED1]/30 text-[9px] px-1 py-0.2 uppercase font-bold" title="${card.language || 'English'}">
-                                ${card.languageAbbreviation || "EN"}
+                            <span>${escapeHtml(card.setName || "Magic: The Gathering")}</span>
+                            <span class="text-[#00CED1]">&bull; ${escapeHtml(card.condition)}</span>
+                            <span>&bull; ${escapeHtml(card.printing)}</span>
+                            <span class="bg-[#00CED1]/15 text-[#00CED1] border border-[#00CED1]/30 text-[9px] px-1 py-0.2 uppercase font-bold" title="${escapeHtml(card.language || 'English')}">
+                                ${escapeHtml(card.languageAbbreviation || "EN")}
                             </span>
+                            ${exactPrintBadge}
                             ${anchorBadge}
                             ${tagBadge}
                             ${binderBadge}
@@ -445,9 +461,14 @@ function renderSellerLotResults(data) {
                             <span class="text-[#64748B] text-[10px] group-open:rotate-180 transition-transform">&darr;</span>
                         </summary>
                         <div class="mt-2 space-y-1.5 pl-2 border-l border-[#00CED1]/40">
-                            ${(seller.otherInStockCards || []).map(c => `
+                            ${(seller.otherInStockCards || []).map(c => {
+                                const cTitle = (c.isSpecificVersion && c.productName) ? c.productName : c.name;
+                                const cPrintTag = c.isSpecificVersion && c.setCode
+                                    ? ` [${escapeHtml(c.setCode)}${c.collectorNumber ? ` #${escapeHtml(c.collectorNumber)}` : ""}]`
+                                    : "";
+                                return `
                                 <div class="flex items-center justify-between text-[11px] text-[#94A3B8]">
-                                    <span class="truncate">${c.name} (${c.condition}, ${c.printing})</span>
+                                    <span class="truncate">${escapeHtml(cTitle)}${cPrintTag} (${escapeHtml(c.condition)}, ${escapeHtml(c.printing)})</span>
                                     <div class="flex items-center space-x-2 whitespace-nowrap">
                                         <span class="text-white font-bold">$${c.price.toFixed(2)}</span>
                                         <span class="text-[#64748B] text-[10px]">(Base Mkt: $${c.baseMarketPrice ? c.baseMarketPrice.toFixed(2) : '--'})</span>
@@ -455,7 +476,8 @@ function renderSellerLotResults(data) {
                                         <a href="${c.tcgplayerUrl}" target="_blank" rel="noopener" class="text-[#FF3358] hover:underline text-[10px]">[Buy]</a>
                                     </div>
                                 </div>
-                            `).join("")}
+                                `;
+                            }).join("")}
                             ${seller.allCardsSearchUrl ? `
                                 <div class="pt-2">
                                     <a href="${seller.allCardsSearchUrl}" target="_blank" rel="noopener" class="text-xs text-[#00CED1] hover:underline font-bold">
@@ -485,9 +507,13 @@ function renderSellerLotResults(data) {
                                     ? ` <span class="text-[#F59E0B] text-[10px]">(+${c.deltaPct}%)</span>`
                                     : "";
                                 const anchorPill = c.isAnchor ? `<span class="text-[#00CED1] text-[9px] font-bold mr-1">[ANCHOR]</span>` : "";
+                                const cTitle = (c.isSpecificVersion && c.productName) ? c.productName : c.name;
+                                const cPrintTag = c.isSpecificVersion && c.setCode
+                                    ? ` [${escapeHtml(c.setCode)}${c.collectorNumber ? ` #${escapeHtml(c.collectorNumber)}` : ""}]`
+                                    : "";
                                 return `
                                 <div class="flex items-center justify-between gap-2 text-[11px] text-[#94A3B8]">
-                                    <span class="truncate">${anchorPill}${c.name} (${c.condition}, ${c.printing || "Normal"})</span>
+                                    <span class="truncate">${anchorPill}${escapeHtml(cTitle)}${cPrintTag} (${escapeHtml(c.condition)}, ${escapeHtml(c.printing || "Normal")})</span>
                                     <div class="flex items-center space-x-2 whitespace-nowrap">
                                         <span class="text-[#F59E0B] font-bold">$${c.price.toFixed(2)}</span>
                                         <span class="text-[#64748B] text-[10px]">(Base Mkt: $${c.baseMarketPrice ? c.baseMarketPrice.toFixed(2) : '--'}${deltaStr})</span>

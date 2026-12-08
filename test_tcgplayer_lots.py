@@ -4,7 +4,19 @@ from providers.tcgplayer_lots import TCGplayerLotProvider
 
 
 class DummyWatchlistItem:
-    def __init__(self, id, name, target_price=None, market_price=None, lowest_in_stock_price=None, tag=None, set_code="ANY"):
+    def __init__(
+        self,
+        id,
+        name,
+        target_price=None,
+        market_price=None,
+        lowest_in_stock_price=None,
+        tag=None,
+        set_code="ANY",
+        collector_number=None,
+        finish=None,
+        scryfall_id=None,
+    ):
         self.id = id
         self.name = name
         self.target_price = target_price
@@ -12,6 +24,9 @@ class DummyWatchlistItem:
         self.lowest_in_stock_price = lowest_in_stock_price
         self.tag = tag
         self.set_code = set_code
+        self.collector_number = collector_number
+        self.finish = finish
+        self.scryfall_id = scryfall_id
         self.image_uri = f"https://c1.scryfall.com/{name}.jpg"
         self.in_binder = False
         self.binder_count = 0
@@ -867,4 +882,479 @@ def test_scryfall_cheapest_price_excludes_reskins():
         assert res_with_reskin is not None
         assert res_with_reskin["price"] == 67.58
         assert "SDS" in res_with_reskin["condition"]
+
+
+def test_eddie_the_judge_specific_anchor_with_duplicate_any_version_bruvac():
+    """
+    Reproduces and verifies fix for:
+    Watchlist has BOTH Bruvac (Any Version, id=380) and Bruvac [SLD #2181] (Eddie the Judge, id=439).
+    Frontend passes anchor_card_ids=[439] and anchor_card_names=['Bruvac the Grandiloquent'].
+    - Seller A stocks Eddie the Judge Normal (656722) -> qualifies when finish='any' or 'nonfoil'.
+    - Seller B stocks Eddie the Judge Rainbow Foil (656723) -> qualifies when finish='any' or 'foil', rejected when 'nonfoil'.
+    - Seller C stocks only regular JMP/RVR Bruvac -> MUST BE REJECTED!
+    """
+    mock_sf = MagicMock()
+    mock_sf.get_card_by_id.return_value = {
+        "id": "27611498-176f-435a-91ad-f97e8c5d26de",
+        "name": "Bruvac the Grandiloquent",
+        "flavor_name": "Eddie the Judge",
+        "set": "sld",
+        "collector_number": "2181",
+        "tcgplayer_id": 656722,
+        "tcgplayer_etched_id": None,
+    }
+
+    eddie_normal = {
+        "productId": 656722.0,
+        "productName": "Eddie the Judge - Bruvac the Grandiloquent",
+        "setName": "Secret Lair Drop Series",
+        "setCode": "SLD",
+        "customAttributes": {"number": "2181"},
+        "marketPrice": 52.27,
+        "foilOnly": False,
+        "listings": [
+            {"sellerKey": "seller_a", "sellerName": "Eddie Normal Shop", "price": 49.00, "condition": "Near Mint", "printing": "Normal", "language": "English", "languageAbbreviation": "EN"}
+        ],
+    }
+    eddie_foil = {
+        "productId": 656723.0,
+        "productName": "Eddie the Judge - Bruvac the Grandiloquent (Rainbow Foil)",
+        "setName": "Secret Lair Drop Series",
+        "setCode": "SLD",
+        "customAttributes": {"number": "2181"},
+        "marketPrice": 52.72,
+        "foilOnly": True,
+        "listings": [
+            {"sellerKey": "seller_b", "sellerName": "Eddie Foil Shop", "price": 50.00, "condition": "Near Mint", "printing": "Foil", "language": "English", "languageAbbreviation": "EN"}
+        ],
+    }
+    regular_jmp = {
+        "productId": 216530.0,
+        "productName": "Bruvac the Grandiloquent",
+        "setName": "Jumpstart",
+        "setCode": "JMP",
+        "customAttributes": {"number": "10"},
+        "marketPrice": 40.56,
+        "foilOnly": False,
+        "listings": [
+            {"sellerKey": "seller_c", "sellerName": "Regular Bruvac Shop", "price": 39.00, "condition": "Near Mint", "printing": "Normal", "language": "English", "languageAbbreviation": "EN"}
+        ],
+    }
+    regular_rvr = {
+        "productId": 531010.0,
+        "productName": "Bruvac the Grandiloquent",
+        "setName": "Ravnica Remastered",
+        "setCode": "RVR",
+        "customAttributes": {"number": "35"},
+        "marketPrice": 44.03,
+        "foilOnly": False,
+        "listings": [
+            {"sellerKey": "seller_c", "sellerName": "Regular Bruvac Shop", "price": 42.00, "condition": "Near Mint", "printing": "Normal", "language": "English", "languageAbbreviation": "EN"}
+        ],
+    }
+    filler_cards = [
+        {"productId": 1001, "productName": "Sol Ring", "setName": "Commander", "marketPrice": 1.50, "listings": []},
+        {"productId": 1002, "productName": "Arcane Signet", "setName": "Commander", "marketPrice": 1.00, "listings": []},
+        {"productId": 1003, "productName": "Counterspell", "setName": "Dominaria", "marketPrice": 1.20, "listings": []},
+        {"productId": 1004, "productName": "Brainstorm", "setName": "Ice Age", "marketPrice": 1.00, "listings": []},
+    ]
+
+    def build_seller_fillers(s_key):
+        out = []
+        for f in filler_cards:
+            fc = dict(f)
+            fc["listings"] = [{"sellerKey": s_key, "price": f["marketPrice"], "condition": "Near Mint", "printing": "Normal", "language": "English", "languageAbbreviation": "EN"}]
+            out.append(fc)
+        return out
+
+    def fake_post(url, payload, timeout=12.0):
+        if "/product/656722/listings" in url:
+            return {"results": [{"results": eddie_normal["listings"]}]}
+        if "/product/656723/listings" in url:
+            return {"results": [{"results": eddie_foil["listings"]}]}
+
+        term = payload.get("filters", {}).get("term", {})
+        lterm = payload.get("listingSearch", {}).get("filters", {}).get("term", {})
+        seller_keys = lterm.get("sellerKey") or []
+
+        # Sibling finish discovery query (?q=Eddie+the+Judge + setCode=['SLD'])
+        if "Eddie" in url and term.get("setCode") == ["SLD"]:
+            return {"results": [{"totalResults": 3, "results": [eddie_normal, eddie_foil, regular_rvr]}]}
+
+        # Seller-specific inventory queries
+        if seller_keys == ["seller_a"]:
+            if "productId" in term:
+                return {"results": [{"totalResults": 1, "results": [eddie_normal]}]}
+            return {"results": [{"totalResults": 4, "results": build_seller_fillers("seller_a")}]}
+        if seller_keys == ["seller_b"]:
+            if "productId" in term:
+                return {"results": [{"totalResults": 1, "results": [eddie_foil]}]}
+            return {"results": [{"totalResults": 4, "results": build_seller_fillers("seller_b")}]}
+        if seller_keys == ["seller_c"]:
+            if "productId" in term:
+                return {"results": [{"totalResults": 0, "results": []}]}
+            return {"results": [{"totalResults": 6, "results": [regular_jmp, regular_rvr] + build_seller_fillers("seller_c")}]}
+
+        # Anchor discovery query by productId
+        if "productId" in term:
+            pids = set(term["productId"])
+            # Ensure productId and productName are never combined
+            assert "productName" not in term
+            res_prods = []
+            if 656722 in pids:
+                res_prods.append(eddie_normal)
+            if 656723 in pids:
+                res_prods.append(eddie_foil)
+            return {"results": [{"totalResults": len(res_prods), "results": res_prods}]}
+
+        return {"results": [{"totalResults": 0, "results": []}]}
+
+    def run_for_finish(eddie_finish):
+        provider = TCGplayerLotProvider(scryfall_provider=mock_sf)
+        watchlist = [
+            DummyWatchlistItem(380, "Bruvac the Grandiloquent", market_price=40.56, set_code=None, finish="any"),
+            DummyWatchlistItem(
+                439,
+                "Bruvac the Grandiloquent",
+                market_price=52.27,
+                set_code="SLD",
+                collector_number="2181",
+                finish=eddie_finish,
+                scryfall_id="27611498-176f-435a-91ad-f97e8c5d26de",
+            ),
+            DummyWatchlistItem(1, "Sol Ring", market_price=1.50),
+            DummyWatchlistItem(2, "Arcane Signet", market_price=1.00),
+            DummyWatchlistItem(3, "Counterspell", market_price=1.20),
+            DummyWatchlistItem(4, "Brainstorm", market_price=1.00),
+        ]
+        with patch.object(provider, "_post_json", side_effect=fake_post):
+            return provider.find_seller_lots(
+                watchlist_items=watchlist,
+                mode="anchor_card",
+                anchor_card_ids=[439],
+                anchor_card_names=["Bruvac the Grandiloquent"],
+                min_cards=5,
+                price_tolerance_mode="decent_10",
+            )
+
+    # finish='any': both Seller A (Normal) and Seller B (Rainbow Foil) qualify; Seller C (regular Bruvac) rejected
+    res_any = run_for_finish("any")
+    assert res_any["success"] is True
+    assert {s["sellerKey"] for s in res_any["sellers"]} == {"seller_a", "seller_b"}
+    for seller in res_any["sellers"]:
+        anchors = [c for c in seller["cards"] if c["isAnchor"]]
+        assert len(anchors) == 1
+        assert anchors[0]["id"] == 439
+        assert anchors[0]["isSpecificVersion"] is True
+        assert anchors[0]["productId"] in (656722, 656723)
+        assert "Eddie the Judge" in anchors[0]["productName"]
+
+    # finish='foil': only Seller B qualifies
+    res_foil = run_for_finish("foil")
+    assert {s["sellerKey"] for s in res_foil["sellers"]} == {"seller_b"}
+    assert res_foil["sellers"][0]["cards"][0]["productId"] == 656723
+
+    # finish='nonfoil': only Seller A qualifies
+    res_nonfoil = run_for_finish("nonfoil")
+    assert {s["sellerKey"] for s in res_nonfoil["sellers"]} == {"seller_a"}
+    assert res_nonfoil["sellers"][0]["cards"][0]["productId"] == 656722
+
+
+def test_specific_non_reskin_printing_and_multiple_printings_of_same_card():
+    """
+    Watchlist has Sheoldred [DMU #290] (Showcase, 282740) and Sheoldred [DMU #107] (Regular, 282800).
+    Searching with anchor DMU #290 must NOT match a seller with only DMU #107, and must match a seller with DMU #290.
+    """
+    mock_sf = MagicMock()
+    sf_by_id = {
+        "fc5be7df-16e0-494c-b960-19fd64d57b35": {
+            "id": "fc5be7df-16e0-494c-b960-19fd64d57b35",
+            "name": "Sheoldred, the Apocalypse",
+            "flavor_name": None,
+            "set": "dmu",
+            "collector_number": "290",
+            "tcgplayer_id": 282740,
+            "tcgplayer_etched_id": None,
+        },
+        "d67be074-cdd4-41d9-ac89-0a0456c4e4b2": {
+            "id": "d67be074-cdd4-41d9-ac89-0a0456c4e4b2",
+            "name": "Sheoldred, the Apocalypse",
+            "flavor_name": None,
+            "set": "dmu",
+            "collector_number": "107",
+            "tcgplayer_id": 282800,
+            "tcgplayer_etched_id": None,
+        },
+    }
+    mock_sf.get_card_by_id.side_effect = lambda sid: sf_by_id.get(sid)
+
+    provider = TCGplayerLotProvider(scryfall_provider=mock_sf)
+    watchlist = [
+        DummyWatchlistItem(420, "Sheoldred, the Apocalypse", market_price=106.09, set_code="DMU", collector_number="290", finish="any", scryfall_id="fc5be7df-16e0-494c-b960-19fd64d57b35"),
+        DummyWatchlistItem(421, "Sheoldred, the Apocalypse", market_price=106.30, set_code="DMU", collector_number="107", finish="any", scryfall_id="d67be074-cdd4-41d9-ac89-0a0456c4e4b2"),
+        DummyWatchlistItem(1, "Sol Ring", market_price=1.50),
+        DummyWatchlistItem(2, "Arcane Signet", market_price=1.00),
+        DummyWatchlistItem(3, "Counterspell", market_price=1.20),
+    ]
+
+    dmu_290 = {
+        "productId": 282740,
+        "productName": "Sheoldred, the Apocalypse (Showcase)",
+        "setName": "Dominaria United",
+        "setCode": "DMU",
+        "customAttributes": {"number": "290"},
+        "marketPrice": 106.09,
+        "listings": [{"sellerKey": "showcase_shop", "sellerName": "Showcase Shop", "price": 100.00, "condition": "Near Mint", "printing": "Normal", "language": "English", "languageAbbreviation": "EN"}],
+    }
+    dmu_107 = {
+        "productId": 282800,
+        "productName": "Sheoldred, the Apocalypse",
+        "setName": "Dominaria United",
+        "setCode": "DMU",
+        "customAttributes": {"number": "107"},
+        "marketPrice": 106.30,
+        "listings": [{"sellerKey": "reg_shop", "sellerName": "Regular Shop", "price": 99.00, "condition": "Near Mint", "printing": "Normal", "language": "English", "languageAbbreviation": "EN"}],
+    }
+
+    def seller_fillers(s_key):
+        return [
+            {"productId": 1001, "productName": "Sol Ring", "marketPrice": 1.50, "listings": [{"sellerKey": s_key, "price": 1.40, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"}]},
+            {"productId": 1002, "productName": "Arcane Signet", "marketPrice": 1.00, "listings": [{"sellerKey": s_key, "price": 0.90, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"}]},
+            {"productId": 1003, "productName": "Counterspell", "marketPrice": 1.20, "listings": [{"sellerKey": s_key, "price": 1.10, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"}]},
+        ]
+
+    def fake_post(url, payload, timeout=12.0):
+        if "/product/282740/listings" in url:
+            return {"results": [{"results": dmu_290["listings"]}]}
+        if "/product/282800/listings" in url:
+            return {"results": [{"results": dmu_107["listings"]}]}
+
+        term = payload.get("filters", {}).get("term", {})
+        lterm = payload.get("listingSearch", {}).get("filters", {}).get("term", {})
+        skeys = lterm.get("sellerKey") or []
+
+        if skeys == ["showcase_shop"]:
+            if "productId" in term:
+                return {"results": [{"totalResults": 1, "results": [dmu_290]}]}
+            return {"results": [{"totalResults": 3, "results": seller_fillers("showcase_shop")}]}
+        if skeys == ["reg_shop"]:
+            if "productId" in term:
+                return {"results": [{"totalResults": 1, "results": [dmu_107]}]}
+            return {"results": [{"totalResults": 3, "results": seller_fillers("reg_shop")}]}
+
+        if "productId" in term:
+            return {"results": [{"totalResults": 1, "results": [dmu_290]}]}
+        return {"results": [{"totalResults": 0, "results": []}]}
+
+    with patch.object(provider, "_post_json", side_effect=fake_post):
+        res = provider.find_seller_lots(
+            watchlist_items=watchlist,
+            mode="anchor_card",
+            anchor_card_ids=[420],
+            anchor_card_names=["Sheoldred, the Apocalypse"],
+            min_cards=4,
+        )
+
+    assert res["success"] is True
+    assert res["total_sellers_found"] == 1
+    assert res["sellers"][0]["sellerKey"] == "showcase_shop"
+    anchor_card = [c for c in res["sellers"][0]["cards"] if c["isAnchor"]][0]
+    assert anchor_card["id"] == 420
+    assert anchor_card["productId"] == 282740
+    assert anchor_card["collectorNumber"] == "290"
+
+
+def test_specific_version_finish_and_collector_number_filtering():
+    """
+    Shinka, the Bloodsoaked Keep [LTC #374] (Helm's Deep, finish='foil', tcgplayer_id=499325):
+    - Seller with Normal printing of 499325 is rejected.
+    - Seller with LTC #404 Surge Foil (499394) is rejected.
+    - Seller with Foil printing of 499325 qualifies.
+    """
+    mock_sf = MagicMock()
+    mock_sf.get_card_by_id.return_value = {
+        "id": "f6cd3fbc-908d-4653-a133-e35843a5ac65",
+        "name": "Shinka, the Bloodsoaked Keep",
+        "flavor_name": "Helm's Deep",
+        "set": "ltc",
+        "collector_number": "374",
+        "tcgplayer_id": 499325,
+        "tcgplayer_etched_id": None,
+    }
+    provider = TCGplayerLotProvider(scryfall_provider=mock_sf)
+    watchlist = [
+        DummyWatchlistItem(133, "Shinka, the Bloodsoaked Keep", market_price=28.34, set_code="LTC", collector_number="374", finish="foil", scryfall_id="f6cd3fbc-908d-4653-a133-e35843a5ac65"),
+        DummyWatchlistItem(1, "Sol Ring", market_price=1.50),
+        DummyWatchlistItem(2, "Arcane Signet", market_price=1.00),
+        DummyWatchlistItem(3, "Counterspell", market_price=1.20),
+    ]
+
+    shinka_374_normal_and_foil = {
+        "productId": 499325,
+        "productName": "Helm's Deep - Shinka, the Bloodsoaked Keep (Borderless)",
+        "setName": "Commander: The Lord of the Rings: Tales of Middle-earth",
+        "setCode": "LTC",
+        "customAttributes": {"number": "374"},
+        "marketPrice": 28.34,
+        "listings": [
+            {"sellerKey": "normal_only", "sellerName": "Normal Only", "price": 25.00, "condition": "Near Mint", "printing": "Normal", "language": "English", "languageAbbreviation": "EN"},
+            {"sellerKey": "foil_shop", "sellerName": "Foil Shop", "price": 29.00, "condition": "Near Mint", "printing": "Foil", "language": "English", "languageAbbreviation": "EN"},
+        ],
+    }
+    shinka_404_surge = {
+        "productId": 499394,
+        "productName": "Helm's Deep - Shinka, the Bloodsoaked Keep (Borderless) (Surge Foil)",
+        "setName": "Commander: The Lord of the Rings: Tales of Middle-earth",
+        "setCode": "LTC",
+        "customAttributes": {"number": "404"},
+        "marketPrice": 80.00,
+        "foilOnly": True,
+        "listings": [
+            {"sellerKey": "surge_shop", "sellerName": "Surge 404 Shop", "price": 75.00, "condition": "Near Mint", "printing": "Foil", "language": "English", "languageAbbreviation": "EN"},
+        ],
+    }
+
+    def seller_fillers(s_key):
+        return [
+            {"productId": 1001, "productName": "Sol Ring", "marketPrice": 1.50, "listings": [{"sellerKey": s_key, "price": 1.40, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"}]},
+            {"productId": 1002, "productName": "Arcane Signet", "marketPrice": 1.00, "listings": [{"sellerKey": s_key, "price": 0.90, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"}]},
+            {"productId": 1003, "productName": "Counterspell", "marketPrice": 1.20, "listings": [{"sellerKey": s_key, "price": 1.10, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"}]},
+        ]
+
+    def fake_post(url, payload, timeout=12.0):
+        if "/product/499325/listings" in url:
+            return {"results": [{"results": shinka_374_normal_and_foil["listings"]}]}
+        if "/product/499394/listings" in url:
+            return {"results": [{"results": shinka_404_surge["listings"]}]}
+
+        term = payload.get("filters", {}).get("term", {})
+        lterm = payload.get("listingSearch", {}).get("filters", {}).get("term", {})
+        skeys = lterm.get("sellerKey") or []
+
+        if "Helm" in url and term.get("setCode") == ["LTC"]:
+            return {"results": [{"totalResults": 2, "results": [shinka_374_normal_and_foil, shinka_404_surge]}]}
+
+        if skeys == ["foil_shop"]:
+            if "productId" in term:
+                return {"results": [{"totalResults": 1, "results": [shinka_374_normal_and_foil]}]}
+            return {"results": [{"totalResults": 3, "results": seller_fillers("foil_shop")}]}
+        if skeys == ["normal_only"]:
+            if "productId" in term:
+                return {"results": [{"totalResults": 1, "results": [shinka_374_normal_and_foil]}]}
+            return {"results": [{"totalResults": 3, "results": seller_fillers("normal_only")}]}
+        if skeys == ["surge_shop"]:
+            if "productId" in term:
+                return {"results": [{"totalResults": 1, "results": [shinka_404_surge]}]}
+            return {"results": [{"totalResults": 3, "results": seller_fillers("surge_shop")}]}
+
+        if "productId" in term:
+            return {"results": [{"totalResults": 1, "results": [shinka_374_normal_and_foil]}]}
+        return {"results": [{"totalResults": 0, "results": []}]}
+
+    with patch.object(provider, "_post_json", side_effect=fake_post):
+        res = provider.find_seller_lots(
+            watchlist_items=watchlist,
+            mode="anchor_card",
+            anchor_card_ids=[133],
+            min_cards=4,
+        )
+
+    assert res["success"] is True
+    assert {s["sellerKey"] for s in res["sellers"]} == {"foil_shop"}
+    shinka = [c for c in res["sellers"][0]["cards"] if c["isAnchor"]][0]
+    assert shinka["productId"] == 499325
+    assert shinka["printing"] == "Foil"
+    assert shinka["collectorNumber"] == "374"
+
+
+def test_specific_version_in_lots_mode_queries_product_ids_and_preserves_any_version_reskin_filter():
+    """
+    In regular 'lots' mode (no anchor), specific-version items query by productId and match
+    their exact reskin printing (Eddie the Judge 656722), while any-version items (Sheoldred)
+    still exclude Star Trek reskins (706216) and match regular DMU printings (282800).
+    """
+    mock_sf = MagicMock()
+    mock_sf.get_card_by_id.return_value = {
+        "id": "27611498-176f-435a-91ad-f97e8c5d26de",
+        "name": "Bruvac the Grandiloquent",
+        "flavor_name": "Eddie the Judge",
+        "set": "sld",
+        "collector_number": "2181",
+        "tcgplayer_id": 656722,
+        "tcgplayer_etched_id": None,
+    }
+    provider = TCGplayerLotProvider(scryfall_provider=mock_sf)
+    watchlist = [
+        DummyWatchlistItem(439, "Bruvac the Grandiloquent", market_price=52.27, set_code="SLD", collector_number="2181", finish="any", scryfall_id="27611498-176f-435a-91ad-f97e8c5d26de"),
+        DummyWatchlistItem(10, "Sheoldred, the Apocalypse", market_price=104.31, set_code="ANY"),
+        DummyWatchlistItem(1, "Sol Ring", market_price=1.50),
+        DummyWatchlistItem(2, "Arcane Signet", market_price=1.00),
+        DummyWatchlistItem(3, "Counterspell", market_price=1.20),
+    ]
+
+    eddie_prod = {
+        "productId": 656722,
+        "productName": "Eddie the Judge - Bruvac the Grandiloquent",
+        "setName": "Secret Lair Drop Series",
+        "setCode": "SLD",
+        "customAttributes": {"number": "2181"},
+        "marketPrice": 52.27,
+        "listings": [{"sellerKey": "lot_shop", "sellerName": "Lot Shop", "price": 50.00, "condition": "Near Mint", "printing": "Normal", "language": "English", "languageAbbreviation": "EN"}],
+    }
+    sheoldred_reskin = {
+        "productId": 706216,
+        "productName": "Khan, Engineered Evil - Sheoldred, the Apocalypse (Borderless)",
+        "setName": "Star Trek: Stardates",
+        "setCode": "SDS",
+        "marketPrice": 67.97,
+        "listings": [{"sellerKey": "lot_shop", "sellerName": "Lot Shop", "price": 60.00, "condition": "Near Mint", "printing": "Normal", "language": "English", "languageAbbreviation": "EN"}],
+    }
+    sheoldred_dmu = {
+        "productId": 282800,
+        "productName": "Sheoldred, the Apocalypse",
+        "setName": "Dominaria United",
+        "setCode": "DMU",
+        "marketPrice": 104.31,
+        "listings": [{"sellerKey": "lot_shop", "sellerName": "Lot Shop", "price": 99.00, "condition": "Near Mint", "printing": "Normal", "language": "English", "languageAbbreviation": "EN"}],
+    }
+    fillers = [
+        {"productId": 1001, "productName": "Sol Ring", "marketPrice": 1.50, "listings": [{"sellerKey": "lot_shop", "sellerName": "Lot Shop", "price": 1.40, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"}]},
+        {"productId": 1002, "productName": "Arcane Signet", "marketPrice": 1.00, "listings": [{"sellerKey": "lot_shop", "sellerName": "Lot Shop", "price": 0.90, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"}]},
+        {"productId": 1003, "productName": "Counterspell", "marketPrice": 1.20, "listings": [{"sellerKey": "lot_shop", "sellerName": "Lot Shop", "price": 1.10, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"}]},
+    ]
+
+    seen_pid_queries = []
+
+    def fake_post(url, payload, timeout=12.0):
+        term = payload.get("filters", {}).get("term", {})
+        lterm = payload.get("listingSearch", {}).get("filters", {}).get("term", {})
+        skeys = lterm.get("sellerKey") or []
+
+        if "Eddie" in url and term.get("setCode") == ["SLD"]:
+            return {"results": [{"totalResults": 1, "results": [eddie_prod]}]}
+
+        if "productId" in term:
+            seen_pid_queries.append((tuple(term["productId"]), tuple(skeys)))
+            return {"results": [{"totalResults": 1, "results": [eddie_prod]}]}
+
+        if skeys == ["lot_shop"]:
+            return {"results": [{"totalResults": 5, "results": [sheoldred_reskin, sheoldred_dmu] + fillers}]}
+
+        return {"results": [{"totalResults": 3, "results": fillers}]}
+
+    with patch.object(provider, "_post_json", side_effect=fake_post):
+        res = provider.find_seller_lots(
+            watchlist_items=watchlist,
+            mode="lots",
+            min_cards=5,
+        )
+
+    assert res["success"] is True
+    assert res["total_sellers_found"] == 1
+    assert any(pids == (656722,) and sk == ("lot_shop",) for pids, sk in seen_pid_queries)
+    cards_by_id = {c["id"]: c for c in res["sellers"][0]["cards"]}
+    assert set(cards_by_id.keys()) == {439, 10, 1, 2, 3}
+    assert cards_by_id[439]["productId"] == 656722
+    assert cards_by_id[10]["productId"] == 282800
+
 

@@ -914,7 +914,7 @@ def create_app(test_config=None):
     inventory_manager = InventoryManager(scryfall_provider=scryfall_provider)
     upgrade_engine = DualTierUpgradeEngine(scryfall_provider=scryfall_provider)
     edhrec_provider = EDHRECProvider()
-    tcgplayer_lot_provider = TCGplayerLotProvider()
+    tcgplayer_lot_provider = TCGplayerLotProvider(scryfall_provider=scryfall_provider)
     tcgplayer_sealed_provider = TCGplayerSealedProvider()
     tcgplayer_seller_scanner = TCGplayerSellerScanner(
         lot_provider=tcgplayer_lot_provider,
@@ -2072,6 +2072,12 @@ def create_app(test_config=None):
         total_savings = sum(item.savings_amount for item in deal_items)
         user_tags = sorted(list({item.tag.strip() for item in all_items if item.tag and item.tag.strip()}))
         watchlist_dropdown_items = sorted(all_items, key=lambda x: (x.name or "").lower())
+        watchlist_flavor_names = {}
+        for _witem in watchlist_dropdown_items:
+            if _witem.scryfall_id:
+                _cached_sf = ScryfallProvider._id_cache.get(_witem.scryfall_id)
+                if isinstance(_cached_sf, dict) and _cached_sf.get("flavor_name"):
+                    watchlist_flavor_names[_witem.id] = _cached_sf.get("flavor_name")
         deals_items_json = [_serialize_watchlist_view_item(item) for item in deal_items]
         saved_tcg_sellers = [
             s.to_dict()
@@ -2089,6 +2095,7 @@ def create_app(test_config=None):
             total_savings=total_savings,
             user_tags=user_tags,
             all_watchlist_items=watchlist_dropdown_items,
+            watchlist_flavor_names=watchlist_flavor_names,
             sealed_rows=sealed_rows,
             sealed_opportunities_count=sealed_opportunities_count,
             trusted_shops=get_trusted_shops(),

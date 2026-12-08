@@ -493,8 +493,15 @@
                         class="flex-1 bg-[#161C28] border border-[#263245] text-xs text-white p-2 font-mono focus:border-[#00CED1]">
                         <option value="">-- ADD ANCHOR WATCHLIST CARD --</option>
                         {% for card in all_watchlist_items %}
-                        <option value="{{ card.id }}" data-name="{{ card.name|e }}" data-set="{{ (card.set_code or '')|e }}">
-                            {{ card.name }} {% if card.set_code %}[{{ card.set_code }}]{% endif %} {% if card.target_price %}(Target: ${{ "%.2f"|format(card.target_price) }}){% elif card.market_price %}(Market: ${{ "%.2f"|format(card.market_price) }}){% endif %}
+                        {% set _flavor = watchlist_flavor_names.get(card.id, '') if watchlist_flavor_names is defined else '' %}
+                        {% set _is_spec = card.set_code and card.set_code|upper != 'ANY' %}
+                        <option value="{{ card.id }}"
+                            data-name="{{ card.name|e }}"
+                            data-set="{{ (card.set_code or '')|e }}"
+                            data-collector-number="{{ (card.collector_number or '')|e }}"
+                            data-finish="{{ (card.finish or 'any')|e }}"
+                            data-flavor="{{ _flavor|e }}">
+                            {{ card.name }}{% if _flavor %} ({{ _flavor }}){% endif %} {% if _is_spec %}[{{ card.set_code|upper }}{% if card.collector_number %} #{{ card.collector_number }}{% endif %}]{% endif %}{% if card.finish and card.finish|lower != 'any' %} ({{ card.finish|upper }}){% endif %} {% if card.target_price %}(Target: ${{ "%.2f"|format(card.target_price) }}){% elif card.market_price %}(Market: ${{ "%.2f"|format(card.market_price) }}){% endif %}
                         </option>
                         {% endfor %}
                     </select>
