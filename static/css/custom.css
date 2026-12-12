@@ -799,6 +799,26 @@ input:focus, select:focus, textarea:focus {
     }
 }
 
+.scout-badge-staple {
+    background-color: rgba(56, 189, 248, 0.18);
+    color: #38BDF8;
+    border: 1px solid rgba(56, 189, 248, 0.45);
+}
+
+.scout-badge-creature {
+    background-color: rgba(251, 146, 60, 0.18);
+    color: #FB923C;
+    border: 1px solid rgba(251, 146, 60, 0.45);
+}
+
+.scout-text-staple {
+    color: #38BDF8;
+}
+
+.scout-text-creature {
+    color: #FB923C;
+}
+
 /* =========================================================================
    Upload Modal Mobile Scroll & Backdrop Utilities
    ========================================================================= */

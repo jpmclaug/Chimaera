@@ -34,6 +34,13 @@ from card_utils import (
 )
 from tcgplayer_parser import extract_parenthetical_alias
 
+from .scout_catalogs import (
+    COMMANDER_STAPLES,
+    COMMANDER_STAPLE_LOOKUP,
+    POPULAR_CREATURE_TYPES,
+    matches_creature_type,
+    normalize_creature_type,
+)
 from .sealed_matcher import match_sealed
 from .tcgplayer_lots import TCGplayerLotProvider, UNIVERSES_WITHIN_ALIASES
 from .tcgplayer_sealed import (
@@ -517,6 +524,10 @@ class TCGplayerSellerScanner:
         lte_market: Optional[float] = None,
         english_only: bool = True,
         sort_by_market: bool = True,
+        product_names: Optional[List[str]] = None,
+        match_filters: Optional[Dict[str, Any]] = None,
+        sort_field: str = "market-price",
+        sort_order: str = "desc",
     ) -> Dict[str, Any]:
         term_listing: Dict[str, Any] = {
             "sellerStatus": "Live",
@@ -535,17 +546,21 @@ class TCGplayerSellerScanner:
         if mkt_range:
             range_filters["marketPrice"] = mkt_range
 
+        term_filters: Dict[str, Any] = {
+            "productLineName": ["magic"],
+            "productTypeName": product_types,
+        }
+        if product_names:
+            term_filters["productName"] = list(product_names)
+
         return {
             "algorithm": "sales_dismax",
             "from": max(0, int(from_offset)),
             "size": max(1, min(50, int(size))),
             "filters": {
-                "term": {
-                    "productLineName": ["magic"],
-                    "productTypeName": product_types,
-                },
+                "term": term_filters,
                 "range": range_filters,
-                "match": {},
+                "match": dict(match_filters) if match_filters else {},
             },
             "listingSearch": {
                 "context": {"cart": {}},
@@ -557,7 +572,7 @@ class TCGplayerSellerScanner:
             },
             "context": {"cart": {}, "shippingCountry": "US"},
             "settings": {"useFuzzySearch": False, "didYouMean": {}},
-            "sort": {"field": "market-price", "order": "desc"} if sort_by_market else {},
+            "sort": {"field": sort_field, "order": sort_order} if sort_by_market else {},
         }
 
     def _probe_seller_key(self, seller_key: str) -> Optional[Dict[str, Any]]:
@@ -798,6 +813,8 @@ class TCGplayerSellerScanner:
         set_code = (prod.get("setCode") or "").strip().upper()
         rarity = (prod.get("rarityName") or "").strip()
         custom_attrs = prod.get("customAttributes") or {}
+        full_type = fix_mojibake(str(custom_attrs.get("fullType") or "")).replace("\xa0", " ").strip()
+        card_types = custom_attrs.get("cardType") if isinstance(custom_attrs.get("cardType"), list) else []
         description = custom_attrs.get("description") or ""
         detail_note = custom_attrs.get("detailNote") or ""
         release_date = custom_attrs.get("releaseDate") or ""
@@ -841,6 +858,8 @@ class TCGplayerSellerScanner:
                 "setCode": set_code,
                 "rarity": rarity,
                 "productType": product_type,
+                "fullType": full_type,
+                "cardTypes": card_types,
                 "isSealed": is_sealed,
                 "isPresale": is_presale,
                 "releaseDate": release_date,
@@ -1172,6 +1191,146 @@ class TCGplayerSellerScanner:
         }
 
     @staticmethod
+    def _passes_fair_price_check(row: Dict[str, Any]) -> bool:
+        """Accepts listings priced within +10% of market (or +$0.15 for sub-$1.50 cards)."""
+        price = float(row.get("price") or 0.0)
+        if price <= 0:
+            return False
+        mkt = row.get("marketPrice")
+        if mkt and mkt > 0:
+            ceiling = max(round(mkt * 1.10, 2), round(mkt + 0.15, 2))
+            return price <= ceiling
+        lowest = row.get("lowestPrice")
+        if lowest and lowest > 0:
+            ceiling = max(round(lowest * 1.15, 2), round(lowest + 0.15, 2))
+            return price <= ceiling
+        return False
+
+    def _fetch_seller_named_cards(
+        self,
+        seller_key: str,
+        card_names: List[str],
+        *,
+        english_only: bool = True,
+        deadline: Optional[float] = None,
+        chunk_size: int = 35,
+        max_pages_per_chunk: int = 4,
+    ) -> List[Dict[str, Any]]:
+        """Fetches active Cards from a seller matching any card name in `card_names`."""
+        clean_names = [str(n).strip() for n in card_names if str(n or "").strip()]
+        if not clean_names:
+            return []
+
+        raw_products: List[Dict[str, Any]] = []
+        seen_pids: Set[int] = set()
+        step = max(1, int(chunk_size))
+
+        for i in range(0, len(clean_names), step):
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            chunk = clean_names[i : i + step]
+            for page_idx in range(max(1, int(max_pages_per_chunk))):
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+                offset = page_idx * 50
+                payload = self._build_seller_search_payload(
+                    seller_key,
+                    ["Cards"],
+                    from_offset=offset,
+                    size=50,
+                    english_only=english_only,
+                    sort_by_market=True,
+                    product_names=chunk,
+                    sort_field="price",
+                    sort_order="asc",
+                )
+                data = self._post(TCG_MP_SEARCH_URL, payload)
+                if not data or not data.get("results"):
+                    break
+                res0 = data["results"][0]
+                page_items = res0.get("results") or []
+                if not page_items:
+                    break
+
+                for prod in page_items:
+                    raw_pid = prod.get("productId")
+                    try:
+                        pid = int(raw_pid) if raw_pid is not None else None
+                    except (ValueError, TypeError):
+                        pid = None
+                    if pid is None or pid in seen_pids:
+                        continue
+                    seen_pids.add(pid)
+                    raw_products.append(prod)
+
+                total_results = int(res0.get("totalResults") or 0)
+                if len(page_items) < 50 or (offset + len(page_items)) >= total_results:
+                    break
+
+        return raw_products
+
+    def _fetch_seller_creature_type_cards(
+        self,
+        seller_key: str,
+        creature_type: str,
+        *,
+        english_only: bool = True,
+        max_products: int = 300,
+        deadline: Optional[float] = None,
+    ) -> List[Dict[str, Any]]:
+        """Fetches active Cards from a seller matching `customAttributes.fullType` for `creature_type`."""
+        norm_type = normalize_creature_type(creature_type)
+        if not norm_type:
+            return []
+
+        raw_products: List[Dict[str, Any]] = []
+        seen_pids: Set[int] = set()
+        cap = max(1, int(max_products))
+        offset = 0
+
+        while offset <= 9950 and len(raw_products) < cap:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            payload = self._build_seller_search_payload(
+                seller_key,
+                ["Cards"],
+                from_offset=offset,
+                size=50,
+                english_only=english_only,
+                sort_by_market=True,
+                match_filters={"fullType": norm_type},
+                sort_field="market-price",
+                sort_order="desc",
+            )
+            data = self._post(TCG_MP_SEARCH_URL, payload)
+            if not data or not data.get("results"):
+                break
+            res0 = data["results"][0]
+            page_items = res0.get("results") or []
+            if not page_items:
+                break
+
+            for prod in page_items:
+                if len(raw_products) >= cap:
+                    break
+                raw_pid = prod.get("productId")
+                try:
+                    pid = int(raw_pid) if raw_pid is not None else None
+                except (ValueError, TypeError):
+                    pid = None
+                if pid is None or pid in seen_pids:
+                    continue
+                seen_pids.add(pid)
+                raw_products.append(prod)
+
+            total_results = int(res0.get("totalResults") or 0)
+            offset += len(page_items)
+            if len(page_items) < 50 or offset >= total_results:
+                break
+
+        return raw_products
+
+    @staticmethod
     def build_mass_entry_text(items: List[Dict[str, Any]]) -> str:
         """Formats selected single cards into TCGplayer Mass Entry lines ('1 Card Name')."""
         lines: List[str] = []
@@ -1221,6 +1380,8 @@ class TCGplayerSellerScanner:
         include_value = bool(opts.get("include_value", True))
         include_deck_upgrades = bool(opts.get("include_deck_upgrades", True))
         include_watchlist = bool(opts.get("include_watchlist", True))
+        include_commander_staples = bool(opts.get("include_commander_staples", False))
+        creature_type = normalize_creature_type(opts.get("creature_type"))
         exclude_owned = bool(opts.get("exclude_owned", True))
         english_only = bool(opts.get("english_only", True))
         force_refresh = bool(opts.get("force_refresh", False))
@@ -1258,22 +1419,39 @@ class TCGplayerSellerScanner:
                 if w_name:
                     cheap_watchlist_names.append(w_name)
 
-        cards_budget = time_budget_s * (0.78 if include_sealed else 0.95)
-        cards_inv = self.fetch_seller_inventory(
-            seller_key,
-            ["Cards"],
-            min_market=min_market,
-            max_products=max_products,
-            time_budget_s=cards_budget,
-            english_only=english_only,
-            force_refresh=force_refresh,
-            use_cache=use_cache,
-        )
-        card_rows = list(cards_inv["rows"])
-        if cards_inv.get("sellerMeta"):
-            for k, v in cards_inv["sellerMeta"].items():
-                if v or k not in seller:
-                    seller[k] = v
+        need_full_card_scan = include_watchlist or include_deck_upgrades or include_value
+        scan_deadline = time.monotonic() + time_budget_s
+        reserve_targeted_s = 6.0 if (include_commander_staples or creature_type) else 0.0
+
+        if need_full_card_scan:
+            cards_budget = time_budget_s * (0.78 if include_sealed else 0.95)
+            if reserve_targeted_s > 0:
+                cards_budget = max(10.0, cards_budget - reserve_targeted_s)
+            cards_inv = self.fetch_seller_inventory(
+                seller_key,
+                ["Cards"],
+                min_market=min_market,
+                max_products=max_products,
+                time_budget_s=cards_budget,
+                english_only=english_only,
+                force_refresh=force_refresh,
+                use_cache=use_cache,
+            )
+            card_rows = list(cards_inv["rows"])
+            if cards_inv.get("sellerMeta"):
+                for k, v in cards_inv["sellerMeta"].items():
+                    if v or k not in seller:
+                        seller[k] = v
+        else:
+            cards_inv = {
+                "rows": [],
+                "sellerMeta": None,
+                "totalInStore": seller.get("probeCardsTotal", 0),
+                "productsFetched": 0,
+                "partial": False,
+                "fromCache": False,
+            }
+            card_rows = []
 
         # Supplement with cheap watchlist singles (< min_market) so budget staples are still found
         seen_card_pids = {r["productId"] for r in card_rows}
@@ -1297,6 +1475,49 @@ class TCGplayerSellerScanner:
                     card_rows.extend(norm_rows)
             except Exception as err:
                 logger.debug("Cheap watchlist supplement error for seller %s: %s", seller_key, err)
+
+        def _ingest_targeted_products(raw_prods: List[Dict[str, Any]]) -> None:
+            for prod in raw_prods or []:
+                raw_pid = prod.get("productId")
+                try:
+                    pid = int(raw_pid)
+                except (ValueError, TypeError):
+                    continue
+                if pid in seen_card_pids:
+                    continue
+                seen_card_pids.add(pid)
+                norm_rows, sm = self._normalize_product_listings(prod, seller_key, english_only)
+                if sm:
+                    for k, v in sm.items():
+                        if v or k not in seller:
+                            seller[k] = v
+                card_rows.extend(norm_rows)
+
+        # Targeted Commander Staples fetch (captures sub-$1.00 staples like Sol Ring & Signets)
+        if include_commander_staples and time.monotonic() < scan_deadline:
+            try:
+                staple_prods = self._fetch_seller_named_cards(
+                    seller_key,
+                    list(COMMANDER_STAPLES.keys()),
+                    english_only=english_only,
+                    deadline=scan_deadline,
+                )
+                _ingest_targeted_products(staple_prods)
+            except Exception as err:
+                logger.debug("Commander staples fetch error for seller %s: %s", seller_key, err)
+
+        # Targeted Creature Type fetch
+        if creature_type and time.monotonic() < scan_deadline:
+            try:
+                ctype_prods = self._fetch_seller_creature_type_cards(
+                    seller_key,
+                    creature_type,
+                    english_only=english_only,
+                    deadline=scan_deadline,
+                )
+                _ingest_targeted_products(ctype_prods)
+            except Exception as err:
+                logger.debug("Creature type '%s' fetch error for seller %s: %s", creature_type, seller_key, err)
 
         best_tracked_by_canon: Dict[str, Dict[str, Any]] = {}
         pure_value_by_pid: Dict[int, Dict[str, Any]] = {}
@@ -1379,24 +1600,46 @@ class TCGplayerSellerScanner:
                         if eff_deck_mkt and eff_deck_mkt > 0 and row["price"] <= round(eff_deck_mkt * 1.10, 2):
                             deck_qualifies = True
 
-            # 3. Pure value pick match
-            value_qualifies = False
-            if include_value and val_eval["eligible"]:
-                if exclude_owned and is_owned:
-                    owned_excluded_count += 1
-                else:
-                    value_qualifies = True
+            # 3. Commander Staples match (not excluded by owned — staples are multi-deck; UI shows OWN badge)
+            staple_qualifies = False
+            staple_category = ""
+            if include_commander_staples and cond in allowed_conditions:
+                for k in keys:
+                    if k in COMMANDER_STAPLE_LOOKUP:
+                        _, staple_category = COMMANDER_STAPLE_LOOKUP[k]
+                        break
+                if staple_category and self._passes_fair_price_check(row):
+                    staple_qualifies = True
 
-            if not (wl_qualifies or deck_qualifies or value_qualifies):
-                if (matched_decks or val_eval["eligible"]) and exclude_owned and is_owned:
+            # 4. Creature Type match
+            creature_matched = bool(creature_type and matches_creature_type(row.get("fullType"), creature_type))
+            creature_qualifies = False
+            if creature_matched and cond in allowed_conditions and not (exclude_owned and is_owned):
+                if self._passes_fair_price_check(row):
+                    creature_qualifies = True
+
+            # 5. Pure value pick match
+            value_qualifies = False
+            if include_value and val_eval["eligible"] and not (exclude_owned and is_owned):
+                value_qualifies = True
+
+            if not (wl_qualifies or deck_qualifies or staple_qualifies or creature_qualifies or value_qualifies):
+                if (matched_decks or creature_matched or val_eval["eligible"]) and exclude_owned and is_owned:
                     owned_excluded_count += 1
                 continue
+
+            if (matched_decks or creature_matched or val_eval["eligible"]) and exclude_owned and is_owned and not (wl_qualifies or staple_qualifies):
+                owned_excluded_count += 1
 
             reasons: List[str] = []
             if wl_qualifies:
                 reasons.append("watchlist")
             if deck_qualifies:
                 reasons.append("deck_upgrade")
+            if creature_qualifies:
+                reasons.append("creature_type")
+            if staple_qualifies:
+                reasons.append("commander_staple")
             if value_qualifies:
                 reasons.append("value")
 
@@ -1409,6 +1652,7 @@ class TCGplayerSellerScanner:
                 "setName": row["setName"],
                 "setCode": row["setCode"],
                 "rarity": row["rarity"],
+                "fullType": row.get("fullType") or "",
                 "isSealed": False,
                 "price": row["price"],
                 "shippingPrice": row["shippingPrice"],
@@ -1436,18 +1680,30 @@ class TCGplayerSellerScanner:
                 "targetPrice": getattr(matched_wl, "target_price", None) if wl_qualifies else None,
                 "watchlistLabel": wl_label if wl_qualifies else "",
                 "decks": matched_decks if deck_qualifies else [],
+                "stapleCategory": staple_category if staple_qualifies else "",
+                "matchedCreatureType": creature_type if creature_qualifies else "",
             }
 
-            if wl_qualifies or deck_qualifies:
+            if wl_qualifies or deck_qualifies or creature_qualifies or staple_qualifies:
                 existing = best_tracked_by_canon.get(canon_id)
                 if existing is None:
                     best_tracked_by_canon[canon_id] = item_entry
                 else:
-                    # Prefer item with watchlist reason, then lower price
-                    new_prio = (1 if "watchlist" in reasons else 0, -item_entry["price"])
-                    old_prio = (1 if "watchlist" in existing["reasons"] else 0, -existing["price"])
+                    new_prio = (
+                        1 if "watchlist" in reasons else 0,
+                        1 if "deck_upgrade" in reasons else 0,
+                        1 if "creature_type" in reasons else 0,
+                        1 if "commander_staple" in reasons else 0,
+                        -item_entry["price"],
+                    )
+                    old_prio = (
+                        1 if "watchlist" in existing["reasons"] else 0,
+                        1 if "deck_upgrade" in existing["reasons"] else 0,
+                        1 if "creature_type" in existing["reasons"] else 0,
+                        1 if "commander_staple" in existing["reasons"] else 0,
+                        -existing["price"],
+                    )
                     if new_prio > old_prio:
-                        # Preserve any combined reasons/decks from the replaced entry
                         merged_reasons = list(dict.fromkeys(item_entry["reasons"] + existing["reasons"]))
                         item_entry["reasons"] = merged_reasons
                         if not item_entry["decks"] and existing["decks"]:
@@ -1456,11 +1712,23 @@ class TCGplayerSellerScanner:
                             item_entry["watchlistItemId"] = existing["watchlistItemId"]
                             item_entry["targetPrice"] = existing["targetPrice"]
                             item_entry["watchlistLabel"] = existing["watchlistLabel"]
+                        if not item_entry["stapleCategory"] and existing.get("stapleCategory"):
+                            item_entry["stapleCategory"] = existing["stapleCategory"]
+                        if not item_entry["matchedCreatureType"] and existing.get("matchedCreatureType"):
+                            item_entry["matchedCreatureType"] = existing["matchedCreatureType"]
+                        if not item_entry["fullType"] and existing.get("fullType"):
+                            item_entry["fullType"] = existing["fullType"]
                         best_tracked_by_canon[canon_id] = item_entry
                     else:
                         existing["reasons"] = list(dict.fromkeys(existing["reasons"] + item_entry["reasons"]))
                         if not existing["decks"] and item_entry["decks"]:
                             existing["decks"] = item_entry["decks"]
+                        if not existing.get("stapleCategory") and item_entry["stapleCategory"]:
+                            existing["stapleCategory"] = item_entry["stapleCategory"]
+                        if not existing.get("matchedCreatureType") and item_entry["matchedCreatureType"]:
+                            existing["matchedCreatureType"] = item_entry["matchedCreatureType"]
+                        if not existing.get("fullType") and item_entry["fullType"]:
+                            existing["fullType"] = item_entry["fullType"]
             else:
                 pid = row["productId"]
                 prev_pid = pure_value_by_pid.get(pid)
@@ -1469,6 +1737,8 @@ class TCGplayerSellerScanner:
 
         watchlist_hits: List[Dict[str, Any]] = []
         deck_upgrade_hits: List[Dict[str, Any]] = []
+        creature_type_picks: List[Dict[str, Any]] = []
+        commander_staples: List[Dict[str, Any]] = []
         value_picks: List[Dict[str, Any]] = []
 
         tracked_canons = set(best_tracked_by_canon.keys())
@@ -1479,6 +1749,12 @@ class TCGplayerSellerScanner:
             elif "deck_upgrade" in entry["reasons"] and include_deck_upgrades:
                 entry["primaryBucket"] = "deck_upgrade"
                 deck_upgrade_hits.append(entry)
+            elif "creature_type" in entry["reasons"] and creature_type:
+                entry["primaryBucket"] = "creature_type"
+                creature_type_picks.append(entry)
+            elif "commander_staple" in entry["reasons"] and include_commander_staples:
+                entry["primaryBucket"] = "commander_staple"
+                commander_staples.append(entry)
             elif "value" in entry["reasons"] and include_value:
                 entry["primaryBucket"] = "value"
                 value_picks.append(entry)
@@ -1500,8 +1776,15 @@ class TCGplayerSellerScanner:
             disc = float(item.get("discountPct") or 0.0)
             return (-(sav * weight), -disc, item["price"])
 
+        def _targeted_sort_key(item: Dict[str, Any]) -> Tuple[int, float, float, float]:
+            sav = float(item.get("savingsVsMarket") or 0.0)
+            disc = float(item.get("discountPct") or 0.0)
+            return (0 if sav > 0 else 1, -sav, -disc, item["price"])
+
         watchlist_hits.sort(key=lambda x: _sort_key(x, 1.5))
         deck_upgrade_hits.sort(key=lambda x: _sort_key(x, 1.3))
+        creature_type_picks.sort(key=_targeted_sort_key)
+        commander_staples.sort(key=_targeted_sort_key)
         value_picks.sort(key=lambda x: _sort_key(x, 1.0))
 
         # 4. Sealed picks scan
@@ -1634,10 +1917,11 @@ class TCGplayerSellerScanner:
                 )
             )
 
-        # Default recommended cart: watchlist + deck upgrades + watched sealed (or top 10 value picks)
+        # Default recommended cart: watchlist + deck upgrades + watched sealed (or creature/staples or top 10 value picks)
         default_singles = watchlist_hits + deck_upgrade_hits
         if not default_singles:
-            default_singles = value_picks[:10]
+            targeted_defaults = creature_type_picks + commander_staples
+            default_singles = targeted_defaults[:10] if targeted_defaults else value_picks[:10]
         default_sealed = [s for s in sealed_picks if s.get("isWatchedSealed")]
 
         ship_summary = self.estimate_combined_shipping(
@@ -1651,8 +1935,9 @@ class TCGplayerSellerScanner:
         )
         default_savings = round(default_market - ship_summary["landedTotal"], 2)
 
-        all_recs = watchlist_hits + deck_upgrade_hits + value_picks + sealed_picks
+        all_recs = watchlist_hits + deck_upgrade_hits + creature_type_picks + commander_staples + value_picks + sealed_picks
         best_single_sav = max((float(x.get("savingsVsMarket") or 0.0) for x in all_recs), default=0.0)
+        cards_scanned_count = cards_inv.get("productsFetched", 0) if need_full_card_scan else len(seen_card_pids)
 
         duration = round(time.time() - start_ts, 2)
         return {
@@ -1660,6 +1945,8 @@ class TCGplayerSellerScanner:
             "seller": seller,
             "watchlistHits": watchlist_hits,
             "deckUpgrades": deck_upgrade_hits,
+            "commanderStaples": commander_staples,
+            "creatureTypePicks": creature_type_picks,
             "valuePicks": value_picks,
             "sealedPicks": sealed_picks,
             "cartSummary": {
@@ -1677,6 +1964,8 @@ class TCGplayerSellerScanner:
             "summary": {
                 "watchlistCount": len(watchlist_hits),
                 "deckUpgradesCount": len(deck_upgrade_hits),
+                "commanderStaplesCount": len(commander_staples),
+                "creatureTypePicksCount": len(creature_type_picks),
                 "valuePicksCount": len(value_picks),
                 "sealedPicksCount": len(sealed_picks),
                 "totalRecommendations": len(all_recs),
@@ -1685,7 +1974,7 @@ class TCGplayerSellerScanner:
             },
             "storeStats": {
                 "totalCardsInStore": cards_inv.get("totalInStore", 0),
-                "cardsProductsScanned": cards_inv.get("productsFetched", 0),
+                "cardsProductsScanned": cards_scanned_count,
                 "totalSealedInStore": sealed_total_in_store,
                 "partial": bool(cards_inv.get("partial") or sealed_partial),
                 "fromCache": bool(cards_inv.get("fromCache")),
@@ -1700,6 +1989,8 @@ class TCGplayerSellerScanner:
                 "include_value": include_value,
                 "include_deck_upgrades": include_deck_upgrades,
                 "include_watchlist": include_watchlist,
+                "include_commander_staples": include_commander_staples,
+                "creature_type": creature_type,
                 "exclude_owned": exclude_owned,
                 "english_only": english_only,
             },

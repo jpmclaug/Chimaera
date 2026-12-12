@@ -851,6 +851,15 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "description": "Include cards matching cached Commander deck upgrade recommendations (default true).",
                     "default": True,
                 },
+                "include_commander_staples": {
+                    "type": "boolean",
+                    "description": "Include widely-played Commander staples (Sol Ring, Signets, Talismans, Counterspells, Ramp, Removal, Staple Lands) (default false).",
+                    "default": False,
+                },
+                "creature_type": {
+                    "type": "string",
+                    "description": "Optional MTG creature type to scout (e.g. 'Elf', 'Dragon', 'Sliver').",
+                },
                 "exclude_owned": {
                     "type": "boolean",
                     "description": "Exclude already-owned cards from deck upgrades and pure value picks (default true).",
@@ -3545,6 +3554,8 @@ def _execute_scan_tcgplayer_seller(user: User, args: dict[str, Any]) -> dict[str
         "include_value": bool(args.get("include_value", True)),
         "include_deck_upgrades": bool(args.get("include_deck_upgrades", True)),
         "include_watchlist": bool(args.get("include_watchlist", True)),
+        "include_commander_staples": bool(args.get("include_commander_staples", False)),
+        "creature_type": str(args.get("creature_type") or "").strip()[:40],
         "exclude_owned": bool(args.get("exclude_owned", True)),
         "allow_mp": bool(args.get("allow_mp", False)),
         "english_only": bool(args.get("english_only", True)),
@@ -3599,6 +3610,8 @@ def _execute_scan_tcgplayer_seller(user: User, args: dict[str, Any]) -> dict[str
         "limitPerBucket": limit_per_bucket,
         "watchlistHits": result["watchlistHits"][:limit_per_bucket],
         "deckUpgrades": result["deckUpgrades"][:limit_per_bucket],
+        "commanderStaples": result["commanderStaples"][:limit_per_bucket],
+        "creatureTypePicks": result["creatureTypePicks"][:limit_per_bucket],
         "valuePicks": result["valuePicks"][:limit_per_bucket],
         "sealedPicks": result["sealedPicks"][:limit_per_bucket],
     }

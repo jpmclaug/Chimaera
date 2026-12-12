@@ -97,7 +97,11 @@ def _make_tcg_product(
     rarity: str = "Rare",
     set_name: str = "Commander Masters",
     set_code: str = "CMM",
+    full_type: str = "",
 ):
+    custom_attrs = {"description": "• 30 Play Boosters" if sealed else ""}
+    if full_type:
+        custom_attrs["fullType"] = full_type
     return {
         "productId": pid,
         "productName": name,
@@ -112,7 +116,7 @@ def _make_tcg_product(
         "setName": set_name,
         "setCode": set_code,
         "rarityName": rarity,
-        "customAttributes": {"description": "• 30 Play Boosters" if sealed else ""},
+        "customAttributes": custom_attrs,
         "listings": [
             {
                 "listingId": pid * 100 + 1,
@@ -699,3 +703,219 @@ def test_combined_carts_matches_accented_dain_and_borderless_single(scanner):
     assert cart["singlesCount"] == 1
     assert cart["singleItems"][0]["name"] == "Dáin's Company"
     assert cart["singleItems"][0]["productName"] == "Dain's Company (Borderless)"
+
+
+def test_scout_catalogs_normalization_and_matching():
+    from providers.scout_catalogs import (
+        COMMANDER_STAPLES,
+        POPULAR_CREATURE_TYPES,
+        matches_creature_type,
+        normalize_creature_type,
+    )
+
+    assert normalize_creature_type("Elves") == "Elf"
+    assert normalize_creature_type("dwarves") == "Dwarf"
+    assert normalize_creature_type("WOLVES") == "Wolf"
+    assert normalize_creature_type("Time Lords") == "Time Lord"
+    assert normalize_creature_type("  dragons ") == "Dragon"
+    assert normalize_creature_type("   ") == ""
+    assert "Dragon" in POPULAR_CREATURE_TYPES
+
+    assert matches_creature_type("Legendary Creature — Elf Druid", "Elves") is True
+    assert matches_creature_type("Legendary Creature —\xa0Phyrexian Elf Warrior", "elf") is True
+    assert matches_creature_type("Creature Dragon", "Dragon") is True
+    assert matches_creature_type("Kindred Instant — Elf", "Elf") is True
+    assert matches_creature_type("Legendary Creature — Human // Creature — Werewolf", "Werewolves") is True
+    assert matches_creature_type("Basic Land — Forest", "Forest") is False
+    assert matches_creature_type("Creature — Dragon", "Self") is False
+    assert matches_creature_type("Creature — Human Wizard", "Elf") is False
+
+    for expected in ("Sol Ring", "Arcane Signet", "Azorius Signet", "Dimir Signet", "Counterspell", "Swords to Plowshares", "Command Tower"):
+        assert expected in COMMANDER_STAPLES
+    for banned in ("Dockside Extortionist", "Mana Crypt", "Jeweled Lotus", "Nadu, Winged Wisdom"):
+        assert banned not in COMMANDER_STAPLES
+
+
+def test_scan_seller_value_commander_staples_and_creature_type(scanner):
+    owned_map = {
+        "sol ring": 3,
+        "elvish archdruid": 1,
+    }
+
+    staple_prods = [
+        _make_tcg_product(201, "Sol Ring", market_price=1.50, price=1.20),
+        _make_tcg_product(202, "Arcane Signet", market_price=0.75, price=0.55),
+        _make_tcg_product(203, "Dimir Signet", market_price=0.45, price=0.35),
+        _make_tcg_product(204, "Counterspell", market_price=0.85, price=0.70),
+        _make_tcg_product(205, "Cultivate", market_price=0.60, price=2.50),  # overpriced -> filtered out
+    ]
+    elf_prods = [
+        _make_tcg_product(301, "Llanowar Elves", market_price=0.30, price=0.25, full_type="Creature — Elf Druid"),
+        _make_tcg_product(302, "Elvish Archdruid", market_price=1.20, price=0.95, full_type="Creature — Elf Druid"),
+        _make_tcg_product(303, "Ezuri, Renegade Leader", market_price=6.00, price=5.25, full_type="Legendary Creature —\xa0Elf Warrior"),
+        _make_tcg_product(304, "Shivan Dragon", market_price=1.00, price=0.50, full_type="Creature Dragon"),
+    ]
+
+    def fake_post(url, payload, timeout=12.0):
+        term = payload["filters"]["term"]
+        match = payload["filters"].get("match") or {}
+        if term.get("productName"):
+            wanted = set(term["productName"])
+            hits = [p for p in staple_prods + [elf_prods[0]] if p["productName"] in wanted]
+            return {"results": [{"totalResults": len(hits), "results": hits}]}
+        if match.get("fullType") == "Elf":
+            return {"results": [{"totalResults": len(elf_prods), "results": elf_prods}]}
+        return {"results": [{"totalResults": 0, "results": []}]}
+
+    with patch.object(scanner, "_post", side_effect=fake_post):
+        # Targeted-only scan (watchlist, deck upgrades, pure value, sealed disabled)
+        res = scanner.scan_seller_value(
+            {"sellerKey": "43d828c6", "sellerName": "Test LGS"},
+            owned_map=owned_map,
+            options={
+                "include_watchlist": False,
+                "include_deck_upgrades": False,
+                "include_value": False,
+                "include_sealed": False,
+                "include_commander_staples": True,
+                "creature_type": "Elves",
+                "exclude_owned": True,
+                "use_cache": False,
+            },
+        )
+
+    assert res["success"] is True
+    assert res["options"]["creature_type"] == "Elf"
+    assert res["options"]["include_commander_staples"] is True
+
+    # Llanowar Elves is both an Elf and a Commander staple -> deduplicated into creatureTypePicks with both reasons
+    creature_names = [c["cleanName"] for c in res["creatureTypePicks"]]
+    assert "Ezuri, Renegade Leader" in creature_names
+    assert "Llanowar Elves" in creature_names
+    assert "Elvish Archdruid" not in creature_names  # excluded as owned
+    assert "Shivan Dragon" not in creature_names     # not an Elf
+
+    llanowar = next(c for c in res["creatureTypePicks"] if c["cleanName"] == "Llanowar Elves")
+    assert set(llanowar["reasons"]) == {"creature_type", "commander_staple"}
+    assert llanowar["matchedCreatureType"] == "Elf"
+    assert llanowar["fullType"] == "Creature — Elf Druid"
+
+    staple_names = [c["cleanName"] for c in res["commanderStaples"]]
+    assert set(staple_names) == {"Sol Ring", "Arcane Signet", "Dimir Signet", "Counterspell"}
+    assert "Cultivate" not in staple_names  # overpriced
+    assert "Llanowar Elves" not in staple_names  # not duplicated across buckets
+
+    sol = next(c for c in res["commanderStaples"] if c["cleanName"] == "Sol Ring")
+    assert sol["inBinder"] is True
+    assert sol["ownedCount"] == 3
+    assert sol["stapleCategory"] == "Ramp"
+
+    assert res["summary"]["commanderStaplesCount"] == 4
+    assert res["summary"]["creatureTypePicksCount"] == 2
+    assert res["summary"]["ownedExcludedCount"] == 1
+
+    # exclude_owned=False includes Elvish Archdruid
+    with patch.object(scanner, "_post", side_effect=fake_post):
+        res_with_owned = scanner.scan_seller_value(
+            {"sellerKey": "43d828c6", "sellerName": "Test LGS"},
+            owned_map=owned_map,
+            options={
+                "include_watchlist": False,
+                "include_deck_upgrades": False,
+                "include_value": False,
+                "include_sealed": False,
+                "include_commander_staples": False,
+                "creature_type": "Elf",
+                "exclude_owned": False,
+                "use_cache": False,
+            },
+        )
+    assert "Elvish Archdruid" in [c["cleanName"] for c in res_with_owned["creatureTypePicks"]]
+
+
+def test_flask_mcp_and_ui_for_staples_creature_type_and_lot_handoff(app_client):
+    client, app, uid, _, api_token = app_client
+
+    r_deals = client.get("/deals")
+    assert r_deals.status_code == 200
+    html = r_deals.get_data(as_text=True)
+    assert 'id="scout-inc-staples"' in html
+    assert 'id="scout-creature-type"' in html
+    assert 'id="scout-creature-type-options"' in html
+    parser = _DivBalanceParser("deals-seller-scout-container")
+    parser.feed(html)
+    assert parser.found and parser.closed_cleanly
+
+    with open("static/js/deals_scanners.js", "r", encoding="utf-8") as fh:
+        deals_js = fh.read()
+    assert "scoutSellerFromLotFinder" in deals_js
+
+    with open("static/js/seller_scout.js", "r", encoding="utf-8") as fh:
+        scout_js = fh.read()
+    assert "openSellerInScout" in scout_js
+    assert "scoutSellerFromCombinedCart" in scout_js
+
+    staple_prod = _make_tcg_product(401, "Arcane Signet", market_price=0.80, price=0.60)
+    dragon_prod = _make_tcg_product(402, "Scourge of Valkas", market_price=3.00, price=2.20, full_type="Creature — Dragon")
+
+    def fake_post(url, payload, timeout=12.0):
+        term = payload["filters"]["term"]
+        match = payload["filters"].get("match") or {}
+        if term.get("productName"):
+            if "Arcane Signet" in term["productName"]:
+                return {"results": [{"totalResults": 1, "results": [staple_prod]}]}
+            return {"results": [{"totalResults": 0, "results": []}]}
+        if match.get("fullType") == "Dragon":
+            return {"results": [{"totalResults": 1, "results": [dragon_prod]}]}
+        if payload["listingSearch"]["filters"]["term"].get("sellerKey") == ["43d828c6"] and term.get("productTypeName") == ["Cards"]:
+            return {"results": [{"totalResults": 1, "results": [dragon_prod]}]}
+        return {"results": [{"totalResults": 0, "results": []}]}
+
+    scanner_inst = app.tcgplayer_seller_scanner
+    with patch.object(scanner_inst, "_post", side_effect=fake_post):
+        resp = client.post(
+            "/api/tcgplayer/seller/value-scan",
+            json={
+                "seller": "43d828c6",
+                "include_watchlist": False,
+                "include_deck_upgrades": False,
+                "include_value": False,
+                "include_sealed": False,
+                "include_commander_staples": True,
+                "creature_type": "Dragons",
+            },
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["options"]["creature_type"] == "Dragon"
+        assert data["summary"]["commanderStaplesCount"] == 1
+        assert data["summary"]["creatureTypePicksCount"] == 1
+        assert data["commanderStaples"][0]["cleanName"] == "Arcane Signet"
+        assert data["creatureTypePicks"][0]["cleanName"] == "Scourge of Valkas"
+
+        mcp_resp = client.post(
+            f"/mcp?token={api_token}",
+            json={
+                "jsonrpc": "2.0",
+                "id": "call-scout-targeted",
+                "method": "tools/call",
+                "params": {
+                    "name": "scan_tcgplayer_seller",
+                    "arguments": {
+                        "seller": "43d828c6",
+                        "include_watchlist": False,
+                        "include_deck_upgrades": False,
+                        "include_value": False,
+                        "include_sealed": False,
+                        "include_commander_staples": True,
+                        "creature_type": "Dragon",
+                    },
+                },
+            },
+        )
+        assert mcp_resp.status_code == 200
+        mcp_payload = json.loads(mcp_resp.get_json()["result"]["content"][0]["text"])
+        assert mcp_payload["summary"]["commanderStaplesCount"] == 1
+        assert mcp_payload["summary"]["creatureTypePicksCount"] == 1
+        assert mcp_payload["commanderStaples"][0]["cleanName"] == "Arcane Signet"
+        assert mcp_payload["creatureTypePicks"][0]["cleanName"] == "Scourge of Valkas"

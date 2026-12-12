@@ -11,6 +11,8 @@ let selectedScoutKeys = new Set();
 const scoutBucketCollapsed = {
     watchlist: false,
     deck_upgrade: false,
+    creature_type: false,
+    commander_staple: false,
     value: false,
     sealed: false,
 };
@@ -62,6 +64,57 @@ function initSellerScout() {
             }
         });
     }
+
+    const creatureInput = document.getElementById("scout-creature-type");
+    if (creatureInput) {
+        creatureInput.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+                e.preventDefault();
+                runSellerValueScan(false);
+            }
+        });
+    }
+}
+
+function clearScoutCreatureType() {
+    const el = document.getElementById("scout-creature-type");
+    if (el) {
+        el.value = "";
+        el.focus();
+    }
+}
+
+function openSellerInScout(sellerKey, sellerName, defaultNote, autoRun) {
+    if (!sellerKey) return;
+    if (typeof switchDealsSection === "function") {
+        switchDealsSection("scout");
+    }
+    setScoutSubmode("value_scan");
+
+    const inp = document.getElementById("scout-seller-input");
+    if (inp) inp.value = sellerKey;
+
+    const noteEl = document.getElementById("scout-seller-note");
+    if (noteEl && defaultNote && !noteEl.value.trim()) {
+        noteEl.value = defaultNote;
+    }
+
+    const scoutContainer = document.getElementById("deals-seller-scout-container");
+    if (scoutContainer && typeof scoutContainer.scrollIntoView === "function") {
+        scoutContainer.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    _scoutToast(`Scouting ${sellerName || sellerKey}...`, "info");
+    if (autoRun !== false) {
+        runSellerValueScan(false);
+    }
+}
+
+function scoutSellerFromCombinedCart(cartIndex) {
+    const carts = (currentCombinedCartsResult && currentCombinedCartsResult.carts) || [];
+    const cart = carts[cartIndex];
+    if (!cart || !cart.sellerKey) return;
+    openSellerInScout(cart.sellerKey, cart.sellerName, "Combined Carts", true);
 }
 
 function setScoutSubmode(mode) {
@@ -214,6 +267,7 @@ async function runSellerValueScan(forceRefresh) {
     if (document.getElementById("scout-cond-lp")?.checked) conditions.push("LP");
     if (!conditions.length) conditions.push("NM", "LP");
 
+    const creatureTypeVal = (document.getElementById("scout-creature-type")?.value || "").trim();
     const payload = {
         seller: sellerVal,
         min_discount_pct: parseFloat(document.getElementById("scout-min-discount")?.value || "10"),
@@ -222,6 +276,8 @@ async function runSellerValueScan(forceRefresh) {
         allow_mp: Boolean(document.getElementById("scout-allow-mp")?.checked),
         include_watchlist: Boolean(document.getElementById("scout-inc-watchlist")?.checked),
         include_deck_upgrades: Boolean(document.getElementById("scout-inc-decks")?.checked),
+        include_commander_staples: Boolean(document.getElementById("scout-inc-staples")?.checked),
+        creature_type: creatureTypeVal,
         include_value: Boolean(document.getElementById("scout-inc-value")?.checked),
         include_sealed: Boolean(document.getElementById("scout-inc-sealed")?.checked),
         exclude_owned: Boolean(document.getElementById("scout-exclude-owned")?.checked),
@@ -287,6 +343,14 @@ function _buildReasonBadgesHtml(item) {
             badges.push(`<span class="px-1.5 py-0.5 text-[10px] bg-[#8B5CF6]/15 text-[#DDD6FE] border border-[#8B5CF6]/40">+${item.decks.length - 2} decks</span>`);
         }
     }
+    if (reasons.includes("creature_type")) {
+        const ctype = item.matchedCreatureType ? `: ${_scoutEsc(item.matchedCreatureType)}` : "";
+        badges.push(`<span class="px-1.5 py-0.5 text-[10px] font-bold scout-badge-creature uppercase">TYPE${ctype}</span>`);
+    }
+    if (reasons.includes("commander_staple")) {
+        const cat = item.stapleCategory ? ` · ${_scoutEsc(item.stapleCategory)}` : "";
+        badges.push(`<span class="px-1.5 py-0.5 text-[10px] font-bold scout-badge-staple uppercase">STAPLE${cat}</span>`);
+    }
     if (reasons.includes("value") || reasons.includes("below_market")) {
         const disc = item.discountPct != null ? `-${Number(item.discountPct).toFixed(0)}%` : "BELOW MKT";
         const label = item.valueLabel === "Steal" ? "STEAL" : "VALUE";
@@ -318,6 +382,7 @@ function renderSellerValueResults(data) {
     const stats = data.storeStats || {};
     const seller = data.seller || {};
 
+    const opts = data.options || {};
     if (kpiBar) {
         kpiBar.classList.remove("hidden");
         document.getElementById("kpi-scout-watchlist").textContent = String(sum.watchlistCount || 0);
@@ -326,6 +391,25 @@ function renderSellerValueResults(data) {
         document.getElementById("kpi-scout-sealed").textContent = String(sum.sealedPicksCount || 0);
         document.getElementById("kpi-scout-owned-skipped").textContent = `${sum.ownedExcludedCount || 0} owned excluded`;
         document.getElementById("kpi-scout-duration").textContent = `${stats.durationSeconds || 0}s`;
+
+        const staplesCard = document.getElementById("kpi-scout-staples-card");
+        const staplesEl = document.getElementById("kpi-scout-staples");
+        if (staplesCard && staplesEl) {
+            const showStaples = Boolean(opts.include_commander_staples || (sum.commanderStaplesCount || 0) > 0);
+            staplesCard.classList.toggle("hidden", !showStaples);
+            staplesEl.textContent = String(sum.commanderStaplesCount || 0);
+        }
+
+        const creatureCard = document.getElementById("kpi-scout-creature-card");
+        const creatureLabel = document.getElementById("kpi-scout-creature-label");
+        const creatureEl = document.getElementById("kpi-scout-creature");
+        if (creatureCard && creatureLabel && creatureEl) {
+            const ctype = opts.creature_type || "";
+            const showCreature = Boolean(ctype || (sum.creatureTypePicksCount || 0) > 0);
+            creatureCard.classList.toggle("hidden", !showCreature);
+            creatureLabel.textContent = ctype ? `${ctype} Picks` : "Creature Type";
+            creatureEl.textContent = String(sum.creatureTypePicksCount || 0);
+        }
     }
 
     if (banner) {
@@ -385,14 +469,21 @@ function renderSellerValueResults(data) {
     scoutItemRegistry = {};
     selectedScoutKeys = new Set();
 
+    const activeCreatureType = opts.creature_type || "";
     const buckets = [
         { key: "watchlist", title: "Watchlist Hits", accent: "#00CED1", items: data.watchlistHits || [], emptyMsg: "No watchlist singles matched at this seller." },
         { key: "deck_upgrade", title: "Commander Deck Upgrades", accent: "#8B5CF6", items: data.deckUpgrades || [], emptyMsg: "No unowned Commander deck upgrades matched at this seller." },
+        { key: "creature_type", title: activeCreatureType ? `Creature Type: ${activeCreatureType}` : "Creature Type Picks", accent: "#FB923C", items: data.creatureTypePicks || [], emptyMsg: "No matching creatures found at this seller." },
+        { key: "commander_staple", title: "Commander Staples", accent: "#38BDF8", items: data.commanderStaples || [], emptyMsg: "No Commander staples matched at this seller." },
         { key: "value", title: "Pure Value Picks (Below Market)", accent: "#10B981", items: data.valuePicks || [], emptyMsg: "No cards met your discount & condition filters." },
         { key: "sealed", title: "Sealed Deals & Watched Boxes", accent: "#F59E0B", items: data.sealedPicks || [], emptyMsg: "No below-market or watched sealed products found at this seller." },
     ];
 
-    const hasTrackedDefaults = (data.watchlistHits && data.watchlistHits.length) || (data.deckUpgrades && data.deckUpgrades.length);
+    const hasTrackedDefaults = (data.watchlistHits && data.watchlistHits.length)
+        || (data.deckUpgrades && data.deckUpgrades.length);
+    const hasTargetedDefaults = (data.creatureTypePicks && data.creatureTypePicks.length)
+        || (data.commanderStaples && data.commanderStaples.length);
+    let targetedAutoIdx = 0;
     let valueAutoIdx = 0;
 
     buckets.forEach((b) => {
@@ -402,9 +493,12 @@ function renderSellerValueResults(data) {
             scoutItemRegistry[itemKey] = item;
             if (b.key === "watchlist" || b.key === "deck_upgrade") {
                 selectedScoutKeys.add(itemKey);
+            } else if (!hasTrackedDefaults && (b.key === "creature_type" || b.key === "commander_staple") && targetedAutoIdx < 10) {
+                selectedScoutKeys.add(itemKey);
+                targetedAutoIdx += 1;
             } else if (b.key === "sealed" && item.isWatchedSealed) {
                 selectedScoutKeys.add(itemKey);
-            } else if (!hasTrackedDefaults && b.key === "value" && valueAutoIdx < 10) {
+            } else if (!hasTrackedDefaults && !hasTargetedDefaults && b.key === "value" && valueAutoIdx < 10) {
                 selectedScoutKeys.add(itemKey);
                 valueAutoIdx += 1;
             }
@@ -432,7 +526,7 @@ function renderSellerValueResults(data) {
             const checked = selectedScoutKeys.has(item._scoutKey) ? "checked" : "";
             const subLine = item.isSealed
                 ? `${_scoutEsc(item.categoryLabel || "Sealed")}${item.packCount ? ` · ${item.packCount} packs (${_scoutUsd(item.pricePerPack)}/pk)` : ""}`
-                : `${_scoutEsc(item.setName || "")}${item.setCode ? ` [${_scoutEsc(item.setCode)}]` : ""} · ${_scoutEsc(item.condition || "NM")} · ${_scoutEsc(item.printing || "Normal")}`;
+                : `${_scoutEsc(item.setName || "")}${item.setCode ? ` [${_scoutEsc(item.setCode)}]` : ""}${item.fullType ? ` · ${_scoutEsc(item.fullType)}` : ""} · ${_scoutEsc(item.condition || "NM")} · ${_scoutEsc(item.printing || "Normal")}`;
             const shipStr = item.shippingPrice > 0 ? `+${_scoutUsd(item.shippingPrice)} ship` : "Free/Combined";
             const savStr = item.savingsVsMarket != null
                 ? (item.savingsVsMarket >= 0 ? `Save ${_scoutUsd(item.savingsVsMarket)}` : `+${_scoutUsd(Math.abs(item.savingsVsMarket))} vs mkt`)
@@ -510,7 +604,15 @@ function selectScoutPreset(preset) {
         (currentSellerScanResult.deckUpgrades || []).forEach((it) => selectedScoutKeys.add(it._scoutKey));
         (currentSellerScanResult.sealedPicks || []).filter((it) => it.isWatchedSealed).forEach((it) => selectedScoutKeys.add(it._scoutKey));
         if (!selectedScoutKeys.size) {
-            (currentSellerScanResult.valuePicks || []).slice(0, 10).forEach((it) => selectedScoutKeys.add(it._scoutKey));
+            const targeted = [
+                ...(currentSellerScanResult.creatureTypePicks || []),
+                ...(currentSellerScanResult.commanderStaples || []),
+            ];
+            if (targeted.length) {
+                targeted.slice(0, 10).forEach((it) => selectedScoutKeys.add(it._scoutKey));
+            } else {
+                (currentSellerScanResult.valuePicks || []).slice(0, 10).forEach((it) => selectedScoutKeys.add(it._scoutKey));
+            }
         }
     } else if (preset === "top10_value") {
         (currentSellerScanResult.valuePicks || []).slice(0, 10).forEach((it) => selectedScoutKeys.add(it._scoutKey));
@@ -738,6 +840,7 @@ function renderCombinedCartsResults(data) {
                         <span class="px-2 py-1 text-xs font-mono font-bold bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/40">
                             Net Save ${_scoutUsd(cart.netSavings)}
                         </span>
+                        <button type="button" onclick="scoutSellerFromCombinedCart(${idx})" class="btn-bridge px-2 py-1 text-xs text-[#10B981] border-[#10B981]/40">🎯 Scout</button>
                         <button type="button" onclick="saveSellerFromCombinedCart(${idx})" class="btn-bridge px-2 py-1 text-xs text-[#F59E0B]">★ Save</button>
                         <button type="button" onclick="copyCombinedCartMassEntry(${idx})" class="btn-bridge px-2 py-1 text-xs text-[#00CED1]">Copy Mass Entry</button>
                         <a href="${_scoutEsc(cart.multiCardSearchUrl)}" target="_blank" rel="noopener noreferrer" class="btn-bridge px-2 py-1 text-xs text-white bg-[#10141D]">Search Singles ↗</a>

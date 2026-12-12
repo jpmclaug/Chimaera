@@ -1245,7 +1245,7 @@
                 </div>
 
                 <!-- Value Filter Controls -->
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2">
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2">
                     <div>
                         <label class="text-[10px] uppercase font-bold text-[#94A3B8] block mb-1">Min Discount vs Market (%)</label>
                         <input type="number" id="scout-min-discount" value="10" min="0" max="80" step="1"
@@ -1257,6 +1257,23 @@
                         <input type="number" id="scout-min-market" value="1.00" min="0" step="0.50"
                             inputmode="decimal" autocorrect="off" autocapitalize="off" spellcheck="false"
                             class="w-full bg-[#10141D] border border-[#263245] text-xs text-white p-2 font-mono focus:border-[#10B981]">
+                    </div>
+                    <div>
+                        <label class="text-[10px] uppercase font-bold scout-text-creature block mb-1">Creature Type (Optional)</label>
+                        <div class="flex items-center gap-1">
+                            <input type="text" id="scout-creature-type" list="scout-creature-type-options"
+                                placeholder="Any (e.g. Elf, Dragon, Sliver...)"
+                                autocorrect="off" autocapitalize="off" spellcheck="false"
+                                class="flex-1 min-w-0 bg-[#10141D] border border-[#263245] text-xs text-white p-2 font-mono focus:border-[#10B981]">
+                            <button type="button" onclick="clearScoutCreatureType()"
+                                class="h-9 px-2 bg-[#10141D] border border-[#263245] text-xs text-[#94A3B8] hover:text-white hover:border-[#FF3358]"
+                                title="Clear creature type">&times;</button>
+                        </div>
+                        <datalist id="scout-creature-type-options">
+                            {% for ct in (creature_types or []) %}
+                            <option value="{{ ct }}">
+                            {% endfor %}
+                        </datalist>
                     </div>
                     <div>
                         <label class="text-[10px] uppercase font-bold text-[#94A3B8] block mb-1">Card Conditions &amp; Lang</label>
@@ -1301,6 +1318,10 @@
                         <input type="checkbox" id="scout-inc-decks" checked class="form-checkbox text-[#8B5CF6] rounded-none bg-[#161C28] border-[#263245]">
                         <span>Commander Deck Upgrades</span>
                     </label>
+                    <label class="inline-flex items-center space-x-1.5 scout-text-staple cursor-pointer" title="Find widely-played Commander staples (Sol Ring, Signets, Talismans, Counterspells, Ramp, Removal & Staple Lands). Always shown with Own badge even if owned.">
+                        <input type="checkbox" id="scout-inc-staples" class="form-checkbox text-[#00CED1] rounded-none bg-[#161C28] border-[#263245]">
+                        <span>Commander Staples</span>
+                    </label>
                     <label class="inline-flex items-center space-x-1.5 text-[#10B981] cursor-pointer">
                         <input type="checkbox" id="scout-inc-value" checked class="form-checkbox text-[#10B981] rounded-none bg-[#161C28] border-[#263245]">
                         <span>Pure Value Singles (&ge;Min %)</span>
@@ -1336,6 +1357,14 @@
                 <div class="bg-[#1B2230] border border-[#263245] p-3">
                     <div class="text-[10px] text-[#94A3B8] uppercase">Deck Upgrades</div>
                     <div class="text-xl font-bold text-[#DDD6FE]" id="kpi-scout-decks">0</div>
+                </div>
+                <div id="kpi-scout-staples-card" class="hidden bg-[#1B2230] border border-[#263245] p-3">
+                    <div class="text-[10px] text-[#94A3B8] uppercase">EDH Staples</div>
+                    <div class="text-xl font-bold scout-text-staple" id="kpi-scout-staples">0</div>
+                </div>
+                <div id="kpi-scout-creature-card" class="hidden bg-[#1B2230] border border-[#263245] p-3">
+                    <div class="text-[10px] text-[#94A3B8] uppercase" id="kpi-scout-creature-label">Creature Type</div>
+                    <div class="text-xl font-bold scout-text-creature" id="kpi-scout-creature">0</div>
                 </div>
                 <div class="bg-[#1B2230] border border-[#263245] p-3">
                     <div class="text-[10px] text-[#94A3B8] uppercase">Pure Value Picks</div>

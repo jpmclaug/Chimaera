@@ -556,6 +556,11 @@ function renderSellerLotResults(data) {
 
                     <div class="flex flex-wrap items-center gap-1.5 sm:justify-end">
                         ${countBadge}
+                        <button type="button" onclick="scoutSellerFromLotFinder(${idx})"
+                            class="btn-bridge text-xs px-2.5 py-1.5 bg-[#10B981]/20 text-[#10B981] hover:bg-[#10B981] hover:text-[#10141D] border border-[#10B981]/50 flex items-center space-x-1 font-bold uppercase tracking-wider transition"
+                            title="Run Seller Scout on ${escapeHtml(seller.sellerName)} without copying the URL">
+                            <span>🎯 Scout Store</span>
+                        </button>
                         <button onclick="openTcgMassEntry(${idx})" class="btn-bridge text-xs px-3 py-1.5 bg-[#10B981]/20 text-[#10B981] hover:bg-[#10B981] hover:text-[#10141D] flex items-center space-x-1.5 font-bold uppercase tracking-wider transition border border-[#10B981]/40"
                             title="Copy all ${seller.qualifyingCount} cards to clipboard and open TCGplayer Mass Entry tool to cart them together">
                             <span>🛒 Cart Lot (Mass Entry)</span>
@@ -629,6 +634,24 @@ function renderSellerLotResults(data) {
 
     html += `</div>`;
     container.innerHTML = html;
+}
+
+function scoutSellerFromLotFinder(sellerIndex) {
+    const seller = currentSellerLots[sellerIndex];
+    if (!seller || !seller.sellerKey) {
+        showToast("Seller key unavailable for this lot.", "warning");
+        return;
+    }
+    if (typeof openSellerInScout === "function") {
+        openSellerInScout(seller.sellerKey, seller.sellerName, "Lot Finder", true);
+    } else {
+        switchDealsSection("scout");
+        const inp = document.getElementById("scout-seller-input");
+        if (inp) inp.value = seller.sellerKey;
+        if (typeof runSellerValueScan === "function") {
+            runSellerValueScan(false);
+        }
+    }
 }
 
 function copySellerLotList(sellerIndex) {

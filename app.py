@@ -62,6 +62,7 @@ from providers import (
     SellerNotFoundError,
 )
 from providers.tcgplayer_seller_scan import build_user_scout_context
+from providers.scout_catalogs import POPULAR_CREATURE_TYPES
 from deck_parser import DeckParser, DeckParseError
 from card_classifier import MTGCardClassifier
 from deck_analyzer import DeckAnalyzer
@@ -2101,6 +2102,7 @@ def create_app(test_config=None):
             trusted_shops=get_trusted_shops(),
             blocked_shops=get_blocked_shops(),
             saved_tcg_sellers=saved_tcg_sellers,
+            creature_types=POPULAR_CREATURE_TYPES,
             active_tab="deals",
         )
 
@@ -2565,6 +2567,8 @@ def create_app(test_config=None):
             "include_value": bool(data.get("include_value", True)),
             "include_deck_upgrades": bool(data.get("include_deck_upgrades", True)),
             "include_watchlist": bool(data.get("include_watchlist", True)),
+            "include_commander_staples": bool(data.get("include_commander_staples", False)),
+            "creature_type": str(data.get("creature_type") or "").strip()[:40],
             "exclude_owned": bool(data.get("exclude_owned", True)),
             "english_only": bool(data.get("english_only", True)),
             "force_refresh": bool(data.get("force_refresh", False)),
@@ -2607,6 +2611,8 @@ def create_app(test_config=None):
                 details=(
                     f"Scanned seller {result['seller']['sellerName']} ({result['seller']['sellerKey']}): "
                     f"wl={s_info['watchlistCount']}, decks={s_info['deckUpgradesCount']}, "
+                    f"staples={s_info.get('commanderStaplesCount', 0)}, "
+                    f"ctype={result['options'].get('creature_type') or ''}, "
                     f"val={s_info['valuePicksCount']}, sealed={s_info['sealedPicksCount']}"
                 ),
                 user=user,
