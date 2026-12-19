@@ -2445,6 +2445,14 @@ function updateRegistryKpis() {
     if (targetPortfolioElem) {
         targetPortfolioElem.textContent = `$${targetSum.toFixed(2)}`;
     }
+    const monitoredCountElem = document.getElementById("kpi-monitored-count");
+    if (monitoredCountElem) {
+        monitoredCountElem.textContent = allGridCards.length;
+    }
+    const activeTabCountElem = document.getElementById("active-tab-count");
+    if (activeTabCountElem) {
+        activeTabCountElem.textContent = allGridCards.length;
+    }
 }
 
 /**
@@ -2756,7 +2764,7 @@ function removeCardsFromDomInPlace(cardIds) {
 }
 
 async function deleteCard(itemId, cardName) {
-    if (!confirm(`CONFIRM TARGET DE-REGISTRATION:\nRemove "${cardName}" from surveillance registry?`)) {
+    if (!confirm(`Inactivate "${cardName}"?\nIt will stop being monitored and move to Inactive history so you can still view its prior settings & prices or reactivate it later.`)) {
         return;
     }
 
@@ -2764,7 +2772,10 @@ async function deleteCard(itemId, cardName) {
         const res = await fetch(`/api/watchlist/delete/${itemId}`, { method: "DELETE" });
         const data = await safeParseJsonResponse(res);
         if (res.ok) {
-            showToast(data.message || `Target ${cardName} de-registered`, "success");
+            showToast(data.message || `Target ${cardName} inactivated`, "success");
+            if (data.card) {
+                prependInactiveWatchlistCards([data.card]);
+            }
             const elem = document.getElementById(`card-row-${itemId}`) || document.getElementById(`deal-card-${itemId}`);
             const compactElem = document.getElementById(`compact-card-${itemId}`) || document.getElementById(`compact-deal-${itemId}`);
             [elem, compactElem].forEach(el => {
@@ -2776,11 +2787,11 @@ async function deleteCard(itemId, cardName) {
             });
             setTimeout(() => removeCardsFromDomInPlace([itemId]), 220);
         } else {
-            showToast(data.error || "Failed to remove target", "error");
+            showToast(data.error || "Failed to inactivate target", "error");
         }
     } catch (err) {
-        console.error("Delete error:", err);
-        showToast("Error removing target", "error");
+        console.error("Inactivate error:", err);
+        showToast("Error inactivating target", "error");
     }
 }
 
@@ -2942,7 +2953,7 @@ async function executeBulkTerminate() {
         return;
     }
 
-    if (!confirm(`CONFIRM BULK TARGET DE-REGISTRATION:\nPermanently remove ${count} target(s) from surveillance registry?`)) {
+    if (!confirm(`Inactivate ${count} target(s)?\nThey will stop being monitored and move to Inactive history so you can still view them or reactivate them later.`)) {
         return;
     }
 
@@ -2955,7 +2966,10 @@ async function executeBulkTerminate() {
         });
         const data = await safeParseJsonResponse(res);
         if (res.ok) {
-            showToast(data.message || `De-registered ${count} targets.`, "success");
+            showToast(data.message || `Inactivated ${count} targets.`, "success");
+            if (Array.isArray(data.cards)) {
+                prependInactiveWatchlistCards(data.cards);
+            }
             cardIds.forEach(id => {
                 const elem = document.getElementById(`card-row-${id}`);
                 const compactElem = document.getElementById(`compact-card-${id}`);
@@ -3309,7 +3323,7 @@ function hydrateWatchlistSwipeIfNeeded() {
                     <div class="flex items-center space-x-2">
                         <button type="button" onclick="toggleSingleCardSelection(${item.id})" id="btn-select-swipe-${item.id}" class="btn-bridge px-2.5 py-1.5 text-xs ${isSelected ? "text-[#00CED1]" : "text-[#94A3B8]"} hover:text-[#00CED1] uppercase font-bold"><span class="btn-select-label-${item.id}">${isSelected ? "✓ Selected" : "Select"}</span></button>
                         <button id="swipe-edit-btn-${item.id}" onclick="${buildEditTargetOnclick(item)}" class="btn-bridge px-3 py-1.5 text-[#00CED1] hover:text-white uppercase font-bold">Edit Target</button>
-                        <button onclick="deleteCard(${item.id}, '${escapeHtml(escapeSingleJsQuote(item.name))}')" class="btn-bridge px-2.5 py-1.5 text-[#DC143C] hover:text-[#FF3358] uppercase font-bold">Terminate</button>
+                        <button onclick="deleteCard(${item.id}, '${escapeHtml(escapeSingleJsQuote(item.name))}')" class="btn-bridge px-2.5 py-1.5 text-[#DC143C] hover:text-[#FF3358] uppercase font-bold">Inactivate</button>
                     </div>
                 </div>
             </div>
@@ -3496,7 +3510,7 @@ function hydrateDealsSwipeIfNeeded() {
                     <button onclick="triggerRefreshCard(${item.id})" class="btn-bridge px-3 py-1.5 text-xs text-[#94A3B8] hover:text-white flex items-center space-x-1.5 uppercase font-medium"><svg class="w-3.5 h-3.5 text-[#00CED1] refresh-icon-${item.id}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg><span>Poll Prices</span></button>
                     <div class="flex items-center space-x-3">
                         <button onclick="${buildEditTargetOnclick(item)}" class="text-[#00CED1] hover:text-white uppercase font-medium">Edit Target</button>
-                        <button onclick="deleteCard(${item.id}, '${escapeHtml(escapeSingleJsQuote(item.name))}')" class="text-[#64748B] hover:text-[#FF3358] uppercase font-medium">Terminate</button>
+                        <button onclick="deleteCard(${item.id}, '${escapeHtml(escapeSingleJsQuote(item.name))}')" class="text-[#64748B] hover:text-[#FF3358] uppercase font-medium">Inactivate</button>
                     </div>
                 </div>
             </div>
@@ -3518,6 +3532,9 @@ let activeInPersonType = "all";
 let isInPersonFocus = localStorage.getItem("chimaera_inperson_focus") === "true";
 
 function setViewMode(mode) {
+    if (typeof watchlistStatusTab !== "undefined" && watchlistStatusTab === "inactive") {
+        setWatchlistStatusTab("active");
+    }
     activeViewMode = mode;
     localStorage.setItem("chimaera_view_mode", mode);
 
@@ -4041,6 +4058,9 @@ async function submitAcquireCard() {
         }
 
         closeAcquireCardModal();
+        if (data.card) {
+            prependInactiveWatchlistCards([data.card]);
+        }
         removeCardsFromDomInPlace([itemId]);
 
         const cardName = data.card_name || "Target";
@@ -4250,6 +4270,10 @@ function sortWatchlist(sortMode) {
 }
 
 function filterWatchlist() {
+    if (typeof watchlistStatusTab !== "undefined" && watchlistStatusTab === "inactive") {
+        renderInactiveWatchlist();
+        return;
+    }
     const rawSearch = document.getElementById("watchlist-search")?.value || "";
     const searchVal = rawSearch.toLowerCase().trim();
     const clearBtn = document.getElementById("btn-clear-watchlist-search");
@@ -5044,6 +5068,249 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 });
+
+// =========================================================================
+// Inactive Watchlist History & Reactivation
+// =========================================================================
+let watchlistStatusTab = "active";
+
+function getInactiveWatchlistItemsData() {
+    if (Array.isArray(window.__inactiveWatchlistItemsCache)) {
+        return window.__inactiveWatchlistItemsCache;
+    }
+    const el = document.getElementById("watchlist-inactive-items-json");
+    if (!el) {
+        window.__inactiveWatchlistItemsCache = [];
+        return window.__inactiveWatchlistItemsCache;
+    }
+    try {
+        window.__inactiveWatchlistItemsCache = JSON.parse(el.textContent || "[]");
+    } catch (_) {
+        window.__inactiveWatchlistItemsCache = [];
+    }
+    return window.__inactiveWatchlistItemsCache;
+}
+
+function updateInactiveCountBadge() {
+    const items = getInactiveWatchlistItemsData();
+    const tabCount = document.getElementById("inactive-tab-count");
+    if (tabCount) tabCount.textContent = items.length;
+    const panelBadge = document.getElementById("inactive-panel-count-badge");
+    if (panelBadge) panelBadge.textContent = `[ ${items.length} ARCHIVED ]`;
+}
+
+function prependInactiveWatchlistCards(cards) {
+    if (!Array.isArray(cards) || cards.length === 0) return;
+    const existing = getInactiveWatchlistItemsData();
+    const incomingIds = new Set(cards.map(c => Number(c.id)));
+    window.__inactiveWatchlistItemsCache = [
+        ...cards,
+        ...existing.filter(it => !incomingIds.has(Number(it.id)))
+    ];
+    updateInactiveCountBadge();
+    if (watchlistStatusTab === "inactive") {
+        renderInactiveWatchlist();
+    }
+}
+
+function setWatchlistStatusTab(tab) {
+    watchlistStatusTab = tab === "inactive" ? "inactive" : "active";
+    const btnActive = document.getElementById("btn-status-active");
+    const btnInactive = document.getElementById("btn-status-inactive");
+    const inactivePanel = document.getElementById("watchlist-inactive-panel");
+    const emptyActive = document.getElementById("watchlist-empty-active");
+    const inPersonControls = document.getElementById("inperson-controls-bar");
+    const activeIds = ["watchlist-grid", "watchlist-compact", "watchlist-swipe", "watchlist-inperson"];
+
+    if (watchlistStatusTab === "inactive") {
+        if (btnActive) {
+            btnActive.classList.remove("active");
+            btnActive.classList.add("text-[#94A3B8]");
+        }
+        if (btnInactive) {
+            btnInactive.classList.add("active");
+            btnInactive.classList.remove("text-[#94A3B8]");
+        }
+        activeIds.forEach(id => document.getElementById(id)?.classList.add("hidden"));
+        if (emptyActive) emptyActive.classList.add("hidden");
+        if (inPersonControls) inPersonControls.classList.add("hidden");
+        if (inactivePanel) inactivePanel.classList.remove("hidden");
+        renderInactiveWatchlist();
+    } else {
+        if (btnInactive) {
+            btnInactive.classList.remove("active");
+            btnInactive.classList.add("text-[#94A3B8]");
+        }
+        if (btnActive) {
+            btnActive.classList.add("active");
+            btnActive.classList.remove("text-[#94A3B8]");
+        }
+        if (inactivePanel) inactivePanel.classList.add("hidden");
+        if (emptyActive) emptyActive.classList.remove("hidden");
+        if (document.getElementById("watchlist-grid") || document.getElementById("watchlist-compact")) {
+            setViewMode(activeViewMode || "grid");
+        }
+    }
+}
+
+function _formatInactiveDate(isoStr) {
+    if (!isoStr) return "--";
+    try {
+        const d = new Date(isoStr);
+        if (isNaN(d.getTime())) return isoStr;
+        return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+    } catch (_) {
+        return isoStr;
+    }
+}
+
+function _reasonBadgeHtml(reason) {
+    const r = (reason || "removed").toLowerCase();
+    const styles = {
+        removed: "bg-[#64748B]/20 text-[#CBD5E1] border-[#64748B]/50",
+        acquired: "bg-[#2DD4BF]/15 text-[#2DD4BF] border-[#2DD4BF]/50",
+        purchased: "bg-[#00CED1]/15 text-[#00CED1] border-[#00CED1]/50",
+        reconciled: "bg-[#C084FC]/15 text-[#C084FC] border-[#C084FC]/50",
+    };
+    const cls = styles[r] || styles.removed;
+    return `<span class="px-1.5 py-0.5 text-[10px] font-mono uppercase font-bold border ${cls}">${escapeHtml(r)}</span>`;
+}
+
+function renderInactiveWatchlist() {
+    const container = document.getElementById("watchlist-inactive-list");
+    if (!container) return;
+
+    const allInactive = getInactiveWatchlistItemsData();
+    const searchVal = (document.getElementById("watchlist-search")?.value || "").toLowerCase().trim();
+    const reasonFilter = (document.getElementById("inactive-reason-filter")?.value || "all").toLowerCase().trim();
+
+    const filtered = allInactive.filter(item => {
+        const name = (item.name || "").toLowerCase();
+        const set = (item.set_code || "").toLowerCase();
+        const tag = (item.tag || "").toLowerCase();
+        const reason = (item.inactivated_reason || "removed").toLowerCase();
+        const matchesSearch = !searchVal || name.includes(searchVal) || set.includes(searchVal) || tag.includes(searchVal);
+        const matchesReason = reasonFilter === "all" || reason === reasonFilter;
+        return matchesSearch && matchesReason;
+    });
+
+    updateInactiveCountBadge();
+    const headerCounter = document.getElementById("header-assets-counter");
+    if (headerCounter && watchlistStatusTab === "inactive") {
+        headerCounter.textContent = `[ ${filtered.length} ARCHIVED ]`;
+    }
+
+    if (filtered.length === 0) {
+        container.innerHTML = `<div class="col-span-full bg-[#1B2230] border border-[#263245] p-8 text-center font-mono text-xs text-[#94A3B8]">
+            ${allInactive.length === 0 ? "No inactive watchlist items yet. Removed, acquired, or purchased targets will appear here." : "No inactive items match your current search or reason filter."}
+        </div>`;
+        return;
+    }
+
+    container.innerHTML = filtered.map(item => {
+        const hasLow = item.lowest_price !== null && item.lowest_price !== undefined;
+        const vps = Array.isArray(item.vendor_prices) ? item.vendor_prices.filter(v => v && v.price > 0) : [];
+        const thumbHtml = item.image_uri
+            ? `<div class="relative group flex-shrink-0 cursor-pointer" onclick="openCardImageOverlay(this)" data-card-image="${escapeHtml(item.image_uri)}" data-card-name="${escapeHtml(item.name)}" data-card-set="${escapeHtml((item.set_code || "").toUpperCase())}" data-card-number="${escapeHtml(item.collector_number || "")}" data-card-finish="${escapeHtml(item.finish || "")}" title="Click to enlarge ${escapeHtml(item.name)}">
+                <img src="${escapeHtml(toScryfallThumb(item.image_uri))}" alt="${escapeHtml(item.name)}" loading="lazy" decoding="async" class="w-16 h-22 object-cover border border-[#263245] bg-[#10141D] opacity-85 hover:opacity-100 transition">
+               </div>`
+            : `<div class="w-16 h-22 border border-[#263245] bg-[#10141D] flex items-center justify-center text-[10px] text-[#64748B] flex-shrink-0 uppercase font-mono">NO ART</div>`;
+
+        const versionBadge = (item.set_code && item.set_code.toUpperCase() !== "ANY")
+            ? `<span class="bg-[#10141D] text-[#94A3B8] border border-[#263245] text-[10px] px-1.5 py-0.5 font-mono uppercase">${escapeHtml(item.set_code)} #${escapeHtml(item.collector_number || "?")}</span>`
+            : `<span class="bg-[#3D4F6B]/30 text-[#94A3B8] border border-[#3D4F6B] text-[10px] px-1.5 py-0.5 font-mono uppercase">ANY VERSION</span>`;
+
+        const vendorSnapshotHtml = vps.length > 0
+            ? `<div class="mt-2.5 pt-2 border-t border-[#263245]/70 space-y-1 text-[11px] font-mono">
+                <div class="text-[10px] text-[#64748B] uppercase font-bold">Last-Known Prices</div>
+                ${vps.slice(0, 4).map(vp => `<div class="flex items-center justify-between text-[#94A3B8]">
+                    <span class="truncate pr-2">${escapeHtml(vp.vendor_name)}</span>
+                    <span class="font-bold ${vp.in_stock ? "text-white" : "text-[#64748B]"}">$${Number(vp.price).toFixed(2)}${vp.in_stock ? "" : " (OOS)"}</span>
+                </div>`).join("")}
+               </div>`
+            : "";
+
+        return `<div id="inactive-card-${item.id}" class="bg-[#1B2230]/85 border border-[#263245] p-4 flex flex-col justify-between font-mono">
+            <div>
+                <div class="flex items-start space-x-3">
+                    ${thumbHtml}
+                    <div class="flex-1 min-w-0">
+                        <div class="flex items-start justify-between gap-2">
+                            <h4 class="font-heading font-bold text-sm text-white truncate" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</h4>
+                            ${_reasonBadgeHtml(item.inactivated_reason)}
+                        </div>
+                        <div class="flex flex-wrap gap-1.5 mt-1.5 items-center">
+                            ${versionBadge}
+                            <span class="bg-[#00CED1]/10 text-[#00CED1] border border-[#00CED1]/30 text-[10px] px-1.5 py-0.5 uppercase">${escapeHtml(item.finish || "nonfoil")}</span>
+                            ${item.tag ? `<span class="bg-[#9333EA]/20 text-[#C084FC] border border-[#9333EA]/40 text-[10px] px-1.5 py-0.5 uppercase">🏷️ ${escapeHtml(item.tag)}</span>` : ""}
+                            ${buildBinderLinkHtml(item, true)}
+                        </div>
+                        <div class="mt-2 grid grid-cols-2 gap-1.5 bg-[#10141D] border border-[#263245] p-2 text-[11px]">
+                            <div>
+                                <div class="text-[9px] text-[#64748B] uppercase">Prior Target</div>
+                                <div class="font-bold text-white">${item.target_price ? `$${Number(item.target_price).toFixed(2)}` : "None"}</div>
+                            </div>
+                            <div>
+                                <div class="text-[9px] text-[#64748B] uppercase">Last Live Low</div>
+                                <div class="font-bold text-[#00CED1]">${hasLow ? `$${Number(item.lowest_price).toFixed(2)}` : "N/A"}</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="mt-2.5 flex items-center justify-between text-[10px] text-[#64748B]">
+                    <span>Added: ${_formatInactiveDate(item.created_at)}</span>
+                    <span>Inactivated: ${_formatInactiveDate(item.inactivated_at)}</span>
+                </div>
+                ${vendorSnapshotHtml}
+            </div>
+            <div class="mt-3 pt-2.5 border-t border-[#263245] flex items-center justify-end gap-2 text-xs">
+                <button type="button" onclick="reactivateCard(${item.id}, '${escapeHtml(escapeSingleJsQuote(item.name))}')" class="btn-teal px-3 py-1.5 text-[11px] uppercase font-bold">
+                    ↺ Reactivate
+                </button>
+                <button type="button" onclick="purgeInactiveCard(${item.id}, '${escapeHtml(escapeSingleJsQuote(item.name))}')" class="btn-bridge px-2.5 py-1.5 text-[11px] text-[#94A3B8] hover:text-[#FF3358] uppercase font-bold" title="Permanently delete from history">
+                    Purge
+                </button>
+            </div>
+        </div>`;
+    }).join("");
+}
+
+async function reactivateCard(itemId, cardName) {
+    try {
+        const res = await fetch(`/api/watchlist/reactivate/${itemId}`, { method: "POST" });
+        const data = await safeParseJsonResponse(res);
+        if (res.ok && data.success) {
+            showToast(data.message || `Reactivated "${cardName}".`, "success");
+            setTimeout(() => window.location.reload(), 250);
+        } else {
+            showToast(data.error || "Failed to reactivate target.", "error");
+        }
+    } catch (err) {
+        console.error("Reactivate error:", err);
+        showToast("Error reactivating target.", "error");
+    }
+}
+
+async function purgeInactiveCard(itemId, cardName) {
+    if (!confirm(`Permanently delete "${cardName}" from Inactive history?\nThis cannot be undone.`)) {
+        return;
+    }
+    try {
+        const res = await fetch(`/api/watchlist/delete/${itemId}?permanent=1`, { method: "DELETE" });
+        const data = await safeParseJsonResponse(res);
+        if (res.ok) {
+            showToast(data.message || `Permanently deleted "${cardName}".`, "success");
+            window.__inactiveWatchlistItemsCache = getInactiveWatchlistItemsData().filter(x => Number(x.id) !== Number(itemId));
+            updateInactiveCountBadge();
+            renderInactiveWatchlist();
+        } else {
+            showToast(data.error || "Failed to purge target.", "error");
+        }
+    } catch (err) {
+        console.error("Purge error:", err);
+        showToast("Error purging target.", "error");
+    }
+}
 
 
 

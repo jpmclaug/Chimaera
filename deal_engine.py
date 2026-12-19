@@ -857,7 +857,7 @@ class DealEngine:
         is_testing = self._is_testing_env()
 
         # Phase 1: Short DB read
-        items = WatchlistItem.query.all()
+        items = WatchlistItem.query.filter_by(is_active=True).all()
         targets = [self._snapshot_item(it) for it in items]
         has_sealed = any(t["is_sealed"] and t["tcgplayer_product_id"] for t in targets)
         flags = self._load_poll_flags(include_shop_lists=has_sealed)
@@ -895,7 +895,7 @@ class DealEngine:
         committed_pairs: list[tuple[dict, dict, WatchlistItem]] = []
         for db_attempt in range(2):
             try:
-                all_items = WatchlistItem.query.options(joinedload(WatchlistItem.user)).all()
+                all_items = WatchlistItem.query.options(joinedload(WatchlistItem.user)).filter_by(is_active=True).all()
                 items_by_id = {it.id: it for it in all_items}
 
                 committed_pairs = []
@@ -996,6 +996,7 @@ class DealEngine:
         progress_cb=None,
     ) -> list[dict]:
         """Polls prices for a specific user's WatchlistItems."""
+        items = [it for it in (items or []) if getattr(it, "is_active", True)]
         summary = []
         total = len(items)
         self._prefetch_scryfall_batch(items)

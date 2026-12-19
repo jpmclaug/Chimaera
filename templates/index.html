@@ -14,7 +14,7 @@
                 <span class="text-[10px] sm:text-xs font-mono font-bold text-[#94A3B8] uppercase tracking-wider truncate">Monitored Targets</span>
                 <span class="text-[9px] sm:text-xs font-mono text-[#00CED1] font-bold hidden xs:inline">[ REG:01 ]</span>
             </div>
-            <div class="text-lg sm:text-2xl lg:text-3xl font-mono font-bold text-white mt-0.5 sm:mt-1 tracking-tight">{{ total_items }}</div>
+            <div id="kpi-monitored-count" class="text-lg sm:text-2xl lg:text-3xl font-mono font-bold text-white mt-0.5 sm:mt-1 tracking-tight">{{ total_items }}</div>
             <div class="text-[10px] sm:text-xs text-[#94A3B8] mt-0.5 sm:mt-1 font-sans truncate">Total database assets</div>
         </div>
 
@@ -67,6 +67,16 @@
                     oninput="debouncedFilterWatchlist()">
                 <button type="button" id="btn-clear-watchlist-search" onclick="clearWatchlistSearch()" class="hidden absolute right-7 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-white font-mono text-xs px-1" title="Clear search">✕</button>
                 <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-mono text-[#64748B] border border-[#263245] bg-[#1B2230] px-1 leading-tight">/</span>
+            </div>
+
+            <!-- Active / Inactive Status Switcher -->
+            <div class="flex items-center border border-[#263245] bg-[#10141D] p-0.5 flex-shrink-0 h-9 font-mono text-xs" title="Switch Active vs Inactive History">
+                <button type="button" onclick="setWatchlistStatusTab('active')" id="btn-status-active" class="view-btn active h-full px-2 sm:px-2.5 uppercase font-bold">
+                    Active (<span id="active-tab-count">{{ items|length }}</span>)
+                </button>
+                <button type="button" onclick="setWatchlistStatusTab('inactive')" id="btn-status-inactive" class="view-btn h-full px-2 sm:px-2.5 uppercase font-bold text-[#94A3B8]">
+                    Inactive (<span id="inactive-tab-count">{{ inactive_count|default(0) }}</span>)
+                </button>
             </div>
 
             <!-- View Mode Switcher -->
@@ -321,7 +331,7 @@
 
     <!-- Empty Watchlist State -->
     {% if items|length == 0 %}
-    <div class="bg-[#1B2230] border border-[#263245] p-10 sm:p-12 text-center relative overflow-hidden">
+    <div id="watchlist-empty-active" class="bg-[#1B2230] border border-[#263245] p-10 sm:p-12 text-center relative overflow-hidden">
         <div class="max-w-xs mx-auto mb-4 opacity-40">
             <img src="{{ url_for('static', filename='img/chimaera_logo.jpg') }}" alt="Chimaera Logo" class="w-full object-contain filter contrast-150">
         </div>
@@ -857,7 +867,7 @@
                         Edit Target
                     </button>
                     <button onclick="deleteCard({{ item.id }}, '{{ item.name|replace("'", "\\'") }}')" class="min-h-[38px] px-2 py-1 inline-flex items-center border border-[#263245] bg-[#10141D] text-[#DC143C] hover:text-[#FF3358] uppercase font-bold">
-                        Terminate
+                        Inactivate
                     </button>
                 </div>
             </div>
@@ -929,8 +939,8 @@
             <button type="button" onclick="openBulkTagModal()" class="btn-bridge px-2.5 py-1.5 text-[11px] uppercase font-bold text-[#C084FC] border-[#9333EA]/50 hover:bg-[#9333EA]/20 flex items-center space-x-1" title="Assign tag to selected targets">
                 <span>🏷️ Bulk Tag</span>
             </button>
-            <button type="button" onclick="executeBulkTerminate()" class="btn-crimson px-2.5 sm:px-3 py-1.5 text-[11px] uppercase font-bold flex items-center space-x-1" title="De-register selected targets">
-                <span>🗑️ Bulk Terminate</span>
+            <button type="button" onclick="executeBulkTerminate()" class="btn-crimson px-2.5 sm:px-3 py-1.5 text-[11px] uppercase font-bold flex items-center space-x-1" title="Inactivate selected targets (preserved in Inactive history)">
+                <span>🗑️ Bulk Inactivate</span>
             </button>
             <button type="button" onclick="clearCardSelection()" class="btn-bridge px-2.5 py-1.5 text-[11px] text-[#94A3B8] hover:text-white" title="Clear selection">
                 ✕
@@ -938,6 +948,32 @@
         </div>
     </div>
     {% endif %}
+
+    <!-- =========================================================================
+         INACTIVE WATCHLIST HISTORY PANEL (VIEWABLE EVEN WITH 0 ACTIVE TARGETS)
+         ========================================================================= -->
+    <div id="watchlist-inactive-panel" class="hidden space-y-3">
+        <div class="bg-[#161C28] border border-[#263245] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-mono text-xs">
+            <div class="flex items-center space-x-2">
+                <span class="w-2 h-2 bg-[#64748B] inline-block flex-shrink-0"></span>
+                <span class="text-[#94A3B8] uppercase font-bold tracking-wider">// INACTIVE WATCHLIST HISTORY</span>
+                <span id="inactive-panel-count-badge" class="text-[11px] text-[#00CED1] font-bold">[ {{ inactive_count|default(0) }} ARCHIVED ]</span>
+            </div>
+            <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-[11px] text-[#64748B] hidden md:inline">Stopped polling; prior target settings &amp; last-known vendor prices preserved.</span>
+                <select id="inactive-reason-filter" onchange="renderInactiveWatchlist()" class="bg-[#10141D] border border-[#263245] px-2.5 py-1.5 text-xs text-white focus:border-[#00CED1] uppercase font-mono h-8">
+                    <option value="all">ALL REASONS</option>
+                    <option value="removed">REMOVED</option>
+                    <option value="acquired">ACQUIRED (IN-PERSON)</option>
+                    <option value="purchased">PURCHASED (ORDER)</option>
+                    <option value="reconciled">RECONCILED</option>
+                </select>
+            </div>
+        </div>
+        <div id="watchlist-inactive-list" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"></div>
+    </div>
+
+    <script id="watchlist-inactive-items-json" type="application/json">{{ (inactive_items_json or [])|tojson }}</script>
 
     <!-- =========================================================================
          IN-PERSON ACQUIRE TARGET MODAL

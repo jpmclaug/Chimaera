@@ -234,8 +234,15 @@ class ManaBoxInventoryParser:
         if not csv_content or not csv_content.strip():
             raise InventoryParseError("The uploaded CSV file is empty.")
 
-        clean_content = csv_content.strip()
+        clean_content = csv_content.lstrip("\ufeff").strip()
         first_100 = clean_content[:150].lstrip().lower()
+        if first_100.startswith("{") and (
+            '"doc_id"' in clean_content[:500] or "docs.google.com/spreadsheets" in clean_content[:500]
+        ):
+            raise InventoryParseError(
+                "This file is a Google Sheet shortcut (.gsheet) rather than raw CSV data. "
+                "Export or download it as a .csv file, or select it using Google Web Picker."
+            )
         if first_100.startswith("<") or "<html" in first_100 or "<!doctype" in first_100:
             if "<html" in first_100 or "<!doctype" in first_100:
                 raise InventoryParseError(
@@ -254,28 +261,51 @@ class ManaBoxInventoryParser:
                     "Please export your collection from ManaBox as a standard .CSV file."
                 )
 
+        # Support optional Excel/spreadsheet sep= directive on the first line
+        delimiter_override: Optional[str] = None
+        sep_match = re.match(r"^\s*sep=([^\r\n])\s*\r?\n", clean_content, flags=re.IGNORECASE)
+        if sep_match:
+            delimiter_override = sep_match.group(1)
+            clean_content = clean_content[sep_match.end():].lstrip()
+
         # Split content to check line count and preserve raw lines for snippets
         raw_lines = clean_content.splitlines()
         if not raw_lines:
             raise InventoryParseError("No readable content in CSV.")
 
-        f = io.StringIO(clean_content)
-        try:
-            reader = csv.reader(f)
-            header_row = next(reader, None)
-        except Exception as e:
-            raise InventoryParseError(f"Malformed CSV header format: {str(e)}")
+        def _build_reader_and_headers(delim: str):
+            stream = io.StringIO(clean_content)
+            rdr = csv.reader(stream, delimiter=delim)
+            hdr = next(rdr, None)
+            if not hdr:
+                return rdr, hdr, {}
+            hmap: Dict[str, int] = {}
+            for idx, col in enumerate(hdr):
+                col_clean = str(col).strip().lower().replace('"', '').replace("'", "")
+                canonical_key = ManaBoxInventoryParser.HEADER_ALIASES.get(col_clean)
+                if canonical_key and canonical_key not in hmap:
+                    hmap[canonical_key] = idx
+            return rdr, hdr, hmap
+
+        candidate_delims = [delimiter_override] if delimiter_override else [",", ";", "\t"]
+        reader = None
+        header_row = None
+        header_map: Dict[str, int] = {}
+        for idx_d, delim in enumerate(candidate_delims):
+            try:
+                rdr, hdr, hmap = _build_reader_and_headers(delim)
+            except Exception as e:
+                if idx_d == 0 and delimiter_override:
+                    raise InventoryParseError(f"Malformed CSV header format: {str(e)}")
+                continue
+            if idx_d == 0:
+                reader, header_row, header_map = rdr, hdr, hmap
+            if hdr and "name" in hmap:
+                reader, header_row, header_map = rdr, hdr, hmap
+                break
 
         if not header_row:
             raise InventoryParseError("CSV does not contain a header row.")
-
-        # Map header indices
-        header_map: Dict[str, int] = {}
-        for idx, col in enumerate(header_row):
-            col_clean = str(col).strip().lower().replace('"', '').replace("'", "")
-            canonical_key = ManaBoxInventoryParser.HEADER_ALIASES.get(col_clean)
-            if canonical_key and canonical_key not in header_map:
-                header_map[canonical_key] = idx
 
         # Validate that required 'name' column exists
         if "name" not in header_map:

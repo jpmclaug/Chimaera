@@ -681,8 +681,11 @@ class InventoryAndUpgradeTestSuite(unittest.TestCase):
             self.assertIn('id="btnStartUpload"', html_text)
             self.assertIn('id="dropZone"', html_text)
             self.assertIn('max-h-[90dvh]', html_text)
+            self.assertIn('flex-col', html_text)
             self.assertIn('overflow-y-auto', html_text)
-            self.assertIn('accept=".csv,text/csv', html_text)
+            self.assertIn('id="csvFileInput" class="visually-hidden-file-input"', html_text)
+            self.assertIn("onclick=\"this.value = ''\"", html_text)
+            self.assertNotIn('accept=".csv', html_text)
             self.assertNotIn('id="gdriveUrlInput"', html_text)
             self.assertNotIn('<!-- ====================================================================<div id="uploadModal"', html_text)
 
@@ -697,6 +700,8 @@ class InventoryAndUpgradeTestSuite(unittest.TestCase):
             html_text = resp.get_data(as_text=True)
 
             self.assertIn('id="btnDrivePicker"', html_text)
+            self.assertIn('<label for="csvFileInput" id="btnMobileNativeDrivePicker"', html_text)
+            self.assertIn('id="savedDriveSyncCard"', html_text)
             self.assertIn('https://accounts.google.com/gsi/client', html_text)
             self.assertIn('https://apis.google.com/js/api.js', html_text)
             self.assertNotIn('id="gdriveUrlInput"', html_text)
@@ -806,6 +811,101 @@ class InventoryAndUpgradeTestSuite(unittest.TestCase):
                 json={"file_id": "drive-file-123", "access_token": "ya29.tok"},
             )
         self.assertEqual(resp.status_code, 503)
+
+    def test_api_inventory_upload_mobile_edge_cases(self):
+        """Tests Android/mobile upload edge cases: empty filename, UTF-16 BOM, sep=;/semicolon, binary, .gsheet."""
+        import io
+        user = self.login_as()
+
+        # 1. Empty filename + application/octet-stream (Android SAF Drive quirk)
+        resp_empty_name = self.client.post(
+            "/api/inventory/upload",
+            data={
+                "mode": "replace",
+                "file": (io.BytesIO(b"Name,Quantity,Set code\nSol Ring,1,CMM\n"), "", "application/octet-stream"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(resp_empty_name.status_code, 200)
+        self.assertEqual(resp_empty_name.get_json()["added_count"], 1)
+
+        # 2. UTF-16 BOM CSV
+        utf16_bytes = "Name,Quantity,Set code\nArcane Signet,2,ELD\n".encode("utf-16")
+        resp_utf16 = self.client.post(
+            "/api/inventory/upload",
+            data={
+                "mode": "replace",
+                "file": (io.BytesIO(utf16_bytes), "binder_export", "text/plain"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(resp_utf16.status_code, 200)
+        self.assertEqual(resp_utf16.get_json()["added_count"], 1)
+
+        # 3. Semicolon-delimited with sep=; directive
+        semi_bytes = b"sep=;\nName;Quantity;Set code\nCommand Tower;1;CMR\n"
+        resp_semi = self.client.post(
+            "/api/inventory/upload",
+            data={
+                "mode": "replace",
+                "file": (io.BytesIO(semi_bytes), "ManaBox.csv", "text/csv"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(resp_semi.status_code, 200)
+        self.assertEqual(resp_semi.get_json()["added_count"], 1)
+
+        # 4. Binary file with NUL bytes rejected cleanly
+        resp_bin = self.client.post(
+            "/api/inventory/upload",
+            data={
+                "mode": "replace",
+                "file": (io.BytesIO(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), "photo.png", "image/png"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(resp_bin.status_code, 400)
+        self.assertIn("binary", resp_bin.get_json()["error"].lower())
+
+        # 5. Google Sheet .gsheet JSON stub rejected with actionable message
+        gsheet_stub = b'{"doc_id":"1AbCdEfGhIjKlMnOp","email":"user@example.com"}'
+        resp_gsheet = self.client.post(
+            "/api/inventory/upload",
+            data={
+                "mode": "replace",
+                "file": (io.BytesIO(gsheet_stub), "Collection.gsheet", "application/json"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(resp_gsheet.status_code, 400)
+        self.assertIn("Google Sheet shortcut", resp_gsheet.get_json()["error"])
+
+        with self.app.app_context():
+            cards = UserInventoryCard.query.filter_by(user_id=user.id).all()
+            self.assertEqual(len(cards), 1)
+            self.assertEqual(cards[0].name, "Command Tower")
+
+    def test_pwa_share_target_manifest_and_sw(self):
+        """Tests PWA manifest share_target, Service Worker cache bump/share handler, and fallback route."""
+        self.login_as()
+
+        resp_manifest = self.client.get("/static/manifest.json")
+        self.assertEqual(resp_manifest.status_code, 200)
+        manifest = resp_manifest.get_json()
+        self.assertIn("share_target", manifest)
+        self.assertEqual(manifest["share_target"]["action"], "/inventory/share-target")
+        self.assertEqual(manifest["share_target"]["method"], "POST")
+
+        resp_sw = self.client.get("/sw.js")
+        self.assertEqual(resp_sw.status_code, 200)
+        sw_text = resp_sw.data.decode("utf-8")
+        self.assertIn("chimaera-static-v8", sw_text)
+        self.assertIn("/inventory/share-target", sw_text)
+        self.assertIn('if (req.mode === "navigate") return;', sw_text)
+
+        resp_fallback = self.client.get("/inventory/share-target", follow_redirects=False)
+        self.assertEqual(resp_fallback.status_code, 302)
+        self.assertTrue(resp_fallback.headers["Location"].endswith("/inventory"))
 
     def test_api_deck_add_card(self):
         """Tests tactical direct card addition to a deck via POST /api/deck/<id>/add-card."""

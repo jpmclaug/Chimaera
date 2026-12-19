@@ -237,10 +237,13 @@ class ChimeraTestSuite(unittest.TestCase):
             self.assertEqual(resp_edit.status_code, 200)
             self.assertEqual(resp_edit.get_json()["card"]["target_price"], 0.50)
 
-            # 5. Delete Card
+            # 5. Delete Card -> soft-inactivates while preserving record & history
             resp_del = self.client.delete(f"/api/watchlist/delete/{card_id}")
             self.assertEqual(resp_del.status_code, 200)
-            self.assertIsNone(db.session.get(WatchlistItem, card_id))
+            inactivated_card = db.session.get(WatchlistItem, card_id)
+            self.assertIsNotNone(inactivated_card)
+            self.assertFalse(inactivated_card.is_active)
+            self.assertEqual(inactivated_card.inactivated_reason, "removed")
 
     def test_06_any_version_card_flow(self):
         """Tests adding a card with 'Any Version' default tracking and duplicate handling."""
@@ -2058,13 +2061,19 @@ class ChimeraTestSuite(unittest.TestCase):
             self.assertIn(c2_id, data["deleted_ids"])
             self.assertNotIn(c_other_id, data["deleted_ids"])
 
-            # Verify database state
-            self.assertIsNone(db.session.get(WatchlistItem, c1_id))
-            self.assertIsNone(db.session.get(WatchlistItem, c2_id))
-            self.assertIsNone(db.session.get(VendorPrice, vp1_id))
-            self.assertIsNone(db.session.get(VendorPrice, vp2_id))
-            self.assertIsNotNone(db.session.get(WatchlistItem, c3_id))
-            self.assertIsNotNone(db.session.get(WatchlistItem, c_other_id))
+            # Verify database state (soft-inactivated with VendorPrice history preserved)
+            c1_db = db.session.get(WatchlistItem, c1_id)
+            c2_db = db.session.get(WatchlistItem, c2_id)
+            self.assertIsNotNone(c1_db)
+            self.assertIsNotNone(c2_db)
+            self.assertFalse(c1_db.is_active)
+            self.assertFalse(c2_db.is_active)
+            self.assertEqual(c1_db.inactivated_reason, "removed")
+            self.assertEqual(c2_db.inactivated_reason, "removed")
+            self.assertIsNotNone(db.session.get(VendorPrice, vp1_id))
+            self.assertIsNotNone(db.session.get(VendorPrice, vp2_id))
+            self.assertTrue(db.session.get(WatchlistItem, c3_id).is_active)
+            self.assertTrue(db.session.get(WatchlistItem, c_other_id).is_active)
 
             # Verify activity telemetry log
             log = ActivityLog.query.filter_by(action="CARD_BULK_DELETE", user_id=user1.id).first()
@@ -2144,7 +2153,7 @@ class ChimeraTestSuite(unittest.TestCase):
             self.assertIn("watchlist-bulk-bar", html)
             self.assertIn("card-select-checkbox", html)
             self.assertIn("modal-bulk-tag", html)
-            self.assertIn("Bulk Terminate", html)
+            self.assertIn("Bulk Inactivate", html)
             self.assertIn("Bulk Tag", html)
 
     def test_45_last_3_successful_sweeps_telemetry(self):

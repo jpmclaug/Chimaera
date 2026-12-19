@@ -3,8 +3,9 @@
  * Accelerates mobile load times via Cache-First static asset & Scryfall card thumbnail caching,
  * while keeping HTML navigations and live pricing API requests strictly Network-First.
  */
-const STATIC_CACHE = "chimaera-static-v6";
+const STATIC_CACHE = "chimaera-static-v8";
 const ART_CACHE = "chimaera-art-v3";
+const SHARE_CACHE = "chimaera-share-temp";
 const MAX_ART_ENTRIES = 1000;
 let isTrimming = false;
 
@@ -17,7 +18,7 @@ self.addEventListener("activate", (event) => {
         const keys = await caches.keys();
         await Promise.all(
             keys.map((key) => {
-                if (key !== STATIC_CACHE && key !== ART_CACHE) {
+                if (key !== STATIC_CACHE && key !== ART_CACHE && key !== SHARE_CACHE) {
                     return caches.delete(key);
                 }
             })
@@ -71,6 +72,49 @@ async function evictStaleStaticSiblings(cache, reqUrl) {
 
 self.addEventListener("fetch", (event) => {
     const req = event.request;
+    const reqUrl = new URL(req.url);
+
+    // Handle Android PWA Web Share Target POSTs before GET-only filter
+    if (req.method === "POST" && reqUrl.origin === self.location.origin && reqUrl.pathname === "/inventory/share-target") {
+        event.respondWith((async () => {
+            try {
+                const formData = await req.formData();
+                const sharedFile = formData.get("csv_file");
+                const sharedText = formData.get("text");
+                const cache = await caches.open(SHARE_CACHE);
+                if (sharedFile && typeof sharedFile.arrayBuffer === "function") {
+                    const buf = await sharedFile.arrayBuffer();
+                    const fname = encodeURIComponent(sharedFile.name || "ManaBox_Collection.csv");
+                    await cache.put(
+                        "/inventory/shared-csv",
+                        new Response(buf, {
+                            headers: {
+                                "Content-Type": sharedFile.type || "text/csv",
+                                "X-Shared-Filename": fname,
+                            },
+                        })
+                    );
+                    return Response.redirect("/inventory?shared=1", 303);
+                } else if (sharedText && String(sharedText).trim()) {
+                    await cache.put(
+                        "/inventory/shared-csv",
+                        new Response(String(sharedText), {
+                            headers: {
+                                "Content-Type": "text/csv",
+                                "X-Shared-Filename": encodeURIComponent("Shared_Collection.csv"),
+                            },
+                        })
+                    );
+                    return Response.redirect("/inventory?shared=1", 303);
+                }
+            } catch (_) {
+                // Fall through to redirect cleanly
+            }
+            return Response.redirect("/inventory", 303);
+        })());
+        return;
+    }
+
     if (req.method !== "GET") return;
 
     // 0. Bypass Service Worker for all top-level HTML navigations (prevents OAuth 302 redirect failures)

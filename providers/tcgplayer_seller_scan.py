@@ -342,7 +342,7 @@ def build_user_scout_context(user_id: int) -> Dict[str, Any]:
             if b_name:
                 binder_map[k].add(b_name)
 
-    watchlist_items = WatchlistItem.query.filter_by(user_id=user_id).all()
+    watchlist_items = WatchlistItem.query.filter_by(user_id=user_id, is_active=True).all()
     for item in watchlist_items:
         item_keys = canonical_card_keys(item.name)
         count = max((owned_map.get(k, 0) for k in item_keys), default=0)

@@ -9,6 +9,34 @@ let isUploading = false;
 
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const DRIVE_PICKER_MIME_TYPES = 'text/csv,text/comma-separated-values,application/csv,text/x-csv,application/vnd.ms-excel,text/plain,application/vnd.google-apps.spreadsheet';
+const SHARE_CACHE_NAME = 'chimaera-share-temp';
+const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
+const BLOCKED_NON_CSV_EXTS = [
+    '.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.svg',
+    '.pdf', '.zip', '.rar', '.7z', '.tar', '.gz',
+    '.mp4', '.mov', '.avi', '.mkv', '.mp3', '.wav',
+    '.exe', '.apk', '.dmg', '.xlsx', '.xls', '.docx', '.doc'
+];
+
+function setUploadInlineNotice(message, level = 'error') {
+    const el = document.getElementById('uploadInlineNotice');
+    if (!el) return;
+    if (!message) {
+        el.classList.add('hidden');
+        el.innerText = '';
+        return;
+    }
+    el.className = 'p-3 text-xs font-mono leading-relaxed border';
+    if (level === 'info') {
+        el.classList.add('bg-cyan-950/30', 'border-cyan-500/40', 'text-cyan-200');
+    } else if (level === 'success') {
+        el.classList.add('bg-[#10B981]/15', 'border-[#10B981]/50', 'text-[#6EE7B7]');
+    } else {
+        el.classList.add('bg-[#DC143C]/15', 'border-[#DC143C]/60', 'text-[#FCA5A5]');
+    }
+    el.innerText = message;
+    el.classList.remove('hidden');
+}
 
 function updateStartUploadButtonState() {
     const btn = document.getElementById('btnStartUpload');
@@ -136,14 +164,18 @@ async function openDrivePicker() {
     try {
         const [token] = await Promise.all([requestDriveToken(false), ensurePickerLoaded()]);
         driveAccessToken = token;
+        // Unfiltered list view so Google Drive CSVs tagged as application/octet-stream are never hidden or greyed out
         const view = new google.picker.DocsView(google.picker.ViewId.DOCS)
             .setIncludeFolders(true)
-            .setMode(google.picker.DocsViewMode.LIST)
-            .setMimeTypes(DRIVE_PICKER_MIME_TYPES);
+            .setMode(google.picker.DocsViewMode.LIST);
         const isMobile = window.innerWidth < 768;
         const viewportHeight = Math.round((window.visualViewport && window.visualViewport.height) || window.innerHeight);
-        const pickerWidth = Math.max(566, Math.min(window.innerWidth - 16, 1051));
-        const pickerHeight = Math.max(350, Math.min(viewportHeight - 32, 650));
+        const pickerWidth = isMobile
+            ? Math.max(300, Math.min(window.innerWidth, 1051))
+            : Math.max(566, Math.min(window.innerWidth - 16, 1051));
+        const pickerHeight = isMobile
+            ? Math.max(320, viewportHeight)
+            : Math.max(350, Math.min(viewportHeight - 32, 650));
 
         dismissActiveDrivePicker();
 
@@ -155,7 +187,13 @@ async function openDrivePicker() {
             .setOrigin(window.location.origin)
             .setSize(pickerWidth, pickerHeight);
 
-        if (isMobile && google.picker.Feature && google.picker.Feature.NAV_HIDDEN) {
+        if (!isMobile) {
+            const csvView = new google.picker.DocsView(google.picker.ViewId.DOCS)
+                .setIncludeFolders(true)
+                .setMode(google.picker.DocsViewMode.LIST)
+                .setMimeTypes(DRIVE_PICKER_MIME_TYPES);
+            builder.addView(csvView);
+        } else if (google.picker.Feature && google.picker.Feature.NAV_HIDDEN) {
             builder.enableFeature(google.picker.Feature.NAV_HIDDEN);
         }
 
@@ -198,6 +236,7 @@ function closeUploadModal() {
     document.getElementById('uploadModal').classList.add('hidden');
     clearSelectedFile();
     clearPickedDriveFile();
+    setUploadInlineNotice('');
     document.getElementById('uploadProgressContainer').classList.add('hidden');
 }
 
@@ -218,6 +257,10 @@ function updateInventoryStatsFromResponse(data) {
     if (data.gdrive_file_id && window.CHIMERA_DRIVE_PICKER) {
         window.CHIMERA_DRIVE_PICKER.savedFileId = data.gdrive_file_id;
         if (data.gdrive_file_name) window.CHIMERA_DRIVE_PICKER.savedFileName = data.gdrive_file_name;
+        const savedCard = document.getElementById('savedDriveSyncCard');
+        const savedLabel = document.getElementById('savedDriveFileNameLabel');
+        if (savedLabel) savedLabel.innerText = data.gdrive_file_name || data.gdrive_file_id;
+        if (savedCard) savedCard.classList.remove('hidden');
     }
 }
 
@@ -253,6 +296,12 @@ async function handleInventoryImportResponse(resp, progressBar, percentText, sta
         } catch (jsonErr) {
             data = null;
         }
+    }
+
+    if (resp.status === 401) {
+        setUploadInlineNotice('Session expired — please sign in again to sync your binder.', 'error');
+        showToast('Session expired. Please sign in again (/login?next=/inventory).', 'error');
+        return;
     }
 
     if (!data) {
@@ -344,10 +393,11 @@ async function triggerQuickGdriveSync() {
         progressContainer.classList.remove('hidden');
         setUploadProgressStage(progressBar, percentText, statusText, `Downloading ${cfg.savedFileName || 'saved file'} from Google Drive...`, false);
 
+        const forceResync = Boolean(document.getElementById('gdriveForceResync')?.checked);
         const resp = await fetch("/api/inventory/import-drive", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ reuse_last: true, access_token: token, mode: mode, force: false })
+            body: JSON.stringify({ reuse_last: true, access_token: token, mode: mode, force: forceResync })
         });
         await handleInventoryImportResponse(resp, progressBar, percentText, statusText);
     } catch (err) {
@@ -405,26 +455,147 @@ function handleFileDrop(e) {
     e.preventDefault();
     document.getElementById('dropZone').classList.remove('border-[#10B981]', 'bg-[#10B981]/10');
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        processSelectedFile(e.dataTransfer.files[0]);
+        validateAndSelectCsvFile(e.dataTransfer.files[0]);
+    }
+}
+
+function triggerMobileNativeFilePick() {
+    const finput = document.getElementById('csvFileInput');
+    if (finput) {
+        finput.value = '';
+        finput.click();
     }
 }
 
 function handleFileSelect(e) {
     if (e.target.files && e.target.files.length > 0) {
-        processSelectedFile(e.target.files[0]);
+        validateAndSelectCsvFile(e.target.files[0]);
     }
 }
 
 function processSelectedFile(file) {
-    if (!file.name.toLowerCase().endsWith('.csv')) {
-        showToast("Please select a valid .CSV file.", "error");
+    return validateAndSelectCsvFile(file);
+}
+
+async function validateAndSelectCsvFile(file) {
+    setUploadInlineNotice('');
+    if (!file) return;
+
+    const fileName = file.name || 'ManaBox_Collection.csv';
+    const lowerName = fileName.toLowerCase();
+    const lowerType = (file.type || '').toLowerCase();
+
+    if (file.size === 0) {
+        const msg = 'Selected file is 0 bytes — it may still be downloading in Google Drive. Open it once in Drive or wait a moment and try again.';
+        setUploadInlineNotice(msg, 'error');
+        showToast(msg, 'error');
         return;
     }
+
+    if (file.size > MAX_UPLOAD_BYTES) {
+        const msg = `Selected file is ${(file.size / (1024 * 1024)).toFixed(1)} MB, which exceeds the 32 MB upload limit.`;
+        setUploadInlineNotice(msg, 'error');
+        showToast(msg, 'error');
+        return;
+    }
+
+    if (
+        BLOCKED_NON_CSV_EXTS.some(ext => lowerName.endsWith(ext)) ||
+        lowerType.startsWith('image/') ||
+        lowerType.startsWith('video/') ||
+        lowerType.startsWith('audio/') ||
+        lowerType === 'application/pdf' ||
+        lowerType === 'application/zip'
+    ) {
+        const msg = `Selected file "${fileName}" is not a CSV text export. Please select your ManaBox .csv file.`;
+        setUploadInlineNotice(msg, 'error');
+        showToast(msg, 'error');
+        return;
+    }
+
+    // Peek first 8 KB to validate content regardless of Android SAF MIME type or stripped extension
+    let headerPreview = '';
+    try {
+        if (typeof file.slice === 'function') {
+            const slice = file.slice(0, 8192);
+            if (typeof slice.arrayBuffer === 'function') {
+                const buf = await slice.arrayBuffer();
+                const bytes = new Uint8Array(buf);
+                const isUtf16Le = bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE;
+                const isUtf16Be = bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF;
+
+                if (!isUtf16Le && !isUtf16Be) {
+                    for (let i = 0; i < bytes.length; i++) {
+                        if (bytes[i] === 0) {
+                            const msg = `"${fileName}" appears to be a binary file rather than a ManaBox CSV export.`;
+                            setUploadInlineNotice(msg, 'error');
+                            showToast(msg, 'error');
+                            return;
+                        }
+                    }
+                }
+
+                const encoding = isUtf16Le ? 'utf-16le' : (isUtf16Be ? 'utf-16be' : 'utf-8');
+                let text = new TextDecoder(encoding).decode(bytes).replace(/^\uFEFF/, '').trim();
+                const lowerHead = text.slice(0, 300).toLowerCase();
+
+                if (!text) {
+                    const msg = 'The selected file has no readable text content.';
+                    setUploadInlineNotice(msg, 'error');
+                    showToast(msg, 'error');
+                    return;
+                }
+                if (lowerHead.startsWith('{') && (text.slice(0, 600).includes('"doc_id"') || text.slice(0, 600).includes('docs.google.com/spreadsheets'))) {
+                    const msg = 'That file is a Google Sheet shortcut (.gsheet), not a raw CSV. Export/Download it as .csv from ManaBox or Sheets, or pick it via Google Web Picker.';
+                    setUploadInlineNotice(msg, 'error');
+                    showToast(msg, 'error');
+                    return;
+                }
+                if (lowerHead.startsWith('<!doctype') || lowerHead.startsWith('<html')) {
+                    const msg = 'The selected file contains an HTML webpage instead of a ManaBox CSV export.';
+                    setUploadInlineNotice(msg, 'error');
+                    showToast(msg, 'error');
+                    return;
+                }
+                if (lowerHead.startsWith('<?xml')) {
+                    const msg = 'The selected file is XML rather than a ManaBox CSV export.';
+                    setUploadInlineNotice(msg, 'error');
+                    showToast(msg, 'error');
+                    return;
+                }
+
+                const firstLine = text.split(/\r?\n/)[0] || '';
+                if (firstLine) {
+                    headerPreview = `Detected headers: ${firstLine.slice(0, 90)}${firstLine.length > 90 ? '...' : ''}`;
+                }
+            }
+        }
+    } catch (peekErr) {
+        console.debug('CSV content peek skipped:', peekErr);
+    }
+
     selectedFile = file;
-    document.getElementById('selectedFileName').innerText = file.name;
-    document.getElementById('selectedFileSize').innerText = `(${(file.size / 1024).toFixed(1)} KB)`;
+    document.getElementById('selectedFileName').innerText = fileName;
+    const kb = file.size < 1024 ? `${file.size} B` : `${(file.size / 1024).toFixed(1)} KB`;
+    document.getElementById('selectedFileSize').innerText = `(${kb})`;
+    const metaEl = document.getElementById('selectedFileMeta');
+    if (metaEl) {
+        if (headerPreview) {
+            metaEl.innerText = headerPreview;
+            metaEl.classList.remove('hidden');
+        } else {
+            metaEl.innerText = '';
+            metaEl.classList.add('hidden');
+        }
+    }
     document.getElementById('selectedFileInfo').classList.remove('hidden');
-    document.getElementById('btnStartUpload').removeAttribute('disabled');
+    if (currentUploadTab !== 'file') {
+        switchUploadTab('file');
+    } else {
+        updateStartUploadButtonState();
+    }
+    showToast(`Selected "${fileName}" — tap Start Ingestion to sync.`, "success");
+    document.getElementById('btnStartUpload')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function clearSelectedFile(e) {
@@ -432,9 +603,15 @@ function clearSelectedFile(e) {
     selectedFile = null;
     const finput = document.getElementById('csvFileInput');
     if (finput) finput.value = "";
-    document.getElementById('selectedFileInfo').classList.add('hidden');
+    document.getElementById('selectedFileInfo')?.classList.add('hidden');
+    const metaEl = document.getElementById('selectedFileMeta');
+    if (metaEl) {
+        metaEl.innerText = '';
+        metaEl.classList.add('hidden');
+    }
+    setUploadInlineNotice('');
     if (currentUploadTab === 'file') {
-        document.getElementById('btnStartUpload').setAttribute('disabled', 'true');
+        document.getElementById('btnStartUpload')?.setAttribute('disabled', 'true');
     }
 }
 
@@ -442,6 +619,7 @@ function clearSelectedFile(e) {
 async function submitUpload() {
     if (isUploading) return;
     isUploading = true;
+    setUploadInlineNotice('');
     const btn = document.getElementById('btnStartUpload');
     const mode = document.querySelector('input[name="uploadMode"]:checked').value;
     const progressContainer = document.getElementById('uploadProgressContainer');
@@ -452,6 +630,9 @@ async function submitUpload() {
     btn.setAttribute('disabled', 'true');
     progressContainer.classList.remove('hidden');
     setUploadProgressStage(progressBar, percentText, statusText, "Preparing collection ingestion...", false);
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 120000);
 
     try {
         let resp;
@@ -467,6 +648,7 @@ async function submitUpload() {
             resp = await fetch("/api/inventory/import-drive", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
+                signal: controller.signal,
                 body: JSON.stringify({
                     file_id: pickedDriveFile.id,
                     file_name: pickedDriveFile.name,
@@ -485,11 +667,12 @@ async function submitUpload() {
             setUploadProgressStage(progressBar, percentText, statusText, "Uploading CSV & importing collection...", false);
 
             const formData = new FormData();
-            formData.append("file", selectedFile);
+            formData.append("file", selectedFile, selectedFile.name || "ManaBox_Collection.csv");
             formData.append("mode", mode);
 
             resp = await fetch("/api/inventory/upload", {
                 method: "POST",
+                signal: controller.signal,
                 body: formData,
             });
         }
@@ -497,9 +680,16 @@ async function submitUpload() {
         await handleInventoryImportResponse(resp, progressBar, percentText, statusText);
 
     } catch (err) {
-        closeUploadModal();
-        showToast(`Ingestion error: ${err.message}`, "error");
+        if (err && err.name === 'AbortError') {
+            const msg = 'Upload timed out after 120 seconds. Check your connection and try again.';
+            setUploadInlineNotice(msg, 'error');
+            showToast(msg, 'error');
+        } else {
+            setUploadInlineNotice(`Ingestion error: ${err.message}`, 'error');
+            showToast(`Ingestion error: ${err.message}`, "error");
+        }
     } finally {
+        clearTimeout(timeoutId);
         isUploading = false;
         updateStartUploadButtonState();
         progressContainer.classList.add('hidden');
@@ -1027,6 +1217,39 @@ async function loadInventoryActiveOrdersBanner() {
     }
 }
 
+async function consumeSharedInventoryFile() {
+    if (!('caches' in window)) return;
+    try {
+        const cache = await caches.open(SHARE_CACHE_NAME);
+        const cachedResp = await cache.match('/inventory/shared-csv');
+        if (!cachedResp) return;
+
+        const blob = await cachedResp.blob();
+        const encodedName = cachedResp.headers.get('X-Shared-Filename') || '';
+        let fileName = 'ManaBox_Collection.csv';
+        if (encodedName) {
+            try {
+                fileName = decodeURIComponent(encodedName);
+            } catch (_) {
+                fileName = encodedName;
+            }
+        }
+        await cache.delete('/inventory/shared-csv');
+
+        if (window.history && window.history.replaceState) {
+            const cleanUrl = new URL(window.location.href);
+            cleanUrl.searchParams.delete('shared');
+            window.history.replaceState({}, document.title, cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+        }
+
+        openUploadModal();
+        const sharedFile = new File([blob], fileName, { type: blob.type || 'text/csv' });
+        await validateAndSelectCsvFile(sharedFile);
+    } catch (err) {
+        console.debug('Failed to consume shared CSV:', err);
+    }
+}
+
 // Initial load on page ready (default to 25 per page on mobile viewports for faster initial render)
 document.addEventListener('DOMContentLoaded', () => {
     if (window.innerWidth < 640) {
@@ -1043,6 +1266,12 @@ document.addEventListener('DOMContentLoaded', () => {
             const clearBtn = document.getElementById('btnClearInventorySearch');
             if (clearBtn) clearBtn.classList.remove('hidden');
         }
+    }
+    if (window.CHIMERA_DRIVE_PICKER?.configured && window.gapi) {
+        ensurePickerLoaded().catch(() => {});
+    }
+    if (urlParams.get('shared') === '1') {
+        consumeSharedInventoryFile();
     }
     loadCardsPage(1);
     loadInventoryActiveOrdersBanner();

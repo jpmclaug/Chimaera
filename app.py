@@ -165,7 +165,7 @@ class _CachedUser:
         )
 
 
-_SCHEMA_MIGRATION_VERSION = "2026-12-tcg-orders-v2"
+_SCHEMA_MIGRATION_VERSION = "2026-12-watchlist-soft-inactivate-v1"
 
 
 def _migrate_db_schema(app):
@@ -265,6 +265,9 @@ def _migrate_db_schema(app):
                         ("cmc", "FLOAT"),
                         ("tcgplayer_product_id", "INTEGER"),
                         ("tcgplayer_market_price", "FLOAT"),
+                        ("is_active", "BOOLEAN DEFAULT 1 NOT NULL"),
+                        ("inactivated_at", "DATETIME"),
+                        ("inactivated_reason", "VARCHAR(64)"),
                     ]:
                         if col_name not in cols:
                             logger.info(f"Adding {col_name} column to watchlist_item...")
@@ -514,6 +517,7 @@ def _migrate_db_schema(app):
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_tcg_order_parent ON tcgplayer_order (parent_order_number)"))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS ix_vendor_price_watchlist_id ON vendor_price (watchlist_id)"))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_vendor_price_watchlist_vendor ON vendor_price (watchlist_id, vendor_name)"))
+                    conn.execute(db.text("CREATE INDEX IF NOT EXISTS ix_watchlist_item_user_active ON watchlist_item (user_id, is_active)"))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS ix_microcenter_item_store_id ON microcenter_item (store_id)"))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_mc_history_item_recorded ON microcenter_history (item_id, recorded_at)"))
                     conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_activity_user_created ON activity_log (user_id, created_at)"))
@@ -543,6 +547,9 @@ def _migrate_db_schema(app):
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS cmc FLOAT"))
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS tcgplayer_product_id INTEGER"))
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS tcgplayer_market_price FLOAT"))
+                        conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE NOT NULL"))
+                        conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS inactivated_at TIMESTAMP"))
+                        conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS inactivated_reason VARCHAR(64)"))
                         conn.execute(db.text("ALTER TABLE vendor_price ADD COLUMN IF NOT EXISTS search_url TEXT"))
                         conn.execute(db.text("ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS discord_webhook_url VARCHAR(500)"))
                         conn.execute(db.text("ALTER TABLE \"user\" ADD COLUMN IF NOT EXISTS inventory_gdrive_url TEXT"))
@@ -740,6 +747,7 @@ def _migrate_db_schema(app):
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_tcg_order_parent ON tcgplayer_order (parent_order_number)"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS ix_vendor_price_watchlist_id ON vendor_price (watchlist_id)"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_vendor_price_watchlist_vendor ON vendor_price (watchlist_id, vendor_name)"))
+                        conn.execute(db.text("CREATE INDEX IF NOT EXISTS ix_watchlist_item_user_active ON watchlist_item (user_id, is_active)"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS ix_microcenter_item_store_id ON microcenter_item (store_id)"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_mc_history_item_recorded ON microcenter_history (item_id, recorded_at)"))
                         conn.execute(db.text("CREATE INDEX IF NOT EXISTS idx_activity_user_created ON activity_log (user_id, created_at)"))
@@ -1602,6 +1610,7 @@ def create_app(test_config=None):
         users = User.query.order_by(User.created_at.desc()).all()
         all_cards = (
             WatchlistItem.query.options(db.joinedload(WatchlistItem.user))
+            .filter_by(is_active=True)
             .order_by(WatchlistItem.created_at.desc())
             .all()
         )
@@ -1784,7 +1793,10 @@ def create_app(test_config=None):
     def admin_get_all_cards():
         """Returns JSON list of all watchlist targets across all users."""
         user_id_filter = request.args.get("user_id")
+        include_inactive = (request.args.get("include_inactive") or "").strip().lower() in ("1", "true", "yes")
         query = WatchlistItem.query.options(db.joinedload(WatchlistItem.user)).order_by(WatchlistItem.created_at.desc())
+        if not include_inactive:
+            query = query.filter_by(is_active=True)
         if user_id_filter:
             try:
                 query = query.filter_by(user_id=int(user_id_filter))
@@ -1918,7 +1930,7 @@ def create_app(test_config=None):
         try:
             missing_meta = [
                 item for item in watchlist_items
-                if not item.is_sealed and (not item.type_line or item.color_identity is None)
+                if getattr(item, "is_active", True) and not item.is_sealed and (not item.type_line or item.color_identity is None)
             ]
             if missing_meta:
                 names_to_fetch = list({item.name for item in missing_meta if item.name})
@@ -1985,8 +1997,13 @@ def create_app(test_config=None):
     def index():
         """Wishlist Dashboard view scoped to the authenticated user."""
         user = get_current_user()
-        items = WatchlistItem.query.filter_by(user_id=user.id).order_by(WatchlistItem.created_at.desc()).all()
-        enrich_watchlist_items_with_binder_status(items, user.id)
+        items = WatchlistItem.query.filter_by(user_id=user.id, is_active=True).order_by(WatchlistItem.created_at.desc()).all()
+        inactive_items = (
+            WatchlistItem.query.filter_by(user_id=user.id, is_active=False)
+            .order_by(WatchlistItem.inactivated_at.desc(), WatchlistItem.created_at.desc())
+            .all()
+        )
+        enrich_watchlist_items_with_binder_status(items + inactive_items, user.id)
 
         # Calculate summary KPIs
         total_items = len(items)
@@ -2003,12 +2020,16 @@ def create_app(test_config=None):
         last_poll_time = SystemSetting.get_val("last_poll_time")
         recent_poll_times = SystemSetting.get_recent_successful_runs("registry", limit=3)
         watchlist_items_json = [_serialize_watchlist_view_item(item) for item in items]
+        inactive_items_json = [_serialize_watchlist_view_item(item) for item in inactive_items]
         log_activity("PAGE_VIEW", details="Accessed Registry Dashboard", user=user)
 
         return render_template(
             "index.html",
             items=items,
             watchlist_items_json=watchlist_items_json,
+            inactive_items=inactive_items,
+            inactive_count=len(inactive_items),
+            inactive_items_json=inactive_items_json,
             total_items=total_items,
             deals_count=deals_count,
             total_target_value=total_target_value,
@@ -2026,7 +2047,7 @@ def create_app(test_config=None):
         from providers.sealed_trust import get_blocked_shops, get_trusted_shops
 
         user = get_current_user()
-        all_items = WatchlistItem.query.filter_by(user_id=user.id).order_by(WatchlistItem.created_at.desc()).all()
+        all_items = WatchlistItem.query.filter_by(user_id=user.id, is_active=True).order_by(WatchlistItem.created_at.desc()).all()
         enrich_watchlist_items_with_binder_status(all_items, user.id)
         deal_items = [item for item in all_items if item.is_deal]
 
@@ -2202,7 +2223,7 @@ def create_app(test_config=None):
 
         # Query user watchlist single cards (exclude sealed products) and enrich with collection ownership status
         user_items = [
-            it for it in WatchlistItem.query.filter_by(user_id=user.id).all()
+            it for it in WatchlistItem.query.filter_by(user_id=user.id, is_active=True).all()
             if not it.is_sealed
         ]
         enrich_watchlist_items_with_binder_status(user_items, user.id)
@@ -2296,6 +2317,7 @@ def create_app(test_config=None):
             # Mark which sealed products are already on the user's watchlist
             watched_rows = WatchlistItem.query.filter(
                 WatchlistItem.user_id == user.id,
+                WatchlistItem.is_active.is_(True),
                 WatchlistItem.tcgplayer_product_id.isnot(None),
             ).all()
             watched_by_pid = {int(w.tcgplayer_product_id): w for w in watched_rows if w.tcgplayer_product_id}
@@ -2351,6 +2373,7 @@ def create_app(test_config=None):
             # Annotate watchlist status
             watched_rows = WatchlistItem.query.filter(
                 WatchlistItem.user_id == user.id,
+                WatchlistItem.is_active.is_(True),
                 WatchlistItem.tcgplayer_product_id.isnot(None),
             ).all()
             watched_by_pid = {int(w.tcgplayer_product_id): w for w in watched_rows if w.tcgplayer_product_id}
@@ -2912,6 +2935,7 @@ def create_app(test_config=None):
 
         existing_rows = WatchlistItem.query.filter(
             WatchlistItem.user_id == user.id,
+            WatchlistItem.is_active.is_(True),
             WatchlistItem.tcgplayer_product_id.isnot(None),
         ).all()
         existing_by_pid = {int(r.tcgplayer_product_id): r for r in existing_rows if r.tcgplayer_product_id}
@@ -3081,7 +3105,7 @@ def create_app(test_config=None):
         user = get_current_user()
         tag_rows = (
             db.session.query(WatchlistItem.tag)
-            .filter(WatchlistItem.user_id == user.id, WatchlistItem.tag.isnot(None))
+            .filter(WatchlistItem.user_id == user.id, WatchlistItem.is_active.is_(True), WatchlistItem.tag.isnot(None))
             .distinct()
             .all()
         )
@@ -3524,10 +3548,11 @@ def create_app(test_config=None):
             set_code = None
             collector_number = None
 
-        # Check for duplicates within user's own watchlist
+        # Check for duplicates within user's own active watchlist
         if set_code is None:
             existing = WatchlistItem.query.filter(
                 WatchlistItem.user_id == user.id,
+                WatchlistItem.is_active.is_(True),
                 WatchlistItem.name.ilike(name),
                 (WatchlistItem.set_code == None) | (WatchlistItem.set_code == "") | (WatchlistItem.set_code == "ANY"),
                 WatchlistItem.finish == finish,
@@ -3537,6 +3562,7 @@ def create_app(test_config=None):
         else:
             existing = WatchlistItem.query.filter(
                 WatchlistItem.user_id == user.id,
+                WatchlistItem.is_active.is_(True),
                 WatchlistItem.name.ilike(name),
                 WatchlistItem.set_code == set_code,
                 WatchlistItem.collector_number == collector_number,
@@ -3653,8 +3679,8 @@ def create_app(test_config=None):
         # Step 1: Batch resolve metadata via Scryfall collection endpoint
         found_map, not_found = scryfall_provider.get_cards_collection(card_names)
 
-        # Fetch user's existing watchlist items for duplicate detection
-        existing_items = WatchlistItem.query.filter_by(user_id=user.id).all()
+        # Fetch user's existing active watchlist items for duplicate detection
+        existing_items = WatchlistItem.query.filter_by(user_id=user.id, is_active=True).all()
         existing_any_set = {
             item.name.lower()
             for item in existing_items
@@ -3830,7 +3856,10 @@ def create_app(test_config=None):
             else:
                 def _bg_bulk_poll(target_ids: list[int]):
                     with app.app_context():
-                        items_to_poll = WatchlistItem.query.filter(WatchlistItem.id.in_(target_ids)).all()
+                        items_to_poll = WatchlistItem.query.filter(
+                            WatchlistItem.id.in_(target_ids),
+                            WatchlistItem.is_active.is_(True),
+                        ).all()
                         deal_engine.poll_user_cards(items_to_poll, notify=True, fast_mode=True)
 
                 threading.Thread(target=_bg_bulk_poll, args=(list(added_ids),), daemon=True).start()
@@ -4081,7 +4110,7 @@ def create_app(test_config=None):
         user = get_current_user()
         tag_rows = (
             db.session.query(WatchlistItem.tag)
-            .filter(WatchlistItem.user_id == user.id, WatchlistItem.tag.isnot(None))
+            .filter(WatchlistItem.user_id == user.id, WatchlistItem.is_active.is_(True), WatchlistItem.tag.isnot(None))
             .distinct()
             .all()
         )
@@ -4096,6 +4125,8 @@ def create_app(test_config=None):
         item = db.session.get(WatchlistItem, item_id)
         if not item or item.user_id != user.id:
             return jsonify({"error": "Card not found in your target registry."}), 404
+        if not getattr(item, "is_active", True):
+            return jsonify({"error": "Cannot poll an inactive target. Reactivate it first."}), 400
 
         result = deal_engine.poll_card(item, notify=True)
         enrich_watchlist_items_with_binder_status([item], user.id)
@@ -4126,7 +4157,7 @@ def create_app(test_config=None):
                 if existing_job and existing_job.get("status") == "running":
                     return jsonify(dict(existing_job)), 202
 
-                total_items = WatchlistItem.query.filter_by(user_id=user_id).count()
+                total_items = WatchlistItem.query.filter_by(user_id=user_id, is_active=True).count()
                 job_state = {
                     "status": "running",
                     "completed": 0,
@@ -4139,7 +4170,7 @@ def create_app(test_config=None):
             def _run_refresh_job(uid: int):
                 with app.app_context():
                     try:
-                        u_items = WatchlistItem.query.filter_by(user_id=uid).all()
+                        u_items = WatchlistItem.query.filter_by(user_id=uid, is_active=True).all()
                         with _refresh_jobs_lock:
                             _refresh_jobs[uid]["total"] = len(u_items)
 
@@ -4198,7 +4229,7 @@ def create_app(test_config=None):
             t.start()
             return jsonify(dict(_refresh_jobs[user_id])), 202
 
-        items = WatchlistItem.query.filter_by(user_id=user_id).all()
+        items = WatchlistItem.query.filter_by(user_id=user_id, is_active=True).all()
         results = deal_engine.poll_user_cards(items, notify=True)
         now = utc_now()
         deals_found = sum(1 for s in results if s.get("is_deal"))
@@ -4226,7 +4257,7 @@ def create_app(test_config=None):
     def get_watchlist_ids():
         """Returns the list of WatchlistItem IDs for the current user."""
         user = get_current_user()
-        rows = WatchlistItem.query.with_entities(WatchlistItem.id).filter_by(user_id=user.id).order_by(WatchlistItem.id.asc()).all()
+        rows = WatchlistItem.query.with_entities(WatchlistItem.id).filter_by(user_id=user.id, is_active=True).order_by(WatchlistItem.id.asc()).all()
         return jsonify({"item_ids": [r[0] for r in rows], "total": len(rows)})
 
     @app.route("/api/watchlist/refresh-batch", methods=["POST"])
@@ -4246,6 +4277,7 @@ def create_app(test_config=None):
         if item_ids:
             items = WatchlistItem.query.filter(
                 WatchlistItem.user_id == user.id,
+                WatchlistItem.is_active.is_(True),
                 WatchlistItem.id.in_(item_ids),
             ).all()
 
@@ -4253,7 +4285,7 @@ def create_app(test_config=None):
 
         if finalize:
             now = utc_now()
-            all_user_items = WatchlistItem.query.filter_by(user_id=user.id).all()
+            all_user_items = WatchlistItem.query.filter_by(user_id=user.id, is_active=True).all()
             deals_found = sum(1 for it in all_user_items if it.is_deal)
             SystemSetting.record_successful_run(
                 "registry",
@@ -4284,24 +4316,176 @@ def create_app(test_config=None):
             job = dict(_refresh_jobs.get(user.id) or {"status": "idle", "completed": 0, "total": 0})
         return jsonify(job)
 
+    def _find_active_duplicate_watchlist_item(user_id: int, item: WatchlistItem):
+        """Returns an active WatchlistItem owned by user_id that conflicts with reactivating `item`, or None."""
+        if item.is_sealed and item.tcgplayer_product_id is not None:
+            return WatchlistItem.query.filter(
+                WatchlistItem.user_id == user_id,
+                WatchlistItem.is_active.is_(True),
+                WatchlistItem.id != item.id,
+                WatchlistItem.tcgplayer_product_id == item.tcgplayer_product_id,
+            ).first()
+        if item.is_any_version:
+            return WatchlistItem.query.filter(
+                WatchlistItem.user_id == user_id,
+                WatchlistItem.is_active.is_(True),
+                WatchlistItem.id != item.id,
+                WatchlistItem.name.ilike(item.name),
+                (WatchlistItem.set_code == None) | (WatchlistItem.set_code == "") | (WatchlistItem.set_code == "ANY"),
+                WatchlistItem.finish == (item.finish or "nonfoil"),
+            ).first()
+        return WatchlistItem.query.filter(
+            WatchlistItem.user_id == user_id,
+            WatchlistItem.is_active.is_(True),
+            WatchlistItem.id != item.id,
+            WatchlistItem.name.ilike(item.name),
+            WatchlistItem.set_code == item.set_code,
+            WatchlistItem.collector_number == item.collector_number,
+            WatchlistItem.finish == (item.finish or "nonfoil"),
+        ).first()
+
     @app.route("/api/watchlist/delete/<int:item_id>", methods=["DELETE", "POST"])
     @login_required
     def delete_card(item_id):
-        """Remove card and its associated vendor prices."""
+        """Inactivate a watchlist target (preserving history/prices) or permanently delete it when permanent=1."""
         user = get_current_user()
         item = db.session.get(WatchlistItem, item_id)
         if not item or item.user_id != user.id:
             return jsonify({"error": "Card not found in your target registry."}), 404
 
+        data = request.get_json(silent=True) or {}
+        permanent = (
+            (request.args.get("permanent") or "").strip().lower() in ("1", "true", "yes")
+            or bool(data.get("permanent", False))
+        )
         card_name = item.name
-        VendorPrice.query.filter_by(watchlist_id=item.id).delete(synchronize_session=False)
-        db.session.delete(item)
-        db.session.commit()
 
-        log_activity("CARD_DELETE", details=f"Removed target '{card_name}'", user=user)
+        if permanent:
+            db.session.delete(item)
+            db.session.commit()
+            log_activity("CARD_DELETE", details=f"Permanently deleted target '{card_name}'", user=user)
+            return jsonify({
+                "message": f"Permanently deleted {card_name} from watchlist history.",
+                "deleted_id": item_id,
+                "permanent": True,
+            })
+
+        if getattr(item, "is_active", True):
+            item.inactivate(reason="removed")
+            db.session.commit()
+            log_activity("CARD_DELETE", details=f"Inactivated target '{card_name}'", user=user)
+
+        enrich_watchlist_items_with_binder_status([item], user.id)
         return jsonify({
-            "message": f"Removed {card_name} from watchlist.",
+            "message": f"Inactivated {card_name} (moved to Inactive history).",
             "deleted_id": item_id,
+            "inactivated_id": item_id,
+            "inactivated": True,
+            "card": _serialize_watchlist_view_item(item),
+        })
+
+    @app.route("/api/watchlist/inactive", methods=["GET"])
+    @login_required
+    def get_inactive_watchlist():
+        """Returns JSON list of inactive watchlist targets for the current user."""
+        user = get_current_user()
+        items = (
+            WatchlistItem.query.filter_by(user_id=user.id, is_active=False)
+            .order_by(WatchlistItem.inactivated_at.desc(), WatchlistItem.created_at.desc())
+            .all()
+        )
+        enrich_watchlist_items_with_binder_status(items, user.id)
+        return jsonify({
+            "items": [_serialize_watchlist_view_item(item) for item in items],
+            "count": len(items),
+        })
+
+    @app.route("/api/watchlist/reactivate/<int:item_id>", methods=["POST"])
+    @login_required
+    def reactivate_card(item_id: int):
+        """Restores an inactive watchlist target back to active monitoring."""
+        user = get_current_user()
+        item = db.session.get(WatchlistItem, item_id)
+        if not item or item.user_id != user.id:
+            return jsonify({"error": "Card not found in your target registry."}), 404
+
+        if getattr(item, "is_active", True):
+            enrich_watchlist_items_with_binder_status([item], user.id)
+            return jsonify({
+                "success": True,
+                "message": f"{item.name} is already active on your watchlist.",
+                "card": _serialize_watchlist_view_item(item),
+            })
+
+        dup = _find_active_duplicate_watchlist_item(user.id, item)
+        if dup:
+            return jsonify({
+                "error": f"'{item.name}' already has an active matching entry on your watchlist.",
+                "duplicate_id": dup.id,
+            }), 409
+
+        item.reactivate()
+        db.session.commit()
+        enrich_watchlist_items_with_binder_status([item], user.id)
+        log_activity("CARD_REACTIVATE", details=f"Reactivated target '{item.name}'", user=user)
+        return jsonify({
+            "success": True,
+            "message": f"Reactivated {item.name} on your watchlist.",
+            "card": _serialize_watchlist_view_item(item),
+        })
+
+    @app.route("/api/watchlist/bulk-reactivate", methods=["POST"])
+    @login_required
+    def bulk_reactivate_cards():
+        """Reactivates multiple inactive watchlist targets for the current user."""
+        user = get_current_user()
+        data = request.get_json(silent=True) or {}
+        card_ids = data.get("card_ids", [])
+        if not card_ids or not isinstance(card_ids, list):
+            return jsonify({"error": "No target card IDs provided."}), 400
+
+        try:
+            valid_ids = [int(cid) for cid in card_ids]
+        except (ValueError, TypeError):
+            return jsonify({"error": "Invalid card ID format."}), 400
+
+        items = WatchlistItem.query.filter(
+            WatchlistItem.id.in_(valid_ids),
+            WatchlistItem.user_id == user.id,
+            WatchlistItem.is_active.is_(False),
+        ).all()
+        if not items:
+            return jsonify({"error": "No matching inactive cards found in your target registry."}), 404
+
+        reactivated = []
+        skipped = []
+        for item in items:
+            dup = _find_active_duplicate_watchlist_item(user.id, item)
+            if dup:
+                skipped.append({"id": item.id, "name": item.name, "reason": "Already active on watchlist."})
+                continue
+            item.reactivate()
+            reactivated.append(item)
+
+        if reactivated:
+            db.session.commit()
+            enrich_watchlist_items_with_binder_status(reactivated, user.id)
+            names_summary = ", ".join(it.name for it in reactivated[:5])
+            if len(reactivated) > 5:
+                names_summary += f" and {len(reactivated) - 5} more"
+            log_activity(
+                "CARD_BULK_REACTIVATE",
+                details=f"Bulk reactivated {len(reactivated)} targets: {names_summary}",
+                user=user,
+            )
+
+        return jsonify({
+            "success": True,
+            "message": f"Reactivated {len(reactivated)} target(s)" + (f" ({len(skipped)} skipped as duplicates)." if skipped else "."),
+            "reactivated_ids": [it.id for it in reactivated],
+            "skipped": skipped,
+            "count": len(reactivated),
+            "cards": [_serialize_watchlist_view_item(it) for it in reactivated],
         })
 
     @app.route("/api/watchlist/acquire/<int:item_id>", methods=["POST"])
@@ -4313,7 +4497,7 @@ def create_app(test_config=None):
         """
         user = get_current_user()
         item = db.session.get(WatchlistItem, item_id)
-        if not item or item.user_id != user.id:
+        if not item or item.user_id != user.id or not getattr(item, "is_active", True):
             return jsonify({"error": "Target not found on your watchlist."}), 404
 
         data = request.get_json(silent=True) or {}
@@ -4379,13 +4563,13 @@ def create_app(test_config=None):
                 db.session.flush()
                 inventory_card_id = new_inv.id
 
-        # Delete from watchlist
-        VendorPrice.query.filter_by(watchlist_id=item.id).delete(synchronize_session=False)
-        db.session.delete(item)
+        # Soft-inactivate from watchlist so prior settings & vendor prices remain visible in history
+        item.inactivate(reason="acquired")
         db.session.commit()
         if add_to_inventory:
             inventory_manager.bump_inventory_version(user.id)
 
+        enrich_watchlist_items_with_binder_status([item], user.id)
         msg = f"Acquired '{card_name}' in person!"
         if add_to_inventory:
             msg += f" Added to inventory binder '{binder_name}'."
@@ -4399,6 +4583,8 @@ def create_app(test_config=None):
             "success": True,
             "message": msg,
             "deleted_id": item_id,
+            "inactivated": True,
+            "card": _serialize_watchlist_view_item(item),
             "card_name": card_name,
             "inventory_added": add_to_inventory,
             "inventory_card_id": inventory_card_id,
@@ -4408,7 +4594,7 @@ def create_app(test_config=None):
     @app.route("/api/watchlist/bulk-delete", methods=["POST"])
     @login_required
     def bulk_delete_cards():
-        """Remove multiple cards and their associated vendor prices."""
+        """Inactivate multiple cards (preserving history/prices) or permanently delete when permanent=True."""
         user = get_current_user()
         data = request.get_json(silent=True) or {}
         card_ids = data.get("card_ids", [])
@@ -4420,40 +4606,59 @@ def create_app(test_config=None):
         except (ValueError, TypeError):
             return jsonify({"error": "Invalid card ID format."}), 400
 
-        items = WatchlistItem.query.filter(
+        permanent = bool(data.get("permanent", False))
+        query = WatchlistItem.query.filter(
             WatchlistItem.id.in_(valid_ids),
             WatchlistItem.user_id == user.id,
-        ).all()
+        )
+        if not permanent:
+            query = query.filter(WatchlistItem.is_active.is_(True))
+        items = query.all()
 
         if not items:
             return jsonify({"error": "No matching cards found in your target registry."}), 404
 
-        deleted_ids = []
-        deleted_names = []
-        for item in items:
-            deleted_ids.append(item.id)
-            deleted_names.append(item.name)
-
-        VendorPrice.query.filter(VendorPrice.watchlist_id.in_(deleted_ids)).delete(synchronize_session=False)
-
-        for item in items:
-            db.session.delete(item)
-
-        db.session.commit()
-
+        deleted_ids = [item.id for item in items]
+        deleted_names = [item.name for item in items]
         names_summary = ", ".join(deleted_names[:5])
         if len(deleted_names) > 5:
             names_summary += f" and {len(deleted_names) - 5} more"
+
+        if permanent:
+            for item in items:
+                db.session.delete(item)
+            db.session.commit()
+            log_activity(
+                "CARD_BULK_DELETE",
+                details=f"Bulk permanently deleted {len(deleted_ids)} targets: {names_summary}",
+                user=user,
+            )
+            return jsonify({
+                "message": f"Successfully permanently deleted {len(deleted_ids)} target(s) from watchlist history.",
+                "deleted_ids": deleted_ids,
+                "permanent": True,
+                "count": len(deleted_ids),
+            })
+
+        for item in items:
+            item.inactivate(reason="removed")
+
+        db.session.commit()
+        enrich_watchlist_items_with_binder_status(items, user.id)
+
         log_activity(
             "CARD_BULK_DELETE",
-            details=f"Bulk removed {len(deleted_ids)} targets: {names_summary}",
+            details=f"Bulk removed {len(deleted_ids)} targets (inactivated): {names_summary}",
             user=user,
         )
 
         return jsonify({
-            "message": f"Successfully de-registered {len(deleted_ids)} target(s) from surveillance registry.",
+            "message": f"Successfully inactivated {len(deleted_ids)} target(s) (moved to Inactive history).",
             "deleted_ids": deleted_ids,
+            "inactivated_ids": deleted_ids,
+            "inactivated": True,
             "count": len(deleted_ids),
+            "cards": [_serialize_watchlist_view_item(it) for it in items],
         })
 
     @app.route("/api/watchlist/bulk-tag", methods=["POST"])
@@ -4533,7 +4738,7 @@ def create_app(test_config=None):
         if not user_id or not purchased_items:
             return [], {}, list(purchased_items or [])
 
-        user_targets = WatchlistItem.query.filter_by(user_id=user_id).all()
+        user_targets = WatchlistItem.query.filter_by(user_id=user_id, is_active=True).all()
         matched_models: Dict[int, WatchlistItem] = {}
         matched_targets: Dict[int, Dict[str, Any]] = {}
         unmatched_purchases: List[Dict[str, Any]] = []
@@ -4949,6 +5154,7 @@ def create_app(test_config=None):
             explicit_items = WatchlistItem.query.filter(
                 WatchlistItem.id.in_(explicit_target_ids),
                 WatchlistItem.user_id == user.id,
+                WatchlistItem.is_active.is_(True),
             ).all()
             if not explicit_items and not ((add_to_inventory or track_order) and items_list):
                 return ({"error": "No matching targets found in your registry."}, 404)
@@ -4965,7 +5171,7 @@ def create_app(test_config=None):
         for item in targets_to_delete.values():
             deleted_ids.append(item.id)
             deleted_names.append(item.name)
-            db.session.delete(item)
+            item.inactivate(reason="purchased")
 
         # 2. Group purchased items by package and log orders/inventory
         inv_mode = (inventory_mode or "ordered").strip().lower()
@@ -5573,7 +5779,7 @@ def create_app(test_config=None):
                     deleted_ids.append(item.id)
                     deleted_names.append(item.name)
                     extra_deleted.append(item.name)
-                    db.session.delete(item)
+                    item.inactivate(reason="purchased")
             if extra_deleted:
                 log_activity(
                     "PURCHASE_RECONCILIATION",
@@ -5667,7 +5873,7 @@ def create_app(test_config=None):
         )
 
         # Precompute watchlist names for preview badges
-        user_watchlist = WatchlistItem.query.filter_by(user_id=user.id).all()
+        user_watchlist = WatchlistItem.query.filter_by(user_id=user.id, is_active=True).all()
 
         untracked_manifest_lines = ["Qty\tDescription"]
         new_orders_count = 0
@@ -6814,7 +7020,7 @@ def create_app(test_config=None):
                     owned_map[k] += qty
 
             # 2. Fetch user watchlist items
-            watched_items = WatchlistItem.query.filter_by(user_id=user_id).all()
+            watched_items = WatchlistItem.query.filter_by(user_id=user_id, is_active=True).all()
             watched_map: Dict[str, bool] = {}
             for wi in watched_items:
                 for k in get_card_match_keys(wi.name):
@@ -9017,7 +9223,7 @@ def create_app(test_config=None):
         scryfall_id = data.get("scryfall_id")
         tag = data.get("tag", "Secret Lair").strip()
 
-        existing = WatchlistItem.query.filter_by(user_id=user.id, name=card_name).first()
+        existing = WatchlistItem.query.filter_by(user_id=user.id, name=card_name, is_active=True).first()
         if existing:
             return jsonify({"success": True, "already_exists": True, "message": f"'{card_name}' is already on your watchlist."})
 
@@ -9083,6 +9289,11 @@ def create_app(test_config=None):
             user_email=user.email or "",
             active_tab="inventory",
         )
+
+    @app.route("/inventory/share-target", methods=["GET", "POST"])
+    def inventory_share_target():
+        """Graceful fallback if Android PWA share_target hits Flask without the Service Worker active."""
+        return redirect(url_for("inventory_view"))
 
     @app.route("/api/inventory/cards", methods=["GET"])
     @login_required
@@ -9315,10 +9526,23 @@ def create_app(test_config=None):
         source_label = "CSV Upload"
         if "file" in request.files:
             file_obj = request.files["file"]
-            if file_obj and file_obj.filename:
+            if file_obj is not None:
                 try:
-                    csv_content = file_obj.read().decode("utf-8-sig", errors="replace")
-                    source_label = f"Local CSV ({file_obj.filename})"
+                    raw_bytes = file_obj.read()
+                    if not raw_bytes:
+                        return jsonify({
+                            "error": "The uploaded CSV file is empty (0 bytes). If picking from Google Drive on mobile, wait for the file to finish downloading and try again."
+                        }), 400
+                    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+                        csv_content = raw_bytes.decode("utf-16", errors="replace")
+                    elif b"\x00" in raw_bytes[:8192]:
+                        return jsonify({
+                            "error": "The selected file appears to be a binary file rather than a ManaBox CSV export."
+                        }), 400
+                    else:
+                        csv_content = raw_bytes.decode("utf-8-sig", errors="replace")
+                    display_name = (file_obj.filename or "").strip() or "ManaBox_Collection.csv"
+                    source_label = f"Local CSV ({display_name})"
                 except Exception as e:
                     return jsonify({"error": f"Failed to read uploaded file: {str(e)}"}), 400
         elif request.is_json:

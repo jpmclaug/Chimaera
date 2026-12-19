@@ -287,7 +287,7 @@ class PerfAndMobileUXTestSuite(unittest.TestCase):
 
         with open(os.path.join(BASE_DIR, "static", "sw.js"), "r", encoding="utf-8") as f:
             sw = f.read()
-        self.assertIn("chimaera-static-v4", sw)
+        self.assertIn("chimaera-static-v8", sw)
         self.assertIn("chimaera-art-v3", sw)
         self.assertIn("navigationPreload", sw)
         self.assertIn("/normal/", sw)

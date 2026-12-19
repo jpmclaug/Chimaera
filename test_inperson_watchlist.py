@@ -238,9 +238,12 @@ class InPersonWatchlistTestSuite(unittest.TestCase):
         self.assertIsNotNone(data["inventory_item_id"])
 
         with self.app.app_context():
-            # Watchlist item should be deleted
+            # Watchlist item should be soft-inactivated (preserving history)
             item = WatchlistItem.query.get(card_id)
-            self.assertIsNone(item)
+            self.assertIsNotNone(item)
+            self.assertFalse(item.is_active)
+            self.assertEqual(item.inactivated_reason, "acquired")
+            self.assertIsNotNone(item.inactivated_at)
 
             # Inventory card should be created
             inv = UserInventoryCard.query.filter_by(user_id=user_id, name="Mox Diamond").first()
@@ -290,7 +293,10 @@ class InPersonWatchlistTestSuite(unittest.TestCase):
         self.assertIsNone(data["inventory_item_id"])
 
         with self.app.app_context():
-            self.assertIsNone(WatchlistItem.query.get(card_id))
+            item = WatchlistItem.query.get(card_id)
+            self.assertIsNotNone(item)
+            self.assertFalse(item.is_active)
+            self.assertEqual(item.inactivated_reason, "acquired")
             inv = UserInventoryCard.query.filter_by(user_id=user_id, name="Lightning Bolt").first()
             self.assertIsNone(inv)
 

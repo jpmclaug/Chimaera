@@ -8,6 +8,28 @@
   "orientation": "any",
   "background_color": "#10141D",
   "theme_color": "#10141D",
+  "share_target": {
+    "action": "/inventory/share-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url",
+      "files": [
+        {
+          "name": "csv_file",
+          "accept": [
+            "text/csv",
+            "text/comma-separated-values",
+            "application/csv",
+            "text/plain",
+            ".csv"
+          ]
+        }
+      ]
+    }
+  },
   "icons": [
     {
       "src": "/static/img/icon-192.png",

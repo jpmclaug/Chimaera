@@ -120,11 +120,16 @@ class User(db.Model):
 
     @property
     def card_count(self):
-        """Returns total count of cards monitored by this user."""
+        """Returns total count of active cards monitored by this user."""
         try:
-            return db.session.query(func.count(WatchlistItem.id)).filter(WatchlistItem.user_id == self.id).scalar() or 0
+            return (
+                db.session.query(func.count(WatchlistItem.id))
+                .filter(WatchlistItem.user_id == self.id, WatchlistItem.is_active.is_(True))
+                .scalar()
+                or 0
+            )
         except Exception:
-            return len(self.watchlist_items)
+            return sum(1 for item in self.watchlist_items if getattr(item, "is_active", True))
 
     @property
     def total_inventory_cards(self) -> int:
@@ -267,6 +272,9 @@ class WatchlistItem(db.Model):
     """Magic: The Gathering card monitored on user's watchlist."""
 
     __tablename__ = "watchlist_item"
+    __table_args__ = (
+        db.Index("ix_watchlist_item_user_active", "user_id", "is_active"),
+    )
 
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(
@@ -294,7 +302,22 @@ class WatchlistItem(db.Model):
     cmc = db.Column(db.Float, nullable=True)
     tcgplayer_product_id = db.Column(db.Integer, nullable=True, index=True)
     tcgplayer_market_price = db.Column(db.Float, nullable=True)
+    is_active = db.Column(db.Boolean, default=True, nullable=False, index=True)
+    inactivated_at = db.Column(db.DateTime, nullable=True)
+    inactivated_reason = db.Column(db.String(64), nullable=True)
     created_at = db.Column(db.DateTime, default=utc_now)
+
+    def inactivate(self, reason: str = "removed"):
+        """Marks this watchlist target inactive while preserving its history and vendor prices."""
+        self.is_active = False
+        self.inactivated_at = utc_now()
+        self.inactivated_reason = reason
+
+    def reactivate(self):
+        """Restores an inactive watchlist target back to active monitoring."""
+        self.is_active = True
+        self.inactivated_at = None
+        self.inactivated_reason = None
 
     # Relationships
     vendor_prices = db.relationship(
@@ -677,6 +700,9 @@ class WatchlistItem(db.Model):
             "notify_scg_stock": bool(self.notify_scg_stock if self.notify_scg_stock is not None else True),
             "notify_csi_stock": bool(self.notify_csi_stock if self.notify_csi_stock is not None else True),
             "tag": self.tag,
+            "is_active": bool(self.is_active if self.is_active is not None else True),
+            "inactivated_at": self.inactivated_at.isoformat() if self.inactivated_at else None,
+            "inactivated_reason": self.inactivated_reason,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "is_any_version": self.is_any_version,
             "is_sealed": self.is_sealed,

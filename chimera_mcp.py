@@ -293,6 +293,17 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "description": "Optional field to group items by in the response ('tag', 'color', 'type', 'price_rating', 'finish'). Defaults to 'none'.",
                     "default": "none",
                 },
+                "status": {
+                    "type": "string",
+                    "enum": ["active", "inactive", "all"],
+                    "description": "Filter by watchlist item status: 'active' (default), 'inactive' (removed/acquired history), or 'all'.",
+                    "default": "active",
+                },
+                "include_inactive": {
+                    "type": "boolean",
+                    "description": "If true, includes inactive (removed/acquired) watchlist items alongside active ones (equivalent to status='all'). Defaults to false.",
+                    "default": False,
+                },
                 "include_vendor_details": {
                     "type": "boolean",
                     "description": "Whether to include full itemized vendor price history objects in each card record. Defaults to true.",
@@ -1690,7 +1701,15 @@ def _execute_get_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any]:
     filter_cards = _parse_card_input_list(args)
     filter_names_lower = {c["clean_name"].lower() for c in filter_cards} if filter_cards else set()
 
+    status_filter = (args.get("status") or ("all" if args.get("include_inactive") else "active")).strip().lower()
+    if status_filter not in ("active", "inactive", "all"):
+        status_filter = "active"
+
     q = WatchlistItem.query.filter_by(user_id=user.id)
+    if status_filter == "active":
+        q = q.filter(WatchlistItem.is_active.is_(True))
+    elif status_filter == "inactive":
+        q = q.filter(WatchlistItem.is_active.is_(False))
     if query_str and len(filter_names_lower) <= 1:
         q = q.filter(WatchlistItem.name.ilike(f"%{query_str}%"))
     if untagged_only:
@@ -1701,7 +1720,8 @@ def _execute_get_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any]:
         tag_filters = [WatchlistItem.tag.ilike(f"%{tg}%") for tg in tags_list]
         q = q.filter(db.or_(*tag_filters))
 
-    all_user_items_count = WatchlistItem.query.filter_by(user_id=user.id).count()
+    all_user_items_count = WatchlistItem.query.filter_by(user_id=user.id, is_active=True).count()
+    inactive_user_items_count = WatchlistItem.query.filter_by(user_id=user.id, is_active=False).count()
     items = q.order_by(WatchlistItem.name.asc()).all()
 
     # Batch enrich binder status in a single pass to eliminate N+1 queries
@@ -1848,6 +1868,8 @@ def _execute_get_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any]:
 
     summary = {
         "total_watchlist_count": all_user_items_count,
+        "inactive_count": inactive_user_items_count,
+        "status_filter": status_filter,
         "total_matching": len(serialized),
         "returned_count": min(len(serialized), limit),
         "deals_count": sum(1 for i in serialized if i.get("is_deal")),
@@ -1886,7 +1908,7 @@ def _execute_get_active_deals(user: User, args: dict[str, Any]) -> dict[str, Any
     result: dict[str, Any] = {}
 
     if category in ("all", "singles", "watchlist"):
-        watchlist_items = WatchlistItem.query.filter_by(user_id=user.id).all()
+        watchlist_items = WatchlistItem.query.filter_by(user_id=user.id, is_active=True).all()
         singles_deals = [item.to_dict() for item in watchlist_items if item.is_deal]
         singles_deals.sort(key=lambda x: x.get("savings_percent", 0.0), reverse=True)
         result["singles_deals"] = singles_deals
@@ -2168,7 +2190,7 @@ def _execute_search_card_prices(user: User, args: dict[str, Any]) -> dict[str, A
 
     # Pre-fetch user's entire inventory & watchlist for fast matching
     owned_cards = UserInventoryCard.query.filter_by(user_id=user.id).all()
-    watched_items = WatchlistItem.query.filter_by(user_id=user.id).all()
+    watched_items = WatchlistItem.query.filter_by(user_id=user.id, is_active=True).all()
 
     # 1. Single-card query: retain full backward-compatible schema
     if len(extracted_items) == 1 and not args.get("cards") and not args.get("card_names"):
@@ -2620,10 +2642,11 @@ def _execute_add_to_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any
                 except (ValueError, TypeError):
                     pass
 
-        # Look up existing watchlist entry for user
+        # Look up existing active watchlist entry for user
         if set_code is None:
             existing = WatchlistItem.query.filter(
                 WatchlistItem.user_id == user.id,
+                WatchlistItem.is_active.is_(True),
                 WatchlistItem.name.ilike(resolved_name),
                 (WatchlistItem.set_code == None) | (WatchlistItem.set_code == "") | (WatchlistItem.set_code == "ANY"),
                 WatchlistItem.finish == finish,
@@ -2631,6 +2654,7 @@ def _execute_add_to_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any
         else:
             existing = WatchlistItem.query.filter(
                 WatchlistItem.user_id == user.id,
+                WatchlistItem.is_active.is_(True),
                 WatchlistItem.name.ilike(resolved_name),
                 WatchlistItem.set_code == set_code,
                 WatchlistItem.finish == finish,
@@ -3082,7 +3106,7 @@ def _execute_modify_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any
         }
 
     user_targets = (
-        WatchlistItem.query.filter_by(user_id=user.id)
+        WatchlistItem.query.filter_by(user_id=user.id, is_active=True)
         .order_by(WatchlistItem.id.asc())
         .all()
     )
@@ -3285,7 +3309,7 @@ def _execute_modify_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any
 
     active_tags = sorted({
         t.tag.strip()
-        for t in WatchlistItem.query.filter_by(user_id=user.id).all()
+        for t in WatchlistItem.query.filter_by(user_id=user.id, is_active=True).all()
         if t.tag and t.tag.strip()
     })
 
@@ -3538,7 +3562,7 @@ def _execute_upload_inventory(user: User, args: dict[str, Any]) -> dict[str, Any
 
     if is_tcg_order_text:
         from tcgplayer_parser import extract_parenthetical_alias
-        user_targets = WatchlistItem.query.filter_by(user_id=user.id).all()
+        user_targets = WatchlistItem.query.filter_by(user_id=user.id, is_active=True).all()
         if user_targets:
             candidate_names = []
             for pc in parsed_cards:
@@ -3550,7 +3574,7 @@ def _execute_upload_inventory(user: User, args: dict[str, Any]) -> dict[str, Any
             for target in user_targets:
                 if any(card_names_match(cand, target.name) for cand in candidate_names):
                     watchlist_removed_names.append(target.name)
-                    db.session.delete(target)
+                    target.inactivate(reason="purchased")
             if watchlist_removed_names:
                 db.session.commit()
 
@@ -3848,7 +3872,7 @@ def _execute_reconcile_watchlist(user: User, args: dict[str, Any]) -> dict[str, 
     binder_name = (args.get("binder_name") or "Acquired").strip() or "Acquired"
     condition = (args.get("condition") or "Near Mint").strip() or "Near Mint"
 
-    user_targets = WatchlistItem.query.filter_by(user_id=user.id).all()
+    user_targets = WatchlistItem.query.filter_by(user_id=user.id, is_active=True).all()
     if not user_targets:
         return {
             "total_requested": 0,
@@ -3893,10 +3917,11 @@ def _execute_reconcile_watchlist(user: User, args: dict[str, Any]) -> dict[str, 
 
     removed_items_serialized = [t.to_dict() for t in matched_targets.values()]
 
-    # Delete watchlist rows (SQLAlchemy cascade deletes associated vendor_price records)
+    # Soft-inactivate watchlist rows (preserving prior configuration and VendorPrice history)
     if matched_targets:
+        rec_reason = "acquired" if add_to_inventory else "reconciled"
         for t in matched_targets.values():
-            db.session.delete(t)
+            t.inactivate(reason=rec_reason)
 
     # Ingest into inventory if requested
     inventory_added_count = 0
@@ -3948,7 +3973,7 @@ def _execute_manage_tcgplayer_orders(user: User, args: dict[str, Any]) -> dict[s
     def _auto_remove_watchlist_matches(items_dicts: list[dict[str, Any]]) -> list[str]:
         if not items_dicts:
             return []
-        user_targets = WatchlistItem.query.filter_by(user_id=user.id).all()
+        user_targets = WatchlistItem.query.filter_by(user_id=user.id, is_active=True).all()
         if not user_targets:
             return []
         removed_names: list[str] = []
@@ -3961,7 +3986,7 @@ def _execute_manage_tcgplayer_orders(user: User, args: dict[str, Any]) -> dict[s
                     to_delete[target.id] = target
         for target in to_delete.values():
             removed_names.append(target.name)
-            db.session.delete(target)
+            target.inactivate(reason="purchased")
         return removed_names
 
     action = (args.get("action") or "list").strip().lower()
@@ -4137,7 +4162,7 @@ def _execute_scan_sealed_retailers(user: User, args: dict[str, Any]) -> dict[str
     include_unverified = bool(args.get("include_unverified", False))
     live = bool(args.get("live", True))
 
-    all_items = WatchlistItem.query.filter_by(user_id=user.id).all()
+    all_items = WatchlistItem.query.filter_by(user_id=user.id, is_active=True).all()
     sealed_items = [i for i in all_items if i.is_sealed]
     if query_str:
         sealed_items = [i for i in sealed_items if query_str in (i.name or "").lower()]

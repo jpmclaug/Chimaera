@@ -249,14 +249,18 @@ class TestTCGPlayerPurchaseReconciliation(unittest.TestCase):
 
         # Verify DB state
         with self.app.app_context():
-            remaining_targets = WatchlistItem.query.filter_by(user_id=user_id).all()
+            remaining_targets = WatchlistItem.query.filter_by(user_id=user_id, is_active=True).all()
             self.assertEqual(len(remaining_targets), 1)
             self.assertEqual(remaining_targets[0].id, t3_id)
             self.assertEqual(remaining_targets[0].name, "Rhystic Study")
 
-            # Vendor price deleted
+            # Inactivated targets & their vendor prices remain preserved in history
+            t1_db = db.session.get(WatchlistItem, t1_id)
+            self.assertIsNotNone(t1_db)
+            self.assertFalse(t1_db.is_active)
+            self.assertEqual(t1_db.inactivated_reason, "purchased")
             vps = VendorPrice.query.filter_by(watchlist_id=t1_id).all()
-            self.assertEqual(len(vps), 0)
+            self.assertEqual(len(vps), 1)
 
             # Inventory cards added
             inv = UserInventoryCard.query.filter_by(user_id=user_id).all()
@@ -685,7 +689,7 @@ class TestTCGPlayerPurchaseReconciliation(unittest.TestCase):
         self.assertEqual(len(data["orders"]), 1)
 
         with self.app.app_context():
-            remaining = WatchlistItem.query.filter_by(user_id=user_id).all()
+            remaining = WatchlistItem.query.filter_by(user_id=user_id, is_active=True).all()
             self.assertEqual(len(remaining), 1)
             self.assertEqual(remaining[0].id, w3_id)
             self.assertEqual(remaining[0].name, "Rhystic Study")
@@ -759,7 +763,7 @@ class TestTCGPlayerPurchaseReconciliation(unittest.TestCase):
         with self.app.app_context():
             ordered_cards = UserInventoryCard.query.filter_by(user_id=user_id, binder_name="Ordered").all()
             self.assertEqual(sum(c.quantity for c in ordered_cards), 2)
-            remaining = WatchlistItem.query.filter_by(user_id=user_id).all()
+            remaining = WatchlistItem.query.filter_by(user_id=user_id, is_active=True).all()
             self.assertEqual([r.name for r in remaining], ["Rhystic Study"])
 
     def test_deterministic_fallback_id_promo_filter_and_tracking_extraction(self):
@@ -937,7 +941,7 @@ class TestTCGPlayerPurchaseReconciliation(unittest.TestCase):
 
         with self.app.app_context():
             self.assertEqual(TCGPlayerOrder.query.filter_by(user_id=user_id).count(), 0)
-            self.assertEqual(WatchlistItem.query.filter_by(user_id=user_id).count(), 1)
+            self.assertEqual(WatchlistItem.query.filter_by(user_id=user_id, is_active=True).count(), 1)
 
         # 2. Commit selected package
         commit_res = self.client.post(

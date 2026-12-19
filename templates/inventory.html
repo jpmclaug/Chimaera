@@ -261,154 +261,165 @@
 <!-- Upload / Sync ManaBox CSV Modal                                            -->
 <!-- ========================================================================= -->
 <div id="uploadModal" class="hidden fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-3 sm:p-4 sm:backdrop-blur-sm">
-    <div class="bg-[#1B2230] border-2 border-[#263245] max-w-lg w-full p-4 sm:p-6 space-y-4 sm:space-y-5 max-h-[90vh] max-h-[90dvh] overflow-y-auto modal-scrollable shadow-2xl relative">
-        <button onclick="closeUploadModal()" class="absolute top-3 right-3 text-[#64748B] hover:text-white font-mono text-2xl leading-none min-w-[40px] min-h-[40px] inline-flex items-center justify-center">&times;</button>
-        
-        <div>
+    <div class="bg-[#1B2230] border-2 border-[#263245] max-w-lg w-full max-h-[90vh] max-h-[90dvh] flex flex-col shadow-2xl relative">
+        <!-- Native file input placed outside hidden tab panels without restrictive accept filters for Android SAF/Drive compatibility -->
+        <input type="file" id="csvFileInput" class="visually-hidden-file-input" onclick="this.value = ''" onchange="handleFileSelect(event)">
+
+        <!-- Pinned Header -->
+        <div class="p-4 sm:px-6 pt-4 pb-3 border-b border-[#263245] flex-shrink-0 relative pr-12">
+            <button onclick="closeUploadModal()" class="absolute top-3 right-3 text-[#64748B] hover:text-white font-mono text-2xl leading-none min-w-[40px] min-h-[40px] inline-flex items-center justify-center">&times;</button>
             <div class="text-[10px] font-mono text-[#10B981] uppercase tracking-wider mb-1">// INVENTORY INGESTION</div>
             <h2 class="font-heading font-bold text-lg text-white uppercase">Sync ManaBox Collection</h2>
             <p class="text-xs text-[#94A3B8] font-sans mt-1">Pick your ManaBox collection CSV (or Google Sheet) from Google Drive, or upload a local file.</p>
         </div>
 
-        <!-- Ingestion Source Switcher Tabs -->
-        <div class="flex border-b border-[#263245] gap-2 text-xs font-mono">
-            <button type="button" id="tabBtnGdrive" onclick="switchUploadTab('gdrive')"
-                    class="pb-2 px-3 border-b-2 border-[#10B981] text-[#10B981] font-bold uppercase flex items-center gap-1.5 transition">
-                <span>☁️ Google Drive</span>
-                <span class="text-[9px] px-1 py-0.2 bg-emerald-500/20 text-emerald-400 rounded">Recommended</span>
-            </button>
-            <button type="button" id="tabBtnFile" onclick="switchUploadTab('file')"
-                    class="pb-2 px-3 border-b-2 border-transparent text-[#94A3B8] hover:text-white font-bold uppercase flex items-center gap-1.5 transition">
-                <span>📄 Device / Drive App</span>
-            </button>
-        </div>
-
-        <!-- Mode Selection -->
-        <div class="bg-[#10141D] p-3 border border-[#263245] space-y-2">
-            <span class="text-[10px] font-mono text-[#94A3B8] uppercase block">Ingestion Strategy:</span>
-            <div class="grid grid-cols-2 gap-2 text-xs font-mono">
-                <label class="flex items-center space-x-2 p-2 border border-[#263245] cursor-pointer hover:border-[#10B981] transition bg-[#1B2230]">
-                    <input type="radio" name="uploadMode" value="replace" checked class="text-[#10B981] focus:ring-0">
-                    <div>
-                        <div class="font-bold text-white">Replace Existing</div>
-                        <div class="text-[9px] text-[#64748B]">Wipes current vault and imports fresh</div>
-                    </div>
-                </label>
-                <label class="flex items-center space-x-2 p-2 border border-[#263245] cursor-pointer hover:border-[#10B981] transition bg-[#1B2230]">
-                    <input type="radio" name="uploadMode" value="merge" class="text-[#10B981] focus:ring-0">
-                    <div>
-                        <div class="font-bold text-white">Append / Merge</div>
-                        <div class="text-[9px] text-[#64748B]">Adds to existing and increments quantities</div>
-                    </div>
-                </label>
+        <!-- Scrollable Modal Body -->
+        <div class="p-4 sm:px-6 space-y-4 overflow-y-auto flex-1 min-h-0 modal-scrollable">
+            <!-- Ingestion Source Switcher Tabs -->
+            <div class="flex border-b border-[#263245] gap-2 text-xs font-mono">
+                <button type="button" id="tabBtnGdrive" onclick="switchUploadTab('gdrive')"
+                        class="pb-2 px-3 border-b-2 border-[#10B981] text-[#10B981] font-bold uppercase flex items-center gap-1.5 transition">
+                    <span>☁️ Google Drive</span>
+                    <span class="text-[9px] px-1 py-0.2 bg-emerald-500/20 text-emerald-400 rounded">Recommended</span>
+                </button>
+                <button type="button" id="tabBtnFile" onclick="switchUploadTab('file')"
+                        class="pb-2 px-3 border-b-2 border-transparent text-[#94A3B8] hover:text-white font-bold uppercase flex items-center gap-1.5 transition">
+                    <span>📄 Device / Drive App</span>
+                </button>
             </div>
-        </div>
 
-        <!-- Tab Panel 1: Google Drive Picker -->
-        <div id="gdriveTabPanel" class="space-y-3">
-            {% if drive_picker_configured %}
-                <div id="savedDriveSyncCard" class="{% if not saved_gdrive_file_id %}hidden {% endif %}bg-[#10141D] border border-[#263245] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] font-mono">
-                    <span class="text-[#94A3B8] truncate min-w-0">Last synced: <strong id="savedDriveFileNameLabel" class="text-white truncate">{{ saved_gdrive_file_name or saved_gdrive_file_id }}</strong></span>
-                    <button type="button" onclick="triggerQuickGdriveSync()"
-                            class="w-full sm:w-auto px-3 py-2 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-1.5 flex-shrink-0">
-                        <span>⚡ Sync Saved Drive File</span>
+            <!-- Mode Selection -->
+            <div class="bg-[#10141D] p-3 border border-[#263245] space-y-2">
+                <span class="text-[10px] font-mono text-[#94A3B8] uppercase block">Ingestion Strategy:</span>
+                <div class="grid grid-cols-2 gap-2 text-xs font-mono">
+                    <label class="flex items-center space-x-2 p-2 border border-[#263245] cursor-pointer hover:border-[#10B981] transition bg-[#1B2230]">
+                        <input type="radio" name="uploadMode" value="replace" checked class="text-[#10B981] focus:ring-0">
+                        <div>
+                            <div class="font-bold text-white">Replace Existing</div>
+                            <div class="text-[9px] text-[#64748B]">Wipes current vault and imports fresh</div>
+                        </div>
+                    </label>
+                    <label class="flex items-center space-x-2 p-2 border border-[#263245] cursor-pointer hover:border-[#10B981] transition bg-[#1B2230]">
+                        <input type="radio" name="uploadMode" value="merge" class="text-[#10B981] focus:ring-0">
+                        <div>
+                            <div class="font-bold text-white">Append / Merge</div>
+                            <div class="text-[9px] text-[#64748B]">Adds to existing and increments quantities</div>
+                        </div>
+                    </label>
+                </div>
+            </div>
+
+            <!-- Tab Panel 1: Google Drive Picker -->
+            <div id="gdriveTabPanel" class="space-y-3">
+                {% if drive_picker_configured %}
+                    <div id="savedDriveSyncCard" class="{% if not saved_gdrive_file_id %}hidden {% endif %}bg-[#10141D] border border-[#263245] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] font-mono">
+                        <span class="text-[#94A3B8] truncate min-w-0">Last synced: <strong id="savedDriveFileNameLabel" class="text-white truncate">{{ saved_gdrive_file_name or saved_gdrive_file_id }}</strong></span>
+                        <button type="button" onclick="triggerQuickGdriveSync()"
+                                class="w-full sm:w-auto px-3 py-2 min-h-[44px] bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-1.5 flex-shrink-0">
+                            <span>⚡ Sync Saved Drive File</span>
+                        </button>
+                    </div>
+
+                    <label for="csvFileInput" id="btnMobileNativeDrivePicker"
+                           class="sm:hidden w-full px-4 py-3 min-h-[44px] bg-[#10B981] hover:bg-[#059669] text-slate-950 font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-2 cursor-pointer">
+                        <span>📱</span>
+                        <span>Pick CSV from Phone / Google Drive</span>
+                    </label>
+                    <p class="sm:hidden text-[10px] font-mono text-[#94A3B8] text-center">Opens your device file browser (includes Google Drive) for 1-tap mobile selection.</p>
+
+                    <button type="button" id="btnDrivePicker" onclick="openDrivePicker()"
+                            class="hidden sm:flex w-full px-4 py-3 bg-[#10141D] hover:bg-[#10B981]/10 border-2 border-dashed border-[#263245] hover:border-[#10B981] text-white font-mono text-xs font-bold uppercase transition items-center justify-center gap-2">
+                        <span>☁️</span>
+                        <span>Choose file from Drive</span>
                     </button>
-                </div>
+                    <button type="button" id="btnDrivePickerMobile" onclick="openDrivePicker()"
+                            class="sm:hidden w-full px-3 py-2 min-h-[44px] bg-[#10141D] hover:bg-[#222B3D] border border-[#263245] text-[#94A3B8] hover:text-white font-mono text-[11px] font-bold uppercase transition flex items-center justify-center gap-2">
+                        <span>☁️</span>
+                        <span>Try Google Web Picker (Desktop recommended)</span>
+                    </button>
 
-                <button type="button" id="btnMobileNativeDrivePicker" onclick="triggerMobileNativeFilePick()"
-                        class="sm:hidden w-full px-4 py-3 bg-[#10B981] hover:bg-[#059669] text-slate-950 font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-2">
-                    <span>📱</span>
-                    <span>Pick CSV from Phone / Drive App</span>
-                </button>
-                <p class="sm:hidden text-[10px] font-mono text-[#94A3B8] text-center">Opens your device file browser (includes Google Drive) for 1-tap mobile selection.</p>
-
-                <button type="button" id="btnDrivePicker" onclick="openDrivePicker()"
-                        class="hidden sm:flex w-full px-4 py-3 bg-[#10141D] hover:bg-[#10B981]/10 border-2 border-dashed border-[#263245] hover:border-[#10B981] text-white font-mono text-xs font-bold uppercase transition items-center justify-center gap-2">
-                    <span>☁️</span>
-                    <span>Choose file from Drive</span>
-                </button>
-                <button type="button" id="btnDrivePickerMobile" onclick="openDrivePicker()"
-                        class="sm:hidden w-full px-3 py-2 bg-[#10141D] hover:bg-[#222B3D] border border-[#263245] text-[#94A3B8] hover:text-white font-mono text-[11px] font-bold uppercase transition flex items-center justify-center gap-2">
-                    <span>☁️</span>
-                    <span>Try Google Web Picker (Desktop recommended)</span>
-                </button>
-
-                <!-- Selected Drive File Banner -->
-                <div id="selectedDriveFileInfo" class="hidden bg-[#10141D] border border-[#10B981]/50 p-3 flex items-center justify-between font-mono text-xs">
-                    <div class="flex items-center space-x-2 text-white truncate">
-                        <span class="text-[#10B981]">✓</span>
-                        <span id="selectedDriveFileName" class="truncate font-bold">collection.csv</span>
+                    <!-- Selected Drive File Banner -->
+                    <div id="selectedDriveFileInfo" class="hidden bg-[#10141D] border border-[#10B981]/50 p-3 flex items-center justify-between font-mono text-xs">
+                        <div class="flex items-center space-x-2 text-white truncate">
+                            <span class="text-[#10B981]">✓</span>
+                            <span id="selectedDriveFileName" class="truncate font-bold">collection.csv</span>
+                        </div>
+                        <div class="flex items-center gap-3 flex-shrink-0">
+                            <button type="button" onclick="openDrivePicker()" class="text-cyan-400 hover:underline text-[10px]">Change</button>
+                            <button type="button" onclick="clearPickedDriveFile()" class="text-[#DC143C] hover:underline text-[10px]">Remove</button>
+                        </div>
                     </div>
-                    <div class="flex items-center gap-3 flex-shrink-0">
-                        <button type="button" onclick="openDrivePicker()" class="text-cyan-400 hover:underline text-[10px]">Change</button>
-                        <button type="button" onclick="clearPickedDriveFile()" class="text-[#DC143C] hover:underline text-[10px]">Remove</button>
+
+                    <label class="flex items-center space-x-2 text-[11px] font-mono text-[#94A3B8] cursor-pointer select-none">
+                        <input type="checkbox" id="gdriveForceResync" class="text-[#10B981] bg-[#10141D] border-[#263245] focus:ring-0">
+                        <span>Force full re-sync (ignore unchanged check)</span>
+                    </label>
+
+                    <div class="bg-cyan-950/20 border border-cyan-500/30 p-3 rounded space-y-1 text-slate-300 font-sans text-xs">
+                        <div class="flex items-center gap-1.5 text-cyan-400 font-mono font-bold text-[11px] uppercase">
+                            <span>🔒</span>
+                            <span>Private File Access (drive.file Scope)</span>
+                        </div>
+                        <p class="text-[11px] text-slate-300">
+                            Chimaera only accesses the specific <code class="text-cyan-400 font-mono">.csv</code> or Google Sheet (up to 10 MB) you select &mdash; no public link sharing required. Your short-lived access token is never stored.
+                        </p>
                     </div>
-                </div>
-
-                <label class="flex items-center space-x-2 text-[11px] font-mono text-[#94A3B8] cursor-pointer select-none">
-                    <input type="checkbox" id="gdriveForceResync" class="text-[#10B981] bg-[#10141D] border-[#263245] focus:ring-0">
-                    <span>Force full re-sync (ignore unchanged check)</span>
-                </label>
-
-                <div class="bg-cyan-950/20 border border-cyan-500/30 p-3 rounded space-y-1 text-slate-300 font-sans text-xs">
-                    <div class="flex items-center gap-1.5 text-cyan-400 font-mono font-bold text-[11px] uppercase">
-                        <span>🔒</span>
-                        <span>Private File Access (drive.file Scope)</span>
+                {% else %}
+                    <div id="driveNotConfiguredNotice" class="bg-amber-950/30 border border-amber-500/40 p-3 rounded space-y-1 text-xs font-sans">
+                        <div class="text-amber-400 font-mono font-bold text-[11px] uppercase">Google Drive Picker Not Configured</div>
+                        <p class="text-slate-300 text-[11px]">
+                            Set <code class="text-slate-100 font-mono">GOOGLE_PICKER_CLIENT_ID</code>, <code class="text-slate-100 font-mono">GOOGLE_PICKER_API_KEY</code>, and <code class="text-slate-100 font-mono">GOOGLE_PICKER_APP_ID</code> in <code class="text-slate-100 font-mono">.env</code> to enable Drive selection. Use the <strong>Device / Drive App</strong> tab in the meantime.
+                        </p>
                     </div>
-                    <p class="text-[11px] text-slate-300">
-                        Chimaera only accesses the specific <code class="text-cyan-400 font-mono">.csv</code> or Google Sheet (up to 10 MB) you select &mdash; no public link sharing required. Your short-lived access token is never stored.
-                    </p>
-                </div>
-            {% else %}
-                <div id="driveNotConfiguredNotice" class="bg-amber-950/30 border border-amber-500/40 p-3 rounded space-y-1 text-xs font-sans">
-                    <div class="text-amber-400 font-mono font-bold text-[11px] uppercase">Google Drive Picker Not Configured</div>
-                    <p class="text-slate-300 text-[11px]">
-                        Set <code class="text-slate-100 font-mono">GOOGLE_PICKER_CLIENT_ID</code>, <code class="text-slate-100 font-mono">GOOGLE_PICKER_API_KEY</code>, and <code class="text-slate-100 font-mono">GOOGLE_PICKER_APP_ID</code> in <code class="text-slate-100 font-mono">.env</code> to enable Drive selection. Use the <strong>Local File Upload</strong> tab in the meantime.
-                    </p>
-                </div>
-            {% endif %}
-        </div>
-
-        <!-- Tab Panel 2: Local File Upload -->
-        <div id="fileTabPanel" class="hidden space-y-3">
-            <!-- Drag & Drop Zone -->
-            <div id="dropZone" ondragover="handleDragOver(event)" ondragleave="handleDragLeave(event)" ondrop="handleFileDrop(event)"
-                 class="border-2 border-dashed border-[#263245] hover:border-[#10B981] bg-[#10141D] p-8 text-center cursor-pointer transition space-y-2"
-                 onclick="document.getElementById('csvFileInput').click()">
-                <div class="text-3xl">📄</div>
-                <div class="text-xs font-mono font-bold text-white uppercase" id="dropLabel">Drag & Drop ManaBox .CSV file here</div>
-                <p class="text-[10px] text-[#64748B] font-mono">or tap to browse your device / Google Drive app</p>
-                <input type="file" id="csvFileInput" accept=".csv,text/csv,text/comma-separated-values,application/csv,text/plain" class="hidden" onchange="handleFileSelect(event)">
+                {% endif %}
             </div>
 
-            <!-- Selected File Banner -->
-            <div id="selectedFileInfo" class="hidden bg-[#10141D] border border-[#10B981]/50 p-3 flex items-center justify-between font-mono text-xs">
-                <div class="flex items-center space-x-2 text-white truncate">
-                    <span class="text-[#10B981]">✓</span>
-                    <span id="selectedFileName" class="truncate font-bold">collection.csv</span>
-                    <span id="selectedFileSize" class="text-[10px] text-[#64748B]">(0 KB)</span>
+            <!-- Tab Panel 2: Local File Upload -->
+            <div id="fileTabPanel" class="hidden space-y-3">
+                <!-- Drag & Drop Zone -->
+                <div id="dropZone" ondragover="handleDragOver(event)" ondragleave="handleDragLeave(event)" ondrop="handleFileDrop(event)"
+                     class="border-2 border-dashed border-[#263245] hover:border-[#10B981] bg-[#10141D] p-8 text-center cursor-pointer transition space-y-2"
+                     onclick="triggerMobileNativeFilePick()">
+                    <div class="text-3xl">📄</div>
+                    <div class="text-xs font-mono font-bold text-white uppercase" id="dropLabel">Drag & Drop ManaBox .CSV file here</div>
+                    <p class="text-[10px] text-[#64748B] font-mono">or tap to browse your device / Google Drive app</p>
                 </div>
-                <button onclick="clearSelectedFile(event)" class="text-[#DC143C] hover:underline text-[10px]">Remove</button>
-            </div>
-        </div>
 
-        <!-- Progress Bar -->
-        <div id="uploadProgressContainer" class="hidden space-y-1.5">
-            <div class="flex justify-between text-[10px] font-mono text-[#94A3B8]">
-                <span id="uploadStatusText">Ingesting & enriching Scryfall metadata...</span>
-                <span id="uploadPercentText">0%</span>
+                <!-- Selected File Banner -->
+                <div id="selectedFileInfo" class="hidden bg-[#10141D] border border-[#10B981]/50 p-3 space-y-1.5 font-mono text-xs">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="flex items-center space-x-2 text-white truncate min-w-0">
+                            <span class="text-[#10B981]">✓</span>
+                            <span id="selectedFileName" class="truncate font-bold">collection.csv</span>
+                            <span id="selectedFileSize" class="text-[10px] text-[#64748B] flex-shrink-0">(0 KB)</span>
+                        </div>
+                        <button type="button" onclick="clearSelectedFile(event)" class="text-[#DC143C] hover:underline text-[10px] flex-shrink-0">Remove</button>
+                    </div>
+                    <div id="selectedFileMeta" class="hidden text-[10px] text-[#94A3B8] truncate"></div>
+                </div>
             </div>
-            <div class="w-full bg-[#10141D] h-2 border border-[#263245] overflow-hidden">
-                <div id="uploadProgressBar" class="bg-[#10B981] h-full transition-all duration-300" style="width: 0%"></div>
+
+            <!-- Inline Validation / Error Notice -->
+            <div id="uploadInlineNotice" class="hidden bg-[#DC143C]/15 border border-[#DC143C]/60 p-3 text-xs font-mono text-[#FCA5A5] leading-relaxed"></div>
+
+            <!-- Progress Bar -->
+            <div id="uploadProgressContainer" class="hidden space-y-1.5">
+                <div class="flex justify-between text-[10px] font-mono text-[#94A3B8]">
+                    <span id="uploadStatusText">Ingesting & enriching Scryfall metadata...</span>
+                    <span id="uploadPercentText">0%</span>
+                </div>
+                <div class="w-full bg-[#10141D] h-2 border border-[#263245] overflow-hidden">
+                    <div id="uploadProgressBar" class="bg-[#10B981] h-full transition-all duration-300" style="width: 0%"></div>
+                </div>
             </div>
         </div>
 
-        <!-- Modal Actions -->
-        <div class="flex justify-end space-x-3 pt-2 border-t border-[#263245]">
-            <button onclick="closeUploadModal()" class="px-4 py-2 bg-[#10141D] hover:bg-[#222B3D] text-[#94A3B8] text-xs font-mono uppercase font-bold border border-[#263245] transition">
+        <!-- Pinned Modal Actions Footer -->
+        <div class="p-4 sm:px-6 pt-3 border-t border-[#263245] flex justify-end space-x-3 flex-shrink-0 bg-[#1B2230]">
+            <button onclick="closeUploadModal()" class="px-4 py-2 min-h-[44px] bg-[#10141D] hover:bg-[#222B3D] text-[#94A3B8] text-xs font-mono uppercase font-bold border border-[#263245] transition">
                 Cancel
             </button>
-            <button id="btnStartUpload" onclick="submitUpload()" class="px-5 py-2 bg-[#10B981] hover:bg-[#059669] disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 text-xs font-mono uppercase font-bold transition">
+            <button id="btnStartUpload" onclick="submitUpload()" disabled class="px-5 py-2 min-h-[44px] bg-[#10B981] hover:bg-[#059669] disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 text-xs font-mono uppercase font-bold transition">
                 Start Ingestion
             </button>
         </div>
