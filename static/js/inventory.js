@@ -6,6 +6,8 @@ let pickerApiLoaded = false;
 let pickerLoadPromise = null;
 let activeDrivePicker = null;
 let isUploading = false;
+let inAppDriveFiles = [];
+let inAppDriveSearchTimer = null;
 
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const DRIVE_PICKER_MIME_TYPES = 'text/csv,text/comma-separated-values,application/csv,text/x-csv,application/vnd.ms-excel,text/plain,application/vnd.google-apps.spreadsheet';
@@ -43,14 +45,25 @@ function setUploadInlineNotice(message, level = 'error') {
 function updateStartUploadButtonState() {
     const btn = document.getElementById('btnStartUpload');
     if (!btn || isUploading) return;
-    const ready = currentUploadTab === 'gdrive'
-        ? Boolean(pickedDriveFile && driveAccessToken)
-        : Boolean(selectedFile);
+    let ready = false;
+    if (currentUploadTab === 'gdrive') {
+        const linkVal = (document.getElementById('driveShareLinkInput')?.value || '').trim();
+        ready = Boolean(
+            (pickedDriveFile && (pickedDriveFile.source === 'session' || driveAccessToken)) ||
+            linkVal
+        );
+    } else {
+        ready = Boolean(selectedFile);
+    }
     if (ready) {
         btn.removeAttribute('disabled');
     } else {
         btn.setAttribute('disabled', 'true');
     }
+}
+
+function handleDriveShareLinkInput() {
+    updateStartUploadButtonState();
 }
 
 function switchUploadTab(tab) {
@@ -151,8 +164,143 @@ function clearPickedDriveFile() {
     driveAccessToken = null;
     const infoEl = document.getElementById('selectedDriveFileInfo');
     if (infoEl) infoEl.classList.add('hidden');
+    document.querySelectorAll('#inAppDriveFileList [data-drive-idx]').forEach((el) => {
+        el.classList.remove('bg-[#10B981]/15', 'border-l-2', 'border-[#10B981]');
+    });
     setUploadInlineNotice('');
     updateStartUploadButtonState();
+}
+
+function openInAppDriveBrowser() {
+    setUploadInlineNotice('');
+    const cfg = window.CHIMERA_DRIVE_PICKER || {};
+    if (!cfg.driveOauthConfigured) {
+        setUploadInlineNotice('In-app Google Drive browser is not configured on this server. Paste a Google Drive share link below or use Local File Upload.', 'error');
+        return;
+    }
+    if (!cfg.driveOauthConnected) {
+        window.location.assign('/auth/google-drive');
+        return;
+    }
+    const browserEl = document.getElementById('inAppDriveBrowser');
+    if (browserEl) browserEl.classList.remove('hidden');
+    loadInAppDriveFiles();
+}
+
+function handleInAppDriveSearch() {
+    clearTimeout(inAppDriveSearchTimer);
+    inAppDriveSearchTimer = setTimeout(() => {
+        loadInAppDriveFiles();
+    }, 300);
+}
+
+function formatDriveFileSize(bytesVal) {
+    const n = Number(bytesVal);
+    if (!n || Number.isNaN(n)) return '';
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function loadInAppDriveFiles() {
+    const listEl = document.getElementById('inAppDriveFileList');
+    if (!listEl) return;
+
+    const q = (document.getElementById('inAppDriveSearch')?.value || '').trim();
+    const showAll = Boolean(document.getElementById('inAppDriveShowAll')?.checked);
+
+    listEl.innerHTML = `
+        <div class="p-4 text-center text-xs font-mono text-[#10B981] flex items-center justify-center gap-2">
+            <span class="inline-block animate-spin">⟳</span>
+            <span>Loading Google Drive files...</span>
+        </div>
+    `;
+
+    try {
+        const params = new URLSearchParams();
+        if (q) params.set('q', q);
+        if (showAll) params.set('all', '1');
+        const resp = await fetch(`/api/inventory/drive-files?${params.toString()}`);
+        const data = await resp.json().catch(() => null);
+
+        if (data && data.needs_auth && data.auth_url) {
+            if (window.CHIMERA_DRIVE_PICKER) window.CHIMERA_DRIVE_PICKER.driveOauthConnected = false;
+            window.location.assign(data.auth_url);
+            return;
+        }
+
+        if (!resp.ok || !data || data.error) {
+            const errMsg = (data && data.error) || `Failed to load Google Drive files (HTTP ${resp.status}).`;
+            setUploadInlineNotice(errMsg, 'error');
+            listEl.innerHTML = `
+                <div class="p-4 text-center text-xs font-mono text-[#FCA5A5] space-y-2">
+                    <div>${escapeHtml(errMsg)}</div>
+                    <button type="button" onclick="loadInAppDriveFiles()" class="underline text-[#10B981]">Retry</button>
+                </div>
+            `;
+            return;
+        }
+
+        inAppDriveFiles = Array.isArray(data.files) ? data.files : [];
+        if (inAppDriveFiles.length === 0) {
+            listEl.innerHTML = `
+                <div class="p-4 text-center text-xs font-mono text-[#94A3B8] space-y-1">
+                    <div>No matching CSV or Google Sheet files found.</div>
+                    <div class="text-[10px] text-[#64748B]">Try enabling "Show all file types" above or paste a Drive share link below.</div>
+                </div>
+            `;
+            return;
+        }
+
+        listEl.innerHTML = inAppDriveFiles.map((f, idx) => {
+            const isSheet = (f.mimeType || '').includes('spreadsheet');
+            const badge = isSheet
+                ? '<span class="px-1.5 py-0.5 bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 text-[9px] font-bold uppercase flex-shrink-0">SHEET</span>'
+                : '<span class="px-1.5 py-0.5 bg-cyan-500/20 text-cyan-400 border border-cyan-500/40 text-[9px] font-bold uppercase flex-shrink-0">CSV</span>';
+            const modDate = f.modifiedTime ? new Date(f.modifiedTime).toLocaleDateString() : '';
+            const sizeStr = formatDriveFileSize(f.size);
+            const metaParts = [modDate, sizeStr].filter(Boolean).join(' • ');
+            const isSelected = pickedDriveFile && pickedDriveFile.id === f.id;
+            return `
+                <button type="button" data-drive-idx="${idx}" onclick="selectInAppDriveFile(${idx})"
+                        class="w-full text-left p-3 min-h-[48px] hover:bg-[#222B3D] transition flex items-center justify-between gap-2 ${isSelected ? 'bg-[#10B981]/15 border-l-2 border-[#10B981]' : ''}">
+                    <div class="min-w-0 flex-1">
+                        <div class="text-xs font-mono font-bold text-white truncate">${escapeHtml(f.name || 'Untitled')}</div>
+                        <div class="text-[10px] font-mono text-[#94A3B8] mt-0.5">${escapeHtml(metaParts || 'Google Drive file')}</div>
+                    </div>
+                    ${badge}
+                </button>
+            `;
+        }).join('');
+    } catch (err) {
+        const msg = `Could not reach Google Drive: ${err.message}`;
+        setUploadInlineNotice(msg, 'error');
+        listEl.innerHTML = `<div class="p-4 text-center text-xs font-mono text-[#FCA5A5]">${escapeHtml(msg)}</div>`;
+    }
+}
+
+function selectInAppDriveFile(idx) {
+    const f = inAppDriveFiles[idx];
+    if (!f || !f.id) return;
+    pickedDriveFile = { id: f.id, name: f.name || 'Drive CSV', source: 'session' };
+    if (currentUploadTab !== 'gdrive') {
+        switchUploadTab('gdrive');
+    }
+    document.querySelectorAll('#inAppDriveFileList [data-drive-idx]').forEach((el) => {
+        if (Number(el.getAttribute('data-drive-idx')) === idx) {
+            el.classList.add('bg-[#10B981]/15', 'border-l-2', 'border-[#10B981]');
+        } else {
+            el.classList.remove('bg-[#10B981]/15', 'border-l-2', 'border-[#10B981]');
+        }
+    });
+    const nameEl = document.getElementById('selectedDriveFileName');
+    const infoEl = document.getElementById('selectedDriveFileInfo');
+    if (nameEl) nameEl.innerText = pickedDriveFile.name;
+    if (infoEl) infoEl.classList.remove('hidden');
+    setUploadInlineNotice(`✓ Selected "${pickedDriveFile.name}" from Google Drive — tap Start Ingestion below to sync.`, 'success');
+    updateStartUploadButtonState();
+    showToast(`Selected "${pickedDriveFile.name}" — tap Start Ingestion to sync.`, 'success');
+    document.getElementById('btnStartUpload')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function cleanupPickerViewportSync() {
@@ -393,6 +541,13 @@ async function handleInventoryImportResponse(resp, progressBar, percentText, sta
     }
 
     if (resp.status === 401) {
+        if (data && data.needs_auth && data.auth_url) {
+            if (window.CHIMERA_DRIVE_PICKER) window.CHIMERA_DRIVE_PICKER.driveOauthConnected = false;
+            setUploadInlineNotice(data.error || 'Google Drive session expired. Redirecting to reconnect...', 'error');
+            showToast('Google Drive session expired — reconnecting...', 'error');
+            setTimeout(() => window.location.assign(data.auth_url), 400);
+            return;
+        }
         setUploadInlineNotice('Session expired — please sign in again to sync your binder.', 'error');
         showToast('Session expired. Please sign in again (/login?next=/inventory).', 'error');
         return;
@@ -444,11 +599,25 @@ async function handleInventoryImportResponse(resp, progressBar, percentText, sta
     }
 }
 
-// Quick Sync Drive (re-uses saved Drive file ID via silent or fallback GIS token)
+async function fetchWithMobileRetry(url, buildOptions, onRetry) {
+    try {
+        return await fetch(url, buildOptions());
+    } catch (err) {
+        // Retry once on transient mobile network/socket drops (e.g. Chrome after returning from Picker tab)
+        if (err && err.name !== 'AbortError' && err instanceof TypeError) {
+            if (typeof onRetry === 'function') onRetry();
+            await new Promise((resolve) => setTimeout(resolve, 900));
+            return await fetch(url, buildOptions());
+        }
+        throw err;
+    }
+}
+
+// Quick Sync Drive (re-uses saved Drive file ID via server session OAuth or desktop GIS token)
 async function triggerQuickGdriveSync() {
     if (isUploading) return;
     const cfg = window.CHIMERA_DRIVE_PICKER || {};
-    if (!cfg.configured || !cfg.savedFileId) {
+    if (!cfg.savedFileId || (!cfg.configured && !cfg.driveOauthConfigured)) {
         openUploadModal();
         switchUploadTab('gdrive');
         return;
@@ -471,14 +640,23 @@ async function triggerQuickGdriveSync() {
     const statusText = document.getElementById('uploadStatusText');
 
     try {
-        let token;
-        try {
-            token = await requestDriveToken(true);
-        } catch (authErr) {
-            openUploadModal();
-            switchUploadTab('gdrive');
-            showToast(`Google Drive authorization needed: ${authErr.message || 'Please choose your file from Drive.'}`, "error");
+        let token = null;
+        let useSessionToken = false;
+
+        if (cfg.driveOauthConnected) {
+            useSessionToken = true;
+        } else if (cfg.driveOauthConfigured && window.innerWidth < 768) {
+            window.location.assign('/auth/google-drive');
             return;
+        } else {
+            try {
+                token = await requestDriveToken(true);
+            } catch (authErr) {
+                openUploadModal();
+                switchUploadTab('gdrive');
+                showToast(`Google Drive authorization needed: ${authErr.message || 'Please choose your file from Drive.'}`, "error");
+                return;
+            }
         }
 
         openUploadModal();
@@ -488,11 +666,20 @@ async function triggerQuickGdriveSync() {
         setUploadProgressStage(progressBar, percentText, statusText, `Downloading ${cfg.savedFileName || 'saved file'} from Google Drive...`, false);
 
         const forceResync = Boolean(document.getElementById('gdriveForceResync')?.checked);
-        const resp = await fetch("/api/inventory/import-drive", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ reuse_last: true, access_token: token, mode: mode, force: forceResync })
-        });
+        const payload = useSessionToken
+            ? { reuse_last: true, use_session_token: true, mode: mode, force: forceResync }
+            : { reuse_last: true, access_token: token, mode: mode, force: forceResync };
+        const resp = await fetchWithMobileRetry(
+            "/api/inventory/import-drive",
+            () => ({
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                credentials: "same-origin",
+                cache: "no-store",
+                body: JSON.stringify(payload)
+            }),
+            () => setUploadProgressStage(progressBar, percentText, statusText, "Reconnecting & retrying Google Drive sync...", false)
+        );
         await handleInventoryImportResponse(resp, progressBar, percentText, statusText);
     } catch (err) {
         closeUploadModal();
@@ -726,31 +913,76 @@ async function submitUpload() {
     setUploadProgressStage(progressBar, percentText, statusText, "Preparing collection ingestion...", false);
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 120000);
+    const timeoutId = setTimeout(() => controller.abort(), 180000);
 
     try {
         let resp;
         if (currentUploadTab === 'gdrive') {
-            if (!pickedDriveFile || !driveAccessToken) {
-                showToast("Please choose a file from Google Drive first.", "error");
+            const forceResync = Boolean(document.getElementById('gdriveForceResync')?.checked);
+            const linkVal = (document.getElementById('driveShareLinkInput')?.value || '').trim();
+
+            if (pickedDriveFile && pickedDriveFile.source === 'session') {
+                setUploadProgressStage(progressBar, percentText, statusText, `Downloading ${pickedDriveFile.name} from Google Drive...`, false);
+                resp = await fetchWithMobileRetry(
+                    "/api/inventory/import-drive",
+                    () => ({
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        credentials: "same-origin",
+                        cache: "no-store",
+                        signal: controller.signal,
+                        body: JSON.stringify({
+                            file_id: pickedDriveFile.id,
+                            file_name: pickedDriveFile.name,
+                            use_session_token: true,
+                            mode: mode,
+                            force: forceResync
+                        })
+                    }),
+                    () => setUploadProgressStage(progressBar, percentText, statusText, `Connection reset — retrying ${pickedDriveFile.name}...`, false)
+                );
+            } else if (pickedDriveFile && driveAccessToken) {
+                setUploadProgressStage(progressBar, percentText, statusText, `Downloading ${pickedDriveFile.name} from Google Drive...`, false);
+                resp = await fetchWithMobileRetry(
+                    "/api/inventory/import-drive",
+                    () => ({
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        credentials: "same-origin",
+                        cache: "no-store",
+                        signal: controller.signal,
+                        body: JSON.stringify({
+                            file_id: pickedDriveFile.id,
+                            file_name: pickedDriveFile.name,
+                            access_token: driveAccessToken,
+                            mode: mode,
+                            force: forceResync
+                        })
+                    }),
+                    () => setUploadProgressStage(progressBar, percentText, statusText, `Connection reset — retrying ${pickedDriveFile.name}...`, false)
+                );
+            } else if (linkVal) {
+                setUploadProgressStage(progressBar, percentText, statusText, "Downloading CSV from Google Drive link...", false);
+                resp = await fetchWithMobileRetry(
+                    "/api/inventory/sync-gdrive",
+                    () => ({
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        credentials: "same-origin",
+                        cache: "no-store",
+                        signal: controller.signal,
+                        body: JSON.stringify({
+                            gdrive_url: linkVal,
+                            mode: mode,
+                            force: forceResync
+                        })
+                    }),
+                    () => setUploadProgressStage(progressBar, percentText, statusText, "Connection reset — retrying Drive link sync...", false)
+                );
+            } else {
+                showToast("Please browse Google Drive or paste a Drive share link first.", "error");
                 return;
             }
-
-            setUploadProgressStage(progressBar, percentText, statusText, `Downloading ${pickedDriveFile.name} from Google Drive...`, false);
-            const forceResync = Boolean(document.getElementById('gdriveForceResync')?.checked);
-
-            resp = await fetch("/api/inventory/import-drive", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                signal: controller.signal,
-                body: JSON.stringify({
-                    file_id: pickedDriveFile.id,
-                    file_name: pickedDriveFile.name,
-                    access_token: driveAccessToken,
-                    mode: mode,
-                    force: forceResync
-                })
-            });
 
         } else {
             if (!selectedFile) {
@@ -760,22 +992,33 @@ async function submitUpload() {
 
             setUploadProgressStage(progressBar, percentText, statusText, "Uploading CSV & importing collection...", false);
 
-            const formData = new FormData();
-            formData.append("file", selectedFile, selectedFile.name || "ManaBox_Collection.csv");
-            formData.append("mode", mode);
-
-            resp = await fetch("/api/inventory/upload", {
-                method: "POST",
-                signal: controller.signal,
-                body: formData,
-            });
+            resp = await fetchWithMobileRetry(
+                "/api/inventory/upload",
+                () => {
+                    const formData = new FormData();
+                    formData.append("file", selectedFile, selectedFile.name || "ManaBox_Collection.csv");
+                    formData.append("mode", mode);
+                    return {
+                        method: "POST",
+                        credentials: "same-origin",
+                        cache: "no-store",
+                        signal: controller.signal,
+                        body: formData,
+                    };
+                },
+                () => setUploadProgressStage(progressBar, percentText, statusText, "Connection reset — retrying CSV upload...", false)
+            );
         }
 
         await handleInventoryImportResponse(resp, progressBar, percentText, statusText);
 
     } catch (err) {
         if (err && err.name === 'AbortError') {
-            const msg = 'Upload timed out after 120 seconds. Check your connection and try again.';
+            const msg = 'Upload timed out after 180 seconds. Check your connection and try again.';
+            setUploadInlineNotice(msg, 'error');
+            showToast(msg, 'error');
+        } else if (err instanceof TypeError) {
+            const msg = 'Network connection dropped during upload (Failed to fetch). Tap Start Ingestion to retry.';
             setUploadInlineNotice(msg, 'error');
             showToast(msg, 'error');
         } else {
@@ -1366,6 +1609,18 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (urlParams.get('shared') === '1') {
         consumeSharedInventoryFile();
+    } else if (urlParams.get('drive_browse') === '1') {
+        if (window.history && window.history.replaceState) {
+            const cleanUrl = new URL(window.location.href);
+            cleanUrl.searchParams.delete('drive_browse');
+            window.history.replaceState({}, document.title, cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+        }
+        if (window.CHIMERA_DRIVE_PICKER) {
+            window.CHIMERA_DRIVE_PICKER.driveOauthConnected = true;
+        }
+        openUploadModal();
+        switchUploadTab('gdrive');
+        openInAppDriveBrowser();
     }
     loadCardsPage(1);
     loadInventoryActiveOrdersBanner();

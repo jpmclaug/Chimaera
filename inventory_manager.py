@@ -236,10 +236,10 @@ class InventoryManager:
                         "updated_at": now_dt,
                     })
 
-                # Fast bulk insert in batches of 1000
-                for i in range(0, len(records_to_insert), 1000):
-                    chunk = records_to_insert[i:i + 1000]
-                    db.session.bulk_insert_mappings(UserInventoryCard, chunk)
+                # Fast multi-row batched INSERT (250 rows per statement) to minimize WAN round-trips to Postgres
+                for i in range(0, len(records_to_insert), 250):
+                    chunk = records_to_insert[i:i + 250]
+                    db.session.execute(db.insert(UserInventoryCard).values(chunk))
                 db.session.commit()
                 added_count = len(records_to_insert)
 
@@ -320,9 +320,9 @@ class InventoryManager:
                         added_count += 1
 
                 if to_insert:
-                    for i in range(0, len(to_insert), 1000):
-                        chunk = to_insert[i:i + 1000]
-                        db.session.bulk_insert_mappings(UserInventoryCard, chunk)
+                    for i in range(0, len(to_insert), 250):
+                        chunk = to_insert[i:i + 250]
+                        db.session.execute(db.insert(UserInventoryCard).values(chunk))
                 db.session.commit()
         except Exception as db_err:
             logger.error(f"Database error during inventory import for user {user_id}: {db_err}", exc_info=True)

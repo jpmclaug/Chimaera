@@ -701,15 +701,27 @@ class InventoryAndUpgradeTestSuite(unittest.TestCase):
             html_text = resp.get_data(as_text=True)
 
             self.assertIn('id="btnDrivePicker"', html_text)
-            btn_idx = html_text.index('id="btnDrivePicker"')
-            btn_snippet = html_text[btn_idx:btn_idx + 420]
-            self.assertNotIn('hidden sm:flex', btn_snippet)
-            self.assertIn('Choose Binder CSV from Google Drive', btn_snippet)
-            self.assertNotIn('id="btnDrivePickerMobile"', html_text)
+            self.assertIn('id="driveShareLinkInput"', html_text)
             self.assertIn('id="savedDriveSyncCard"', html_text)
             self.assertIn('https://accounts.google.com/gsi/client', html_text)
             self.assertIn('https://apis.google.com/js/api.js', html_text)
             self.assertNotIn('id="gdriveUrlInput"', html_text)
+
+        # 3. Server-side Google OAuth configured state (Brave-proof in-app Drive browser)
+        with patch.dict(self.app.config, {
+            "GOOGLE_CLIENT_ID": "login-client-id.apps.googleusercontent.com",
+            "GOOGLE_CLIENT_SECRET": "login-client-secret",
+            "GOOGLE_PICKER_CLIENT_ID": "test-client-id.apps.googleusercontent.com",
+            "GOOGLE_PICKER_API_KEY": "test-api-key",
+            "GOOGLE_PICKER_APP_ID": "1234567890",
+        }):
+            resp = self.client.get("/inventory")
+            self.assertEqual(resp.status_code, 200)
+            html_text = resp.get_data(as_text=True)
+            self.assertIn('id="btnBrowseDriveInApp"', html_text)
+            self.assertIn('id="inAppDriveBrowser"', html_text)
+            self.assertIn('id="driveShareLinkInput"', html_text)
+            self.assertIn('id="btnDrivePicker"', html_text)
 
     @patch("gdrive_picker.DriveClient.download_csv_text")
     @patch("gdrive_picker.DriveClient.get_metadata")
@@ -904,13 +916,96 @@ class InventoryAndUpgradeTestSuite(unittest.TestCase):
         resp_sw = self.client.get("/sw.js")
         self.assertEqual(resp_sw.status_code, 200)
         sw_text = resp_sw.data.decode("utf-8")
-        self.assertIn("chimaera-static-v9", sw_text)
+        self.assertIn("chimaera-static-v10", sw_text)
         self.assertIn("/inventory/share-target", sw_text)
         self.assertIn('if (req.mode === "navigate") return;', sw_text)
 
         resp_fallback = self.client.get("/inventory/share-target", follow_redirects=False)
         self.assertEqual(resp_fallback.status_code, 302)
         self.assertTrue(resp_fallback.headers["Location"].endswith("/inventory"))
+
+    @patch("gdrive_picker.DriveClient.download_csv_text")
+    @patch("gdrive_picker.DriveClient.get_metadata")
+    @patch("gdrive_picker.DriveClient.list_csv_files")
+    @patch("app.requests.post")
+    def test_server_side_google_drive_oauth_and_file_browser(
+        self, mock_post, mock_list, mock_meta, mock_download
+    ):
+        """Tests /auth/google-drive, /auth/google/callback (drive_browse), /api/inventory/drive-files, and session import."""
+        import time as _time
+        user = self.login_as()
+
+        with patch.dict(self.app.config, {
+            "GOOGLE_CLIENT_ID": "login-client-id.apps.googleusercontent.com",
+            "GOOGLE_CLIENT_SECRET": "login-client-secret",
+            "GOOGLE_PICKER_CLIENT_ID": "",
+        }):
+            # 1. /auth/google-drive initiates OAuth with drive.readonly scope reusing /auth/google/callback
+            resp_auth = self.client.get("/auth/google-drive", follow_redirects=False)
+            self.assertEqual(resp_auth.status_code, 302)
+            loc = resp_auth.headers["Location"]
+            self.assertIn("accounts.google.com/o/oauth2/v2/auth", loc)
+            self.assertIn("drive.readonly", loc)
+            self.assertIn("%2Fauth%2Fgoogle%2Fcallback", loc)
+
+            # Extract state from session
+            with self.client.session_transaction() as sess:
+                state = sess["oauth_state"]
+                self.assertEqual(sess["oauth_purpose"], "drive_browse")
+
+            # 2. /auth/google/callback stores token in session and redirects to /inventory?drive_browse=1
+            mock_token_resp = MagicMock()
+            mock_token_resp.status_code = 200
+            mock_token_resp.json.return_value = {"access_token": "ya29.session-drive-token", "expires_in": 3600}
+            mock_post.return_value = mock_token_resp
+
+            resp_cb = self.client.get(f"/auth/google/callback?code=auth-code-123&state={state}", follow_redirects=False)
+            self.assertEqual(resp_cb.status_code, 302)
+            self.assertIn("/inventory?drive_browse=1", resp_cb.headers["Location"])
+
+            # 3. /api/inventory/drive-files lists files when connected
+            mock_list.return_value = [
+                {"id": "file-1", "name": "ManaBox_CollectionX.csv", "mimeType": "text/csv", "size": "12345"}
+            ]
+            resp_list = self.client.get("/api/inventory/drive-files")
+            self.assertEqual(resp_list.status_code, 200)
+            list_data = resp_list.get_json()
+            self.assertTrue(list_data["connected"])
+            self.assertFalse(list_data["needs_auth"])
+            self.assertEqual(list_data["files"][0]["name"], "ManaBox_CollectionX.csv")
+            mock_list.assert_called_once_with("ya29.session-drive-token", query="", show_all=False)
+
+            # 4. 403 accessNotConfigured surfaces actionable message
+            mock_list.side_effect = DrivePickerError(
+                "Google Drive API is not enabled on your Chimaera Google Cloud project yet.", status_code=403
+            )
+            resp_403 = self.client.get("/api/inventory/drive-files")
+            self.assertEqual(resp_403.status_code, 403)
+            self.assertIn("Google Drive API is not enabled", resp_403.get_json()["error"])
+
+            # 5. /api/inventory/import-drive with use_session_token=True imports cards without GOOGLE_PICKER_CLIENT_ID
+            mock_meta.return_value = {"id": "file-1", "name": "ManaBox_CollectionX.csv", "mimeType": "text/csv"}
+            mock_download.return_value = "Name,Quantity,Set code\nDockside Extortionist,1,2X2\n"
+            resp_imp = self.client.post(
+                "/api/inventory/import-drive",
+                json={"file_id": "file-1", "file_name": "ManaBox_CollectionX.csv", "use_session_token": True, "mode": "replace"},
+            )
+            self.assertEqual(resp_imp.status_code, 200)
+            imp_data = resp_imp.get_json()
+            self.assertTrue(imp_data["success"])
+            self.assertEqual(imp_data["added_count"], 1)
+
+            # 6. Disconnected / expired session returns needs_auth=True
+            with self.client.session_transaction() as sess:
+                sess["gdrive_oauth_expires_at"] = _time.time() - 10
+            resp_disc = self.client.get("/api/inventory/drive-files")
+            self.assertEqual(resp_disc.status_code, 200)
+            self.assertTrue(resp_disc.get_json()["needs_auth"])
+
+        with self.app.app_context():
+            cards = UserInventoryCard.query.filter_by(user_id=user.id).all()
+            self.assertEqual(len(cards), 1)
+            self.assertEqual(cards[0].name, "Dockside Extortionist")
 
     def test_api_deck_add_card(self):
         """Tests tactical direct card addition to a deck via POST /api/deck/<id>/add-card."""

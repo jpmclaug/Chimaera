@@ -309,58 +309,104 @@
                 </div>
             </div>
 
-            <!-- Tab Panel 1: Google Drive Picker -->
+            <!-- Tab Panel 1: Google Drive Picker & In-App Browser -->
             <div id="gdriveTabPanel" class="space-y-3">
-                {% if drive_picker_configured %}
-                    <div id="savedDriveSyncCard" class="{% if not saved_gdrive_file_id %}hidden {% endif %}bg-[#10141D] border border-[#263245] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] font-mono">
+                {% if saved_gdrive_file_id and (drive_picker_configured or google_drive_oauth_configured) %}
+                    <div id="savedDriveSyncCard" class="bg-[#10141D] border border-[#263245] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] font-mono">
                         <span class="text-[#94A3B8] truncate min-w-0">Last synced: <strong id="savedDriveFileNameLabel" class="text-white truncate">{{ saved_gdrive_file_name or saved_gdrive_file_id }}</strong></span>
                         <button type="button" onclick="triggerQuickGdriveSync()"
                                 class="w-full sm:w-auto px-3 py-2 min-h-[44px] bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-1.5 flex-shrink-0">
                             <span>⚡ Sync Saved Drive File</span>
                         </button>
                     </div>
+                {% else %}
+                    <div id="savedDriveSyncCard" class="hidden bg-[#10141D] border border-[#263245] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] font-mono">
+                        <span class="text-[#94A3B8] truncate min-w-0">Last synced: <strong id="savedDriveFileNameLabel" class="text-white truncate"></strong></span>
+                        <button type="button" onclick="triggerQuickGdriveSync()"
+                                class="w-full sm:w-auto px-3 py-2 min-h-[44px] bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-1.5 flex-shrink-0">
+                            <span>⚡ Sync Saved Drive File</span>
+                        </button>
+                    </div>
+                {% endif %}
 
-                    <button type="button" id="btnDrivePicker" onclick="openDrivePicker()"
+                {% if google_drive_oauth_configured %}
+                    <button type="button" id="btnBrowseDriveInApp" onclick="openInAppDriveBrowser()"
                             class="w-full px-4 py-3 min-h-[44px] bg-[#10B981] hover:bg-[#059669] text-slate-950 font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/40">
                         <span>☁️</span>
-                        <span>Choose Binder CSV from Google Drive</span>
+                        <span>Browse My Google Drive</span>
                     </button>
-                    <p class="text-[10px] font-mono text-[#94A3B8] text-center">Shows your recent <strong class="text-white">.csv</strong> files first — tap your binder once, then tap <strong class="text-white">Select</strong> at the bottom.</p>
+                    <p class="text-[10px] font-mono text-[#94A3B8] text-center">Opens right inside Chimaera — works on Android &amp; Brave with no popups.</p>
 
-                    <!-- Selected Drive File Banner -->
-                    <div id="selectedDriveFileInfo" class="hidden bg-[#10141D] border border-[#10B981]/50 p-3 flex items-center justify-between font-mono text-xs">
-                        <div class="flex items-center space-x-2 text-white truncate">
-                            <span class="text-[#10B981]">✓</span>
-                            <span id="selectedDriveFileName" class="truncate font-bold">collection.csv</span>
+                    <!-- In-App Google Drive File Browser -->
+                    <div id="inAppDriveBrowser" class="hidden bg-[#10141D] border border-[#263245] p-3 space-y-2.5">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-[10px] font-mono text-[#10B981] uppercase font-bold tracking-wider">// GOOGLE DRIVE FILES</span>
+                            <div class="flex items-center gap-3 text-[10px] font-mono">
+                                <a href="/auth/google-drive" class="text-cyan-400 hover:underline">Reconnect</a>
+                                <button type="button" onclick="loadInAppDriveFiles()" class="text-[#94A3B8] hover:text-white uppercase font-bold">Refresh</button>
+                            </div>
                         </div>
-                        <div class="flex items-center gap-3 flex-shrink-0">
-                            <button type="button" onclick="openDrivePicker()" class="text-cyan-400 hover:underline text-[10px]">Change</button>
-                            <button type="button" onclick="clearPickedDriveFile()" class="text-[#DC143C] hover:underline text-[10px]">Remove</button>
+                        <div class="space-y-2">
+                            <input type="text" id="inAppDriveSearch" oninput="handleInAppDriveSearch()"
+                                   placeholder="Filter Drive files (e.g. ManaBox)..."
+                                   autocorrect="off" autocapitalize="off" spellcheck="false"
+                                   class="w-full bg-[#1B2230] border border-[#263245] px-3 py-2 text-xs font-mono text-white placeholder-[#64748B] focus:border-[#10B981] focus:outline-none">
+                            <label class="flex items-center space-x-2 text-[11px] font-mono text-[#94A3B8] cursor-pointer select-none">
+                                <input type="checkbox" id="inAppDriveShowAll" onchange="loadInAppDriveFiles()" class="text-[#10B981] bg-[#1B2230] border-[#263245] focus:ring-0">
+                                <span>Show all file types</span>
+                            </label>
+                        </div>
+                        <div id="inAppDriveFileList" class="max-h-56 overflow-y-auto divide-y divide-[#263245]/60 border border-[#263245] bg-[#161C28] modal-scrollable">
+                            <div class="p-4 text-center text-xs font-mono text-[#94A3B8]">Tap Browse My Google Drive to load your files.</div>
                         </div>
                     </div>
+                {% endif %}
 
-                    <label class="flex items-center space-x-2 text-[11px] font-mono text-[#94A3B8] cursor-pointer select-none">
-                        <input type="checkbox" id="gdriveForceResync" class="text-[#10B981] bg-[#10141D] border-[#263245] focus:ring-0">
-                        <span>Force full re-sync (ignore unchanged check)</span>
-                    </label>
-
-                    <div class="bg-cyan-950/20 border border-cyan-500/30 p-3 rounded space-y-1 text-slate-300 font-sans text-xs">
-                        <div class="flex items-center gap-1.5 text-cyan-400 font-mono font-bold text-[11px] uppercase">
-                            <span>🔒</span>
-                            <span>Private File Access (drive.file Scope)</span>
-                        </div>
-                        <p class="text-[11px] text-slate-300">
-                            Chimaera only accesses the specific <code class="text-cyan-400 font-mono">.csv</code> or Google Sheet (up to 10 MB) you select &mdash; no public link sharing required. Your short-lived access token is never stored.
-                        </p>
-                    </div>
+                {% if drive_picker_configured %}
+                    <button type="button" id="btnDrivePicker" onclick="openDrivePicker()"
+                            class="{% if google_drive_oauth_configured %}hidden sm:flex bg-[#10141D] hover:bg-[#10B981]/10 border-2 border-dashed border-[#263245] hover:border-[#10B981] text-white{% else %}flex bg-[#10B981] hover:bg-[#059669] text-slate-950 shadow-lg shadow-emerald-950/40{% endif %} w-full px-4 py-3 min-h-[44px] font-mono text-xs font-bold uppercase transition items-center justify-center gap-2">
+                        <span>☁️</span>
+                        <span>{% if google_drive_oauth_configured %}Choose via Google Web Picker (Desktop){% else %}Choose Binder CSV from Google Drive{% endif %}</span>
+                    </button>
                 {% else %}
                     <div id="driveNotConfiguredNotice" class="bg-amber-950/30 border border-amber-500/40 p-3 rounded space-y-1 text-xs font-sans">
                         <div class="text-amber-400 font-mono font-bold text-[11px] uppercase">Google Drive Picker Not Configured</div>
                         <p class="text-slate-300 text-[11px]">
-                            Set <code class="text-slate-100 font-mono">GOOGLE_PICKER_CLIENT_ID</code>, <code class="text-slate-100 font-mono">GOOGLE_PICKER_API_KEY</code>, and <code class="text-slate-100 font-mono">GOOGLE_PICKER_APP_ID</code> in <code class="text-slate-100 font-mono">.env</code> to enable Drive selection. Use the <strong>Device / Drive App</strong> tab in the meantime.
+                            Set <code class="text-slate-100 font-mono">GOOGLE_PICKER_CLIENT_ID</code>, <code class="text-slate-100 font-mono">GOOGLE_PICKER_API_KEY</code>, and <code class="text-slate-100 font-mono">GOOGLE_PICKER_APP_ID</code> in <code class="text-slate-100 font-mono">.env</code> to enable Web Picker, or use the link box / <strong>Local File Upload</strong> tab below.
                         </p>
                     </div>
                 {% endif %}
+
+                <!-- Selected Drive File Banner -->
+                <div id="selectedDriveFileInfo" class="hidden bg-[#10141D] border border-[#10B981]/50 p-3 flex items-center justify-between font-mono text-xs">
+                    <div class="flex items-center space-x-2 text-white truncate">
+                        <span class="text-[#10B981]">✓</span>
+                        <span id="selectedDriveFileName" class="truncate font-bold">collection.csv</span>
+                    </div>
+                    <div class="flex items-center gap-3 flex-shrink-0">
+                        <button type="button" onclick="clearPickedDriveFile()" class="text-[#DC143C] hover:underline text-[10px]">Remove</button>
+                    </div>
+                </div>
+
+                <!-- Paste Google Drive Share Link Fallback (Always Available, Zero OAuth) -->
+                <div id="driveLinkFallbackBox" class="bg-[#10141D] border border-[#263245] p-3 space-y-2">
+                    <label for="driveShareLinkInput" class="text-[11px] font-mono font-bold text-cyan-400 uppercase flex items-center gap-1.5">
+                        <span>🔗</span>
+                        <span>Or Paste a Google Drive Share Link</span>
+                    </label>
+                    <input type="url" id="driveShareLinkInput" value="{{ saved_gdrive_url }}"
+                           oninput="handleDriveShareLinkInput()"
+                           placeholder="https://drive.google.com/file/d/.../view?usp=sharing"
+                           class="w-full bg-[#1B2230] border border-[#263245] px-3 py-2 text-xs font-mono text-white placeholder-[#64748B] focus:border-[#10B981] focus:outline-none">
+                    <p class="text-[10px] font-mono text-[#94A3B8]">
+                        In the Google Drive app: tap <strong>⋮ &rarr; Copy link</strong> (set to <em>Anyone with the link</em>), paste above, and tap <strong>Start Ingestion</strong>.
+                    </p>
+                </div>
+
+                <label class="flex items-center space-x-2 text-[11px] font-mono text-[#94A3B8] cursor-pointer select-none">
+                    <input type="checkbox" id="gdriveForceResync" class="text-[#10B981] bg-[#10141D] border-[#263245] focus:ring-0">
+                    <span>Force full re-sync (ignore unchanged check)</span>
+                </label>
             </div>
 
             <!-- Tab Panel 2: Local File Upload -->
@@ -500,12 +546,15 @@
 <script>
 window.CHIMERA_DRIVE_PICKER = {
     configured: {{ drive_picker_configured|tojson }},
+    driveOauthConfigured: {{ google_drive_oauth_configured|tojson }},
+    driveOauthConnected: {{ google_drive_connected|tojson }},
     clientId: {{ google_picker_client_id|tojson }},
     apiKey: {{ google_picker_api_key|tojson }},
     appId: {{ google_picker_app_id|tojson }},
     loginHint: {{ user_email|tojson }},
     savedFileId: {{ saved_gdrive_file_id|tojson }},
-    savedFileName: {{ saved_gdrive_file_name|tojson }}
+    savedFileName: {{ saved_gdrive_file_name|tojson }},
+    savedGdriveUrl: {{ saved_gdrive_url|tojson }}
 };
 </script>
 <script src="{{ url_for('static', filename='js/inventory.js') }}" defer></script>

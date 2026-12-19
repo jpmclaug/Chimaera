@@ -1332,6 +1332,20 @@ def create_app(test_config=None):
             is_testing=bool(app.config.get("TESTING")),
         )
 
+    def _get_session_drive_token() -> Optional[str]:
+        """Returns a valid server-side Google Drive OAuth token from the user's session if not expired."""
+        tok = session.get("gdrive_oauth_access_token")
+        exp = session.get("gdrive_oauth_expires_at", 0)
+        if tok and time.time() < float(exp or 0):
+            return str(tok)
+        session.pop("gdrive_oauth_access_token", None)
+        session.pop("gdrive_oauth_expires_at", None)
+        return None
+
+    def _clear_session_drive_token() -> None:
+        session.pop("gdrive_oauth_access_token", None)
+        session.pop("gdrive_oauth_expires_at", None)
+
     @app.route("/auth/google")
     def google_auth():
         """Initiates Google OAuth 2.0 Authorization Code flow."""
@@ -1367,13 +1381,115 @@ def create_app(test_config=None):
         req = requests.Request("GET", google_auth_endpoint, params=params).prepare()
         return redirect(req.url)
 
+    @app.route("/auth/google-drive")
+    @login_required
+    def google_drive_auth():
+        """Initiates server-side Google OAuth flow with drive.readonly scope for Brave/mobile Drive browsing."""
+        client_id = app.config.get("GOOGLE_CLIENT_ID")
+        client_secret = app.config.get("GOOGLE_CLIENT_SECRET")
+        if not client_id or not client_secret:
+            flash("Google OAuth is not configured on the server for in-app Drive browsing.", "error")
+            return redirect(url_for("inventory_view"))
+
+        user = get_current_user()
+        state = secrets.token_urlsafe(32)
+        session["oauth_state"] = state
+        session["oauth_purpose"] = "drive_browse"
+        session["oauth_next"] = url_for("inventory_view", drive_browse="1")
+
+        base_url = app.config.get("APP_BASE_URL")
+        if base_url:
+            redirect_uri = f"{base_url}/auth/google/callback"
+        else:
+            forwarded_proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+            is_https = forwarded_proto == "https" or request.is_secure
+            scheme = "https" if is_https else "http"
+            redirect_uri = url_for("google_auth_callback", _external=True, _scheme=scheme)
+
+        session["oauth_redirect_uri"] = redirect_uri
+
+        google_auth_endpoint = "https://accounts.google.com/o/oauth2/v2/auth"
+        params = {
+            "response_type": "code",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "scope": "https://www.googleapis.com/auth/drive.readonly",
+            "state": state,
+            "include_granted_scopes": "true",
+            "prompt": "consent",
+        }
+        if user and user.email:
+            params["login_hint"] = user.email
+        req = requests.Request("GET", google_auth_endpoint, params=params).prepare()
+        return redirect(req.url)
+
     @app.route("/auth/google/callback")
     def google_auth_callback():
         """Handles Google OAuth authorization code exchange and whitelist verification."""
         state_received = request.args.get("state")
         state_expected = session.pop("oauth_state", None)
+        oauth_purpose = session.pop("oauth_purpose", "login")
         next_url = session.pop("oauth_next", "/")
         redirect_uri = session.pop("oauth_redirect_uri", None)
+
+        if oauth_purpose == "drive_browse":
+            if not state_received or not state_expected or state_received != state_expected:
+                flash("SECURITY ALERT // Invalid OAuth state token. Please retry Google Drive connection.", "error")
+                return redirect(url_for("inventory_view"))
+
+            code = request.args.get("code")
+            if not code:
+                flash("Google Drive access cancelled.", "error")
+                return redirect(url_for("inventory_view"))
+
+            user = get_current_user()
+            if not user:
+                return redirect(url_for("login_page", next=url_for("inventory_view")))
+
+            client_id = app.config.get("GOOGLE_CLIENT_ID")
+            client_secret = app.config.get("GOOGLE_CLIENT_SECRET")
+            if not redirect_uri:
+                base_url = app.config.get("APP_BASE_URL")
+                if base_url:
+                    redirect_uri = f"{base_url}/auth/google/callback"
+                else:
+                    forwarded_proto = (request.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+                    is_https = forwarded_proto == "https" or request.is_secure
+                    scheme = "https" if is_https else "http"
+                    redirect_uri = url_for("google_auth_callback", _external=True, _scheme=scheme)
+
+            try:
+                token_resp = requests.post(
+                    "https://oauth2.googleapis.com/token",
+                    data={
+                        "code": code,
+                        "client_id": client_id,
+                        "client_secret": client_secret,
+                        "redirect_uri": redirect_uri,
+                        "grant_type": "authorization_code",
+                    },
+                    timeout=10,
+                )
+                if token_resp.status_code != 200:
+                    logger.error(f"Google Drive OAuth token exchange failed: {token_resp.text}")
+                    flash("Failed to connect Google Drive. Please try again or paste a Drive link.", "error")
+                    return redirect(url_for("inventory_view"))
+
+                tokens = token_resp.json()
+                access_token = tokens.get("access_token")
+                if not access_token:
+                    flash("Failed to connect Google Drive. Please try again or paste a Drive link.", "error")
+                    return redirect(url_for("inventory_view"))
+
+                expires_in = int(tokens.get("expires_in") or 3500)
+                session["gdrive_oauth_access_token"] = access_token
+                session["gdrive_oauth_expires_at"] = int(time.time()) + max(60, expires_in - 60)
+                log_activity("DRIVE_OAUTH_CONNECTED", details="Connected in-app Google Drive browser", user=user)
+                return redirect(next_url or url_for("inventory_view", drive_browse="1"))
+            except Exception as e:
+                logger.error(f"Google Drive OAuth callback error: {e}")
+                flash("Failed to connect Google Drive. Please try again or paste a Drive link.", "error")
+                return redirect(url_for("inventory_view"))
 
         if not state_received or not state_expected or state_received != state_expected:
             log_activity("LOGIN_FAILED", details="Access Denied: Invalid OAuth state token")
@@ -9275,6 +9391,8 @@ def create_app(test_config=None):
         picker_api_key = app.config.get("GOOGLE_PICKER_API_KEY", "")
         picker_app_id = app.config.get("GOOGLE_PICKER_APP_ID", "")
         drive_picker_configured = bool(picker_client_id and picker_api_key and picker_app_id)
+        google_drive_oauth_configured = bool(app.config.get("GOOGLE_CLIENT_ID") and app.config.get("GOOGLE_CLIENT_SECRET"))
+        google_drive_connected = bool(_get_session_drive_token())
         log_activity("PAGE_VIEW", details="Accessed Collection Inventory Dashboard", user=user)
         return render_template(
             "inventory.html",
@@ -9283,6 +9401,8 @@ def create_app(test_config=None):
             saved_gdrive_file_id=user.inventory_gdrive_file_id or "",
             saved_gdrive_file_name=user.inventory_gdrive_file_name or "",
             drive_picker_configured=drive_picker_configured,
+            google_drive_oauth_configured=google_drive_oauth_configured,
+            google_drive_connected=google_drive_connected,
             google_picker_client_id=picker_client_id,
             google_picker_api_key=picker_api_key,
             google_picker_app_id=picker_app_id,
@@ -9592,13 +9712,63 @@ def create_app(test_config=None):
             activity_action="INVENTORY_GDRIVE_SYNC",
         )
 
+    @app.route("/api/inventory/drive-files", methods=["GET"])
+    @login_required
+    def api_inventory_drive_files():
+        """Lists CSV/Google Sheet files from the user's Google Drive using the server-side session OAuth token."""
+        oauth_configured = bool(app.config.get("GOOGLE_CLIENT_ID") and app.config.get("GOOGLE_CLIENT_SECRET"))
+        if not oauth_configured:
+            return jsonify({
+                "error": "Google OAuth is not configured on the server for in-app Drive browsing.",
+                "connected": False,
+                "oauth_configured": False,
+            }), 503
+
+        token = _get_session_drive_token()
+        if not token:
+            return jsonify({
+                "success": True,
+                "connected": False,
+                "needs_auth": True,
+                "auth_url": url_for("google_drive_auth"),
+                "files": [],
+            }), 200
+
+        q = (request.args.get("q") or "").strip()
+        show_all = _parse_bool_flag(request.args.get("all"))
+        client = DriveClient()
+        try:
+            files = client.list_csv_files(token, query=q, show_all=show_all)
+        except DrivePickerError as e:
+            status = getattr(e, "status_code", 400)
+            if status == 401:
+                _clear_session_drive_token()
+                return jsonify({
+                    "error": str(e),
+                    "connected": False,
+                    "needs_auth": True,
+                    "auth_url": url_for("google_drive_auth"),
+                }), 401
+            return jsonify({"error": str(e), "connected": True}), status
+        except Exception as e:
+            logger.error(f"Error listing Google Drive files: {e}", exc_info=True)
+            return jsonify({"error": f"Failed to list Google Drive files: {str(e)}", "connected": True}), 500
+
+        return jsonify({
+            "success": True,
+            "connected": True,
+            "needs_auth": False,
+            "files": files,
+        })
+
     @app.route("/api/inventory/import-drive", methods=["POST"])
     @login_required
     def api_inventory_import_drive():
-        """Imports a ManaBox CSV or Google Sheet picked via Google Picker (drive.file scope)."""
+        """Imports a ManaBox CSV or Google Sheet picked via Google Picker or in-app Drive browser."""
         user = get_current_user(attached=True)
         data = request.get_json(silent=True) or {}
         token = str(data.get("access_token") or "").strip()
+        use_session_token = _parse_bool_flag(data.get("use_session_token"))
         mode = str(data.get("mode") or "replace").strip().lower()
         if mode not in ("replace", "merge"):
             mode = "replace"
@@ -9615,20 +9785,41 @@ def create_app(test_config=None):
         if not file_id:
             return jsonify({"error": "No Google Drive file selected.", "errors": []}), 400
 
-        picker_client_id = app.config.get("GOOGLE_PICKER_CLIENT_ID", "")
-        if not picker_client_id:
-            return jsonify({"error": "Google Drive Picker is not configured on the server.", "errors": []}), 503
-
         client = DriveClient()
-        try:
-            client.verify_token(token, picker_client_id)
-        except DrivePickerError as e:
-            return jsonify({"error": str(e), "errors": []}), 401
+        using_server_session = use_session_token or (not token and bool(_get_session_drive_token()))
+        if using_server_session:
+            session_token = _get_session_drive_token()
+            if not session_token:
+                return jsonify({
+                    "error": "Google Drive session expired. Please reconnect Google Drive.",
+                    "needs_auth": True,
+                    "auth_url": url_for("google_drive_auth"),
+                    "errors": [],
+                }), 401
+            token = session_token
+        else:
+            picker_client_id = app.config.get("GOOGLE_PICKER_CLIENT_ID", "")
+            if not picker_client_id:
+                return jsonify({"error": "Google Drive Picker is not configured on the server.", "errors": []}), 503
+
+            try:
+                client.verify_token(token, picker_client_id)
+            except DrivePickerError as e:
+                return jsonify({"error": str(e), "errors": []}), 401
 
         try:
             meta = client.get_metadata(file_id, token)
             csv_content = client.download_csv_text(file_id, meta.get("mimeType"), token)
         except DrivePickerError as e:
+            status = getattr(e, "status_code", 400)
+            if using_server_session and status == 401:
+                _clear_session_drive_token()
+                return jsonify({
+                    "error": str(e),
+                    "needs_auth": True,
+                    "auth_url": url_for("google_drive_auth"),
+                    "errors": [],
+                }), 401
             return jsonify({"error": str(e), "errors": []}), 400
         except Exception as e:
             logger.error(f"Error downloading file from Google Drive Picker API: {e}", exc_info=True)
