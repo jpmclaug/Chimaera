@@ -685,6 +685,7 @@ class InventoryAndUpgradeTestSuite(unittest.TestCase):
             self.assertIn('overflow-y-auto', html_text)
             self.assertIn('id="csvFileInput" class="visually-hidden-file-input"', html_text)
             self.assertIn("onclick=\"this.value = ''\"", html_text)
+            self.assertIn('<label for="csvFileInput" id="btnLocalFilePick"', html_text)
             self.assertNotIn('accept=".csv', html_text)
             self.assertNotIn('id="gdriveUrlInput"', html_text)
             self.assertNotIn('<!-- ====================================================================<div id="uploadModal"', html_text)
@@ -700,7 +701,11 @@ class InventoryAndUpgradeTestSuite(unittest.TestCase):
             html_text = resp.get_data(as_text=True)
 
             self.assertIn('id="btnDrivePicker"', html_text)
-            self.assertIn('<label for="csvFileInput" id="btnMobileNativeDrivePicker"', html_text)
+            btn_idx = html_text.index('id="btnDrivePicker"')
+            btn_snippet = html_text[btn_idx:btn_idx + 420]
+            self.assertNotIn('hidden sm:flex', btn_snippet)
+            self.assertIn('Choose Binder CSV from Google Drive', btn_snippet)
+            self.assertNotIn('id="btnDrivePickerMobile"', html_text)
             self.assertIn('id="savedDriveSyncCard"', html_text)
             self.assertIn('https://accounts.google.com/gsi/client', html_text)
             self.assertIn('https://apis.google.com/js/api.js', html_text)
@@ -899,7 +904,7 @@ class InventoryAndUpgradeTestSuite(unittest.TestCase):
         resp_sw = self.client.get("/sw.js")
         self.assertEqual(resp_sw.status_code, 200)
         sw_text = resp_sw.data.decode("utf-8")
-        self.assertIn("chimaera-static-v8", sw_text)
+        self.assertIn("chimaera-static-v9", sw_text)
         self.assertIn("/inventory/share-target", sw_text)
         self.assertIn('if (req.mode === "navigate") return;', sw_text)
 

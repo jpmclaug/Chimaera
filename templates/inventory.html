@@ -284,7 +284,7 @@
                 </button>
                 <button type="button" id="tabBtnFile" onclick="switchUploadTab('file')"
                         class="pb-2 px-3 border-b-2 border-transparent text-[#94A3B8] hover:text-white font-bold uppercase flex items-center gap-1.5 transition">
-                    <span>📄 Device / Drive App</span>
+                    <span>📄 Local File Upload</span>
                 </button>
             </div>
 
@@ -320,23 +320,12 @@
                         </button>
                     </div>
 
-                    <label for="csvFileInput" id="btnMobileNativeDrivePicker"
-                           class="sm:hidden w-full px-4 py-3 min-h-[44px] bg-[#10B981] hover:bg-[#059669] text-slate-950 font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-2 cursor-pointer">
-                        <span>📱</span>
-                        <span>Pick CSV from Phone / Google Drive</span>
-                    </label>
-                    <p class="sm:hidden text-[10px] font-mono text-[#94A3B8] text-center">Opens your device file browser (includes Google Drive) for 1-tap mobile selection.</p>
-
                     <button type="button" id="btnDrivePicker" onclick="openDrivePicker()"
-                            class="hidden sm:flex w-full px-4 py-3 bg-[#10141D] hover:bg-[#10B981]/10 border-2 border-dashed border-[#263245] hover:border-[#10B981] text-white font-mono text-xs font-bold uppercase transition items-center justify-center gap-2">
+                            class="w-full px-4 py-3 min-h-[44px] bg-[#10B981] hover:bg-[#059669] text-slate-950 font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/40">
                         <span>☁️</span>
-                        <span>Choose file from Drive</span>
+                        <span>Choose Binder CSV from Google Drive</span>
                     </button>
-                    <button type="button" id="btnDrivePickerMobile" onclick="openDrivePicker()"
-                            class="sm:hidden w-full px-3 py-2 min-h-[44px] bg-[#10141D] hover:bg-[#222B3D] border border-[#263245] text-[#94A3B8] hover:text-white font-mono text-[11px] font-bold uppercase transition flex items-center justify-center gap-2">
-                        <span>☁️</span>
-                        <span>Try Google Web Picker (Desktop recommended)</span>
-                    </button>
+                    <p class="text-[10px] font-mono text-[#94A3B8] text-center">Shows your recent <strong class="text-white">.csv</strong> files first — tap your binder once, then tap <strong class="text-white">Select</strong> at the bottom.</p>
 
                     <!-- Selected Drive File Banner -->
                     <div id="selectedDriveFileInfo" class="hidden bg-[#10141D] border border-[#10B981]/50 p-3 flex items-center justify-between font-mono text-xs">
@@ -376,13 +365,19 @@
 
             <!-- Tab Panel 2: Local File Upload -->
             <div id="fileTabPanel" class="hidden space-y-3">
+                <label for="csvFileInput" id="btnLocalFilePick"
+                       class="sm:hidden w-full px-4 py-3 min-h-[44px] bg-[#10141D] hover:bg-[#222B3D] border border-[#10B981]/60 text-[#10B981] font-mono text-xs font-bold uppercase transition flex items-center justify-center gap-2 cursor-pointer">
+                    <span>📄</span>
+                    <span>Browse Device Storage for .CSV</span>
+                </label>
+
                 <!-- Drag & Drop Zone -->
                 <div id="dropZone" ondragover="handleDragOver(event)" ondragleave="handleDragLeave(event)" ondrop="handleFileDrop(event)"
                      class="border-2 border-dashed border-[#263245] hover:border-[#10B981] bg-[#10141D] p-8 text-center cursor-pointer transition space-y-2"
                      onclick="triggerMobileNativeFilePick()">
                     <div class="text-3xl">📄</div>
                     <div class="text-xs font-mono font-bold text-white uppercase" id="dropLabel">Drag & Drop ManaBox .CSV file here</div>
-                    <p class="text-[10px] text-[#64748B] font-mono">or tap to browse your device / Google Drive app</p>
+                    <p class="text-[10px] text-[#64748B] font-mono">or tap to browse local device files</p>
                 </div>
 
                 <!-- Selected File Banner -->

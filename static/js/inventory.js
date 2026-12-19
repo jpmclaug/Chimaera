@@ -11,6 +11,8 @@ const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const DRIVE_PICKER_MIME_TYPES = 'text/csv,text/comma-separated-values,application/csv,text/x-csv,application/vnd.ms-excel,text/plain,application/vnd.google-apps.spreadsheet';
 const SHARE_CACHE_NAME = 'chimaera-share-temp';
 const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
+const MOBILE_PICKER_BASE_WIDTH = 580;
+let pickerViewportCleanup = null;
 const BLOCKED_NON_CSV_EXTS = [
     '.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.svg',
     '.pdf', '.zip', '.rar', '.7z', '.tar', '.gz',
@@ -131,10 +133,14 @@ function setPickedDriveFile(doc) {
         return;
     }
     pickedDriveFile = { id, name };
+    if (currentUploadTab !== 'gdrive') {
+        switchUploadTab('gdrive');
+    }
     const nameEl = document.getElementById('selectedDriveFileName');
     const infoEl = document.getElementById('selectedDriveFileInfo');
     if (nameEl) nameEl.innerText = pickedDriveFile.name;
     if (infoEl) infoEl.classList.remove('hidden');
+    setUploadInlineNotice(`✓ Selected "${name}" from Google Drive — tap Start Ingestion below to sync.`, 'success');
     updateStartUploadButtonState();
     showToast(`Selected "${name}" — tap Start Ingestion to sync.`, 'success');
     document.getElementById('btnStartUpload')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -145,10 +151,89 @@ function clearPickedDriveFile() {
     driveAccessToken = null;
     const infoEl = document.getElementById('selectedDriveFileInfo');
     if (infoEl) infoEl.classList.add('hidden');
+    setUploadInlineNotice('');
     updateStartUploadButtonState();
 }
 
+function cleanupPickerViewportSync() {
+    if (typeof pickerViewportCleanup === 'function') {
+        try { pickerViewportCleanup(); } catch (_) {}
+    }
+    pickerViewportCleanup = null;
+}
+
+function fitDrivePickerToMobileViewport() {
+    if (window.innerWidth >= 768) return;
+    const dialogs = document.querySelectorAll('.picker-dialog, .picker.modal-dialog');
+    if (!dialogs.length) return;
+
+    const vv = window.visualViewport;
+    const vw = Math.round((vv && vv.width) || window.innerWidth);
+    const vh = Math.round((vv && vv.height) || window.innerHeight);
+    const offsetLeft = Math.round((vv && vv.offsetLeft) || 0);
+    const offsetTop = Math.round((vv && vv.offsetTop) || 0);
+
+    const safeBottom = 16;
+    const usableHeight = Math.max(300, vh - safeBottom);
+    const scale = Math.min(1, vw / MOBILE_PICKER_BASE_WIDTH);
+    const scaledHeight = Math.max(420, Math.floor(usableHeight / scale));
+
+    dialogs.forEach((dialog) => {
+        if (!dialog || dialog.style.display === 'none') return;
+        dialog.style.setProperty('top', `${offsetTop}px`, 'important');
+        dialog.style.setProperty('left', `${offsetLeft}px`, 'important');
+        dialog.style.setProperty('width', `${MOBILE_PICKER_BASE_WIDTH}px`, 'important');
+        dialog.style.setProperty('height', `${scaledHeight}px`, 'important');
+        dialog.style.setProperty('transform', `scale(${scale.toFixed(4)})`, 'important');
+        dialog.style.setProperty('transform-origin', 'top left', 'important');
+
+        const content = dialog.querySelector('.picker-dialog-content, .picker.modal-dialog-content');
+        if (content) {
+            content.style.setProperty('width', '100%', 'important');
+            content.style.setProperty('height', '100%', 'important');
+        }
+        const iframe = dialog.querySelector('iframe, .picker-frame');
+        if (iframe) {
+            iframe.style.setProperty('width', '100%', 'important');
+            iframe.style.setProperty('height', '100%', 'important');
+        }
+    });
+}
+
+function attachPickerViewportSync() {
+    cleanupPickerViewportSync();
+    const sync = () => fitDrivePickerToMobileViewport();
+    sync();
+    requestAnimationFrame(sync);
+    const t1 = setTimeout(sync, 100);
+    const t2 = setTimeout(sync, 350);
+
+    const observer = new MutationObserver(() => sync());
+    if (document.body) {
+        observer.observe(document.body, { childList: true, subtree: false });
+    }
+
+    const vv = window.visualViewport;
+    if (vv) {
+        vv.addEventListener('resize', sync);
+        vv.addEventListener('scroll', sync);
+    }
+    window.addEventListener('resize', sync);
+
+    pickerViewportCleanup = () => {
+        clearTimeout(t1);
+        clearTimeout(t2);
+        observer.disconnect();
+        if (vv) {
+            vv.removeEventListener('resize', sync);
+            vv.removeEventListener('scroll', sync);
+        }
+        window.removeEventListener('resize', sync);
+    };
+}
+
 function dismissActiveDrivePicker() {
+    cleanupPickerViewportSync();
     if (!activeDrivePicker) return;
     try { activeDrivePicker.setVisible(false); } catch (_) {}
     try { activeDrivePicker.dispose && activeDrivePicker.dispose(); } catch (_) {}
@@ -161,66 +246,75 @@ async function openDrivePicker() {
         showToast('Google Drive Picker is not configured on the server.', 'error');
         return;
     }
+    setUploadInlineNotice('');
     try {
         const [token] = await Promise.all([requestDriveToken(false), ensurePickerLoaded()]);
         driveAccessToken = token;
-        // Unfiltered list view so Google Drive CSVs tagged as application/octet-stream are never hidden or greyed out
-        const view = new google.picker.DocsView(google.picker.ViewId.DOCS)
+
+        // View 1 (Default): Flat CSV list (no folders to double-tap on touchscreens)
+        const csvRecentView = new google.picker.DocsView(google.picker.ViewId.DOCS)
+            .setIncludeFolders(false)
+            .setMode(google.picker.DocsViewMode.LIST)
+            .setQuery('.csv');
+
+        // View 2: All Drive files & folders (for Google Sheets or non-.csv names)
+        const allDriveView = new google.picker.DocsView(google.picker.ViewId.DOCS)
             .setIncludeFolders(true)
             .setMode(google.picker.DocsViewMode.LIST);
+
         const isMobile = window.innerWidth < 768;
-        const viewportHeight = Math.round((window.visualViewport && window.visualViewport.height) || window.innerHeight);
+        const vv = window.visualViewport;
+        const vw = Math.round((vv && vv.width) || window.innerWidth);
+        const vh = Math.round((vv && vv.height) || window.innerHeight);
+        const mobileScale = isMobile ? Math.min(1, vw / MOBILE_PICKER_BASE_WIDTH) : 1;
         const pickerWidth = isMobile
-            ? Math.max(300, Math.min(window.innerWidth, 1051))
-            : Math.max(566, Math.min(window.innerWidth - 16, 1051));
+            ? MOBILE_PICKER_BASE_WIDTH
+            : Math.max(566, Math.min(vw - 16, 1051));
         const pickerHeight = isMobile
-            ? Math.max(320, viewportHeight)
-            : Math.max(350, Math.min(viewportHeight - 32, 650));
+            ? Math.max(420, Math.floor(Math.max(300, vh - 16) / mobileScale))
+            : Math.max(350, Math.min(vh - 32, 650));
 
         dismissActiveDrivePicker();
 
-        const builder = new google.picker.PickerBuilder()
-            .addView(view)
+        const picker = new google.picker.PickerBuilder()
+            .setTitle('Select ManaBox Binder CSV')
+            .addView(csvRecentView)
+            .addView(allDriveView)
             .setOAuthToken(token)
             .setDeveloperKey(cfg.apiKey)
             .setAppId(cfg.appId)
             .setOrigin(window.location.origin)
-            .setSize(pickerWidth, pickerHeight);
-
-        if (!isMobile) {
-            const csvView = new google.picker.DocsView(google.picker.ViewId.DOCS)
-                .setIncludeFolders(true)
-                .setMode(google.picker.DocsViewMode.LIST)
-                .setMimeTypes(DRIVE_PICKER_MIME_TYPES);
-            builder.addView(csvView);
-        } else if (google.picker.Feature && google.picker.Feature.NAV_HIDDEN) {
-            builder.enableFeature(google.picker.Feature.NAV_HIDDEN);
-        }
-
-        const picker = builder
+            .setSize(pickerWidth, pickerHeight)
             .setCallback((data) => {
                 const respEnum = google.picker.Response || {};
                 const action = data && (data[respEnum.ACTION] || data.action);
                 const docs = (data && (data[respEnum.DOCUMENTS] || data.docs)) || [];
                 if (action === google.picker.Action.PICKED) {
-                    try { activeDrivePicker && activeDrivePicker.setVisible(false); } catch (_) {}
+                    dismissActiveDrivePicker();
                     if (docs.length) {
                         setPickedDriveFile(docs[0]);
                     } else {
                         showToast('No file was returned by Google Drive Picker. Please try again.', 'error');
                     }
                 } else if (action === google.picker.Action.CANCEL) {
-                    try { activeDrivePicker && activeDrivePicker.setVisible(false); } catch (_) {}
+                    dismissActiveDrivePicker();
                 } else if (google.picker.Action.ERROR && action === google.picker.Action.ERROR) {
-                    try { activeDrivePicker && activeDrivePicker.setVisible(false); } catch (_) {}
-                    showToast('Google Drive Picker reported an error. Try again or use Local File Upload.', 'error');
+                    dismissActiveDrivePicker();
+                    const msg = 'Google Drive Picker reported an error. Try again or use Local File Upload.';
+                    setUploadInlineNotice(msg, 'error');
+                    showToast(msg, 'error');
                 }
             })
             .build();
         activeDrivePicker = picker;
         picker.setVisible(true);
+        if (isMobile) {
+            attachPickerViewportSync();
+        }
     } catch (err) {
-        showToast(err.message || 'Failed to open Google Drive Picker.', 'error');
+        const msg = err.message || 'Failed to open Google Drive Picker.';
+        setUploadInlineNotice(msg, 'error');
+        showToast(msg, 'error');
     }
 }
 
