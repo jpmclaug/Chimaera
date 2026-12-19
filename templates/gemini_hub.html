@@ -153,7 +153,8 @@ Whenever I ask about my cards, collection, prices, deals, or Commander decks, al
 7. `get_watchlist` / `get_active_deals`: Retrieve monitored watchlist cards with baseline market and statistical vendor median prices, individual vendor quotes (TCGplayer, Mighty Meeple, eBay), deal statuses, inventory ownership, portfolio summary metrics, or sort/filter/group by price, tag, color, or type.
 8. `search_card_prices`: Look up live Scryfall pricing for a single card or bulk card list alongside my owned inventory and watchlist status.
 9. `add_to_watchlist`: Bulk add or update target cards and price thresholds on my surveillance registry from card lists, decklists, or CSV.
-10. `reconcile_watchlist`: Bulk remove acquired cards from my watchlist using TCGplayer order text, card lists, or IDs, and optionally add them to my collection inventory.
+10. `modify_watchlist`: Modify existing watchlist cards (add/set, rename, or remove/clear tags, update target prices, printing scope, finish, or stock alerts) without creating duplicates.
+11. `reconcile_watchlist`: Bulk remove acquired cards from my watchlist using TCGplayer order text, card lists, or IDs, and optionally add them to my collection inventory.
 
 Present answers concisely with exact card quantities, set codes, conditions, and USD prices.</textarea>
         </div>
@@ -233,6 +234,7 @@ const SAMPLE_TOOL_ARGS = {
     "upload_decks": '{"text": "1 The Ur-Dragon\\n1 Sol Ring\\n1 Command Tower", "deck_name": "Sample Dragon Deck"}',
     "search_card_prices": '{"cards": ["Rhystic Study", "Smothering Tithe"]}',
     "add_to_watchlist": '{"cards": ["Smothering Tithe", "Esper Sentinel"], "target_price": 25.0, "tag": "Staples"}',
+    "modify_watchlist": '{"cards": ["The One Ring"], "tag": "High Priority"}',
     "reconcile_watchlist": '{"cards": ["Smothering Tithe"], "add_to_inventory": true, "binder_name": "Acquired"}',
     "check_card_deck_fit": '{"cards": ["Sol Ring", "Mana Drain"]}'
 };

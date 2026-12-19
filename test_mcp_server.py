@@ -229,6 +229,7 @@ class TestChimeraMcpServer(unittest.TestCase):
         self.assertIn("get_deck_cards", tool_names)
         self.assertIn("search_card_prices", tool_names)
         self.assertIn("add_to_watchlist", tool_names)
+        self.assertIn("modify_watchlist", tool_names)
         self.assertIn("check_card_deck_fit", tool_names)
         self.assertIn("upload_inventory", tool_names)
         self.assertIn("upload_decks", tool_names)
@@ -904,6 +905,246 @@ class TestChimeraMcpServer(unittest.TestCase):
         )
         self.assertEqual(test_tool_resp.status_code, 200)
         self.assertTrue(test_tool_resp.get_json()["success"])
+
+    def test_modify_watchlist_tags_and_fields(self):
+        """Verifies modify_watchlist for adding/setting, renaming, and removing/clearing tags and fields."""
+        with self.app.app_context():
+            user = db.session.get(User, self.user_id)
+            w_drain = WatchlistItem(
+                user_id=user.id,
+                name="Mana Drain",
+                set_code="2X2",
+                finish="nonfoil",
+                target_price=35.0,
+                tag="Priority Staples",
+            )
+            w_tutor = WatchlistItem(
+                user_id=user.id,
+                name="Demonic Tutor",
+                set_code="DMR",
+                finish="nonfoil",
+                target_price=25.0,
+                tag="Tutors",
+            )
+            w_untagged = WatchlistItem(
+                user_id=user.id,
+                name="Rhystic Study",
+                set_code=None,
+                finish="nonfoil",
+                target_price=30.0,
+                tag=None,
+            )
+            # Another user's item to verify tenant isolation
+            other_user = User(email="other@chimera.io", name="Other User", is_active=True)
+            db.session.add(other_user)
+            db.session.flush()
+            w_other = WatchlistItem(
+                user_id=other_user.id,
+                name="Black Lotus",
+                set_code="LEA",
+                finish="nonfoil",
+                target_price=1000.0,
+                tag="Reserved List",
+            )
+            db.session.add_all([w_drain, w_tutor, w_untagged, w_other])
+            db.session.flush()
+            vp_drain = VendorPrice(watchlist_id=w_drain.id, vendor_name="TCGplayer", price=40.0, in_stock=True)
+            db.session.add(vp_drain)
+            db.session.commit()
+            drain_id = w_drain.id
+            tutor_id = w_tutor.id
+            other_id = w_other.id
+
+        # 1. Add/set tag on a single card via card_name + tag and add_tag
+        res_set = self._call_tool("modify_watchlist", {"card_name": "Rhystic Study", "tag": "Blue Staples"})
+        self.assertTrue(res_set["success"])
+        self.assertEqual(res_set["modified_count"], 1)
+        self.assertEqual(res_set["item"]["tag"], "Blue Staples")
+        self.assertEqual(res_set["changes"][0]["changes"]["tag"], {"from": None, "to": "Blue Staples"})
+        self.assertIn("Blue Staples", res_set["active_tags"])
+
+        res_add_alias = self._call_tool("modify_watchlist", {"card_name": "Rhystic Study", "add_tag": "Commander Draw"})
+        self.assertEqual(res_add_alias["modified_count"], 1)
+        self.assertEqual(res_add_alias["item"]["tag"], "Commander Draw")
+
+        # Verify persistence via get_watchlist
+        wl_draw = self._call_tool("get_watchlist", {"tag": "Commander Draw"})
+        self.assertEqual(wl_draw["total_matching"], 1)
+        self.assertEqual(wl_draw["watchlist"][0]["name"], "Rhystic Study")
+
+        # 2. Removing/clearing a tag via clear_tag, remove_tag=True, action="remove_tag", and tag=""
+        res_clear = self._call_tool("modify_watchlist", {"card_name": "Rhystic Study", "clear_tag": True})
+        self.assertEqual(res_clear["modified_count"], 1)
+        self.assertIsNone(res_clear["item"]["tag"])
+
+        self._call_tool("modify_watchlist", {"card_name": "Rhystic Study", "tag": "Temp Tag"})
+        res_rm_bool = self._call_tool("modify_watchlist", {"card_name": "Rhystic Study", "remove_tag": True})
+        self.assertIsNone(res_rm_bool["item"]["tag"])
+
+        self._call_tool("modify_watchlist", {"card_name": "Rhystic Study", "tag": "Temp Tag 2"})
+        res_rm_action = self._call_tool("modify_watchlist", {"card_name": "Rhystic Study", "action": "remove_tag"})
+        self.assertIsNone(res_rm_action["item"]["tag"])
+
+        self._call_tool("modify_watchlist", {"card_name": "Rhystic Study", "tag": "Temp Tag 3"})
+        res_empty_tag = self._call_tool("modify_watchlist", {"card_name": "Rhystic Study", "tag": ""})
+        self.assertIsNone(res_empty_tag["item"]["tag"])
+
+        # 3. Remove specific tag name globally across watchlist without specifying cards
+        # Both "The One Ring" (seeded in setUp) and "Mana Drain" have "Priority Staples"; "Demonic Tutor" has "Tutors"
+        res_rm_global = self._call_tool("modify_watchlist", {"remove_tag": "Priority Staples"})
+        self.assertTrue(res_rm_global["success"])
+        self.assertEqual(res_rm_global["modified_count"], 2)
+        self.assertNotIn("Priority Staples", res_rm_global["active_tags"])
+        self.assertIn("Tutors", res_rm_global["active_tags"])
+
+        # 4. Remove specific tag on a subset of cards: matching card is modified, non-matching card is unchanged
+        self._call_tool("modify_watchlist", {"cards": ["The One Ring", "Mana Drain"], "tag": "Priority Staples"})
+        res_rm_subset = self._call_tool(
+            "modify_watchlist",
+            {"cards": ["The One Ring", "Demonic Tutor"], "remove_tag": "Priority Staples"},
+        )
+        self.assertEqual(res_rm_subset["matched_count"], 2)
+        self.assertEqual(res_rm_subset["modified_count"], 1)
+        self.assertEqual(res_rm_subset["unchanged_count"], 1)
+        self.assertEqual(res_rm_subset["modified_items"][0]["name"], "The One Ring")
+        self.assertIsNone(res_rm_subset["modified_items"][0]["tag"])
+        self.assertEqual(res_rm_subset["unchanged_items"][0]["name"], "Demonic Tutor")
+        self.assertEqual(res_rm_subset["unchanged_items"][0]["tag"], "Tutors")
+
+        # 5. Remove multiple tags via remove_tags
+        res_rm_multi = self._call_tool(
+            "modify_watchlist",
+            {"remove_tags": ["Priority Staples", "Tutors"]},
+        )
+        self.assertEqual(res_rm_multi["modified_count"], 2)
+        self.assertEqual(res_rm_multi["active_tags"], [])
+
+        # 6. Bulk add tag via cards, semicolon-separated card_name, and card_ids
+        res_bulk_cards = self._call_tool(
+            "modify_watchlist",
+            {"cards": ["The One Ring", "Mana Drain"], "tag": "Cedh Staples"},
+        )
+        self.assertEqual(res_bulk_cards["modified_count"], 2)
+
+        res_semi = self._call_tool(
+            "modify_watchlist",
+            {"card_name": "Demonic Tutor; Rhystic Study", "tag": "Commander Core"},
+        )
+        self.assertEqual(res_semi["modified_count"], 2)
+
+        res_ids = self._call_tool(
+            "modify_watchlist",
+            {"card_ids": [drain_id, tutor_id], "tag": "High Priority"},
+        )
+        self.assertEqual(res_ids["modified_count"], 2)
+
+        # 7. Rename tag via filter_tag + tag and via action="rename_tag" + from_tag + to_tag
+        res_rename_filter = self._call_tool(
+            "modify_watchlist",
+            {"filter_tag": "High Priority", "tag": "Top Tier"},
+        )
+        self.assertEqual(res_rename_filter["modified_count"], 2)
+        self.assertIn("Top Tier", res_rename_filter["active_tags"])
+        self.assertNotIn("High Priority", res_rename_filter["active_tags"])
+
+        res_rename_action = self._call_tool(
+            "modify_watchlist",
+            {"action": "rename_tag", "from_tag": "Top Tier", "to_tag": "Must Buy"},
+        )
+        self.assertEqual(res_rename_action["modified_count"], 2)
+        self.assertIn("Must Buy", res_rename_action["active_tags"])
+        self.assertNotIn("Top Tier", res_rename_action["active_tags"])
+
+        # 8. Tag untagged cards via untagged_only=True
+        self._call_tool("modify_watchlist", {"card_name": "The One Ring", "clear_tag": True})
+        res_untagged = self._call_tool(
+            "modify_watchlist",
+            {"untagged_only": True, "tag": "Needs Review"},
+        )
+        self.assertEqual(res_untagged["modified_count"], 1)
+        self.assertEqual(res_untagged["modified_items"][0]["name"], "The One Ring")
+
+        # 9. Mixed per-card modifications in cards=[{...}, {...}]
+        res_mixed = self._call_tool(
+            "modify_watchlist",
+            {
+                "cards": [
+                    {
+                        "card_name": "Mana Drain",
+                        "tag": "Blue Counter",
+                        "target_price": 32.0,
+                        "notify_mm_stock": False,
+                    },
+                    {
+                        "card_name": "Demonic Tutor",
+                        "clear_tag": True,
+                        "is_any_version": True,
+                        "finish": "foil",
+                    },
+                ]
+            },
+        )
+        self.assertEqual(res_mixed["modified_count"], 2)
+        drain_mod = next(i for i in res_mixed["modified_items"] if i["name"] == "Mana Drain")
+        tutor_mod = next(i for i in res_mixed["modified_items"] if i["name"] == "Demonic Tutor")
+        self.assertEqual(drain_mod["tag"], "Blue Counter")
+        self.assertEqual(drain_mod["target_price"], 32.0)
+        self.assertFalse(drain_mod["notify_mm_stock"])
+        self.assertIsNone(tutor_mod["tag"])
+        self.assertTrue(tutor_mod["is_any_version"])
+        self.assertIsNone(tutor_mod["set_code"])
+        self.assertEqual(tutor_mod["finish"], "foil")
+
+        # 10. clear_target_price=True and target_strategy="good_deal"
+        res_clear_tp = self._call_tool("modify_watchlist", {"card_name": "Mana Drain", "clear_target_price": True})
+        self.assertIsNone(res_clear_tp["item"]["target_price"])
+
+        res_strat = self._call_tool("modify_watchlist", {"card_name": "Mana Drain", "target_strategy": "good_deal"})
+        self.assertEqual(res_strat["item"]["target_price"], 36.0)  # 40.0 * 0.90
+
+        # 11. Tool aliases
+        for alias in ("update_watchlist", "tag_watchlist", "modify_watchlist_tags"):
+            res_alias = self._call_tool(alias, {"card_name": "The One Ring", "tag": f"Alias-{alias}"})
+            self.assertEqual(res_alias["item"]["tag"], f"Alias-{alias}")
+
+        # 12. Error & security cases
+        err_no_sel = self._call_tool("modify_watchlist", {"tag": "X"}, expect_error=True)
+        self.assertIn("error", err_no_sel)
+
+        err_no_mod = self._call_tool("modify_watchlist", {"card_name": "The One Ring"}, expect_error=True)
+        self.assertIn("error", err_no_mod)
+
+        err_long_tag = self._call_tool(
+            "modify_watchlist",
+            {"card_name": "The One Ring", "tag": "A" * 101},
+            expect_error=True,
+        )
+        self.assertIn("error", err_long_tag)
+
+        err_bad_finish = self._call_tool(
+            "modify_watchlist",
+            {"card_name": "The One Ring", "finish": "glossy"},
+            expect_error=True,
+        )
+        self.assertIn("error", err_bad_finish)
+
+        res_missing_card = self._call_tool(
+            "modify_watchlist",
+            {"cards": ["Nonexistent Card XYZ"], "tag": "Test"},
+        )
+        self.assertEqual(res_missing_card["modified_count"], 0)
+        self.assertEqual(res_missing_card["not_found"], ["Nonexistent Card XYZ"])
+
+        # Cross-user ID must not be modified
+        res_cross_user = self._call_tool(
+            "modify_watchlist",
+            {"card_ids": [other_id], "tag": "Hacked"},
+        )
+        self.assertEqual(res_cross_user["modified_count"], 0)
+        self.assertEqual(res_cross_user["not_found"], [other_id])
+        with self.app.app_context():
+            other_row = db.session.get(WatchlistItem, other_id)
+            self.assertEqual(other_row.tag, "Reserved List")
 
 
 if __name__ == "__main__":

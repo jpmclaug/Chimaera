@@ -509,6 +509,146 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "modify_watchlist",
+        "description": (
+            "Modifies one or multiple existing cards on the user's Chimera surveillance watchlist without creating duplicates. "
+            "Supports adding/setting, renaming, and removing/clearing category tags (by card names, per-card objects, watchlist IDs, "
+            "'filter_tag', 'untagged_only', or 'remove_tag'/'remove_tags'), as well as updating target prices, printing scope "
+            "('set_code', 'collector_number', 'is_any_version'), finish, and vendor stock alert flags."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "card_ids": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "Optional list of WatchlistItem IDs to modify.",
+                },
+                "card_id": {
+                    "type": "integer",
+                    "description": "Optional single WatchlistItem ID to modify.",
+                },
+                "cards": {
+                    "type": "array",
+                    "items": {
+                        "oneOf": [
+                            {"type": "string"},
+                            {"type": "object"}
+                        ]
+                    },
+                    "description": "List of card names (e.g. ['The One Ring', 'Mana Drain']) or per-card objects with {card_name/name/id, tag, add_tag, remove_tag, clear_tag, target_price, set_code, finish, ...}.",
+                },
+                "card_names": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Alias for 'cards' - list of existing watchlist card names to modify.",
+                },
+                "card_name": {
+                    "type": "string",
+                    "description": "Single watchlist card name or semicolon-separated list (e.g. 'The One Ring; Mana Drain').",
+                },
+                "text": {
+                    "type": "string",
+                    "description": "Decklist or multi-line text containing watchlist card names to modify.",
+                },
+                "filter_tag": {
+                    "type": "string",
+                    "description": "Optional existing tag filter (case-insensitive) to select or narrow watchlist items to modify (e.g. for renaming a tag).",
+                },
+                "untagged_only": {
+                    "type": "boolean",
+                    "description": "If true, selects or narrows to watchlist items that currently have no tag.",
+                    "default": False,
+                },
+                "filter_set_code": {
+                    "type": "string",
+                    "description": "Optional set code filter to narrow which existing watchlist items are modified (or 'ANY').",
+                },
+                "filter_finish": {
+                    "type": "string",
+                    "enum": ["any", "nonfoil", "foil", "etched"],
+                    "description": "Optional finish filter to narrow which existing watchlist items are modified.",
+                },
+                "action": {
+                    "type": "string",
+                    "enum": ["update", "add_tag", "set_tag", "remove_tag", "clear_tag", "rename_tag"],
+                    "description": "Optional operation mode: 'update' (default), 'add_tag'/'set_tag', 'remove_tag', 'clear_tag', or 'rename_tag' (requires 'filter_tag' and 'tag'/'add_tag').",
+                    "default": "update",
+                },
+                "tag": {
+                    "type": "string",
+                    "description": "Tag to assign to matched watchlist items (max 100 chars). Pass an empty string '' to remove/clear the tag.",
+                },
+                "add_tag": {
+                    "type": "string",
+                    "description": "Alias for setting/adding 'tag' on matched watchlist items.",
+                },
+                "remove_tag": {
+                    "type": "string",
+                    "description": "Specific tag name to remove from matched items (or from all watchlist items carrying that tag if no card selector is provided).",
+                },
+                "remove_tags": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "List of tag names to remove from matched items (or across all watchlist items carrying any of them if no card selector is provided).",
+                },
+                "clear_tag": {
+                    "type": "boolean",
+                    "description": "If true, unconditionally clears the tag on all matched watchlist items.",
+                    "default": False,
+                },
+                "target_price": {
+                    "type": "number",
+                    "description": "New target USD acquisition price threshold.",
+                },
+                "clear_target_price": {
+                    "type": "boolean",
+                    "description": "If true, clears the target price on matched watchlist items.",
+                    "default": False,
+                },
+                "target_strategy": {
+                    "type": "string",
+                    "enum": ["none", "good_deal", "great_deal"],
+                    "description": "Optional automatic target price strategy based on market price: 'good_deal' (10% off) or 'great_deal' (20% off).",
+                },
+                "set_code": {
+                    "type": "string",
+                    "description": "New set code (e.g. 'LTR'), or 'ANY'/'' to switch to Any Version.",
+                },
+                "collector_number": {
+                    "type": "string",
+                    "description": "New collector number for specific printing tracking.",
+                },
+                "is_any_version": {
+                    "type": "boolean",
+                    "description": "If true, switches matched items to track Any Version (clears set_code and collector_number).",
+                },
+                "finish": {
+                    "type": "string",
+                    "enum": ["any", "nonfoil", "foil", "etched"],
+                    "description": "New finish to monitor: 'any', 'nonfoil', 'foil', or 'etched'.",
+                },
+                "notify_mm_stock": {
+                    "type": "boolean",
+                    "description": "Enable/disable Mighty Meeple stock notifications.",
+                },
+                "notify_ck_stock": {
+                    "type": "boolean",
+                    "description": "Enable/disable Card Kingdom stock notifications.",
+                },
+                "notify_scg_stock": {
+                    "type": "boolean",
+                    "description": "Enable/disable Star City Games stock notifications.",
+                },
+                "notify_csi_stock": {
+                    "type": "boolean",
+                    "description": "Enable/disable CoolStuffInc stock notifications.",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
         "name": "check_card_deck_fit",
         "description": (
             "Evaluates how one or multiple Magic: The Gathering cards fit across the user's saved Commander decks: "
@@ -2599,6 +2739,585 @@ def _execute_add_to_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any
     }
 
 
+def _parse_optional_bool(val: Any) -> bool | None:
+    """Parses boolean or string/numeric boolean flags; returns None if unrecognized."""
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        if val == 1:
+            return True
+        if val == 0:
+            return False
+        return None
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("true", "1", "yes", "on"):
+            return True
+        if s in ("false", "0", "no", "off"):
+            return False
+    return None
+
+
+def _extract_watchlist_modification_spec(
+    source: dict[str, Any],
+    defaults: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str | None]:
+    """
+    Extracts validated tag and field modification instructions from a top-level
+    tool argument dict or a per-card dict, falling back to `defaults` for omitted keys.
+    """
+    spec: dict[str, Any] = {
+        "tag_mode": None,
+        "tag_value": None,
+        "remove_tag_names": [],
+        "implied_filter_tags": [],
+        "clear_target_price": False,
+        "target_price": None,
+        "target_strategy": None,
+        "is_any_version": None,
+        "has_set_code_update": False,
+        "set_code": None,
+        "has_collector_number_update": False,
+        "collector_number": None,
+        "finish": None,
+        "notify_mm_stock": None,
+        "notify_ck_stock": None,
+        "notify_scg_stock": None,
+        "notify_csi_stock": None,
+    }
+
+    action = (source.get("action") or "").strip().lower()
+    has_tag_directive = (
+        any(k in source for k in ("clear_tag", "remove_tag", "remove_tags", "add_tag", "new_tag", "to_tag", "tag"))
+        or action in ("add_tag", "set_tag", "remove_tag", "clear_tag", "rename_tag")
+    )
+
+    if not has_tag_directive and defaults:
+        spec["tag_mode"] = defaults["tag_mode"]
+        spec["tag_value"] = defaults["tag_value"]
+        spec["remove_tag_names"] = list(defaults["remove_tag_names"])
+        spec["implied_filter_tags"] = list(defaults["implied_filter_tags"])
+    elif has_tag_directive:
+        clear_tag_flag = _parse_optional_bool(source.get("clear_tag")) is True
+        raw_remove_tag = source.get("remove_tag")
+        remove_tag_bool = isinstance(raw_remove_tag, bool) and raw_remove_tag is True
+        remove_tag_str = raw_remove_tag.strip() if isinstance(raw_remove_tag, str) else ""
+
+        remove_tags_list: list[str] = []
+        raw_remove_tags = source.get("remove_tags")
+        if isinstance(raw_remove_tags, list):
+            for rt in raw_remove_tags:
+                if isinstance(rt, str) and rt.strip():
+                    cleaned_rt = rt.strip()
+                    if cleaned_rt.lower() not in {x.lower() for x in remove_tags_list}:
+                        remove_tags_list.append(cleaned_rt)
+        elif isinstance(raw_remove_tags, str) and raw_remove_tags.strip():
+            for part in raw_remove_tags.split(";"):
+                cleaned_rt = part.strip()
+                if cleaned_rt and cleaned_rt.lower() not in {x.lower() for x in remove_tags_list}:
+                    remove_tags_list.append(cleaned_rt)
+
+        add_tag_str = ""
+        for k in ("add_tag", "new_tag", "to_tag"):
+            val = source.get(k)
+            if isinstance(val, str) and val.strip():
+                add_tag_str = val.strip()
+                break
+
+        has_tag_key = "tag" in source
+        raw_tag_val = source.get("tag")
+        tag_str = raw_tag_val.strip() if isinstance(raw_tag_val, str) else ""
+
+        replacement_tag = add_tag_str or (tag_str if action != "remove_tag" else "")
+        if (remove_tag_str or remove_tags_list) and replacement_tag:
+            if len(replacement_tag) > 100:
+                return spec, "Tag must be 100 characters or fewer."
+            spec["tag_mode"] = "set"
+            spec["tag_value"] = replacement_tag
+            implied = []
+            for t in ([remove_tag_str] if remove_tag_str else []) + remove_tags_list:
+                if t and t.lower() not in {x.lower() for x in implied}:
+                    implied.append(t)
+            spec["implied_filter_tags"] = implied
+        elif (
+            clear_tag_flag
+            or remove_tag_bool
+            or action == "clear_tag"
+            or (action == "remove_tag" and not remove_tag_str and not remove_tags_list and not tag_str)
+            or (has_tag_key and (raw_tag_val is None or tag_str == "") and not add_tag_str and not remove_tag_str and not remove_tags_list)
+        ):
+            spec["tag_mode"] = "clear"
+        elif remove_tag_str or remove_tags_list or (action == "remove_tag" and tag_str):
+            names: list[str] = []
+            for cand in ([remove_tag_str] if remove_tag_str else []) + remove_tags_list + ([tag_str] if action == "remove_tag" and tag_str else []):
+                if cand and cand.lower() not in {n.lower() for n in names}:
+                    names.append(cand)
+            spec["tag_mode"] = "remove_specific"
+            spec["remove_tag_names"] = names
+        else:
+            new_tag = add_tag_str or tag_str
+            if new_tag:
+                if len(new_tag) > 100:
+                    return spec, "Tag must be 100 characters or fewer."
+                spec["tag_mode"] = "set"
+                spec["tag_value"] = new_tag
+            elif action in ("add_tag", "set_tag", "rename_tag"):
+                return spec, "A tag name ('tag' or 'add_tag') is required for this action."
+
+    # Target price / strategy
+    if _parse_optional_bool(source.get("clear_target_price")) is True:
+        spec["clear_target_price"] = True
+    elif "target_price" in source:
+        tp_raw = source.get("target_price")
+        if tp_raw is None or (isinstance(tp_raw, str) and tp_raw.strip() == ""):
+            spec["clear_target_price"] = True
+        else:
+            try:
+                tp_val = round(float(tp_raw), 2)
+            except (ValueError, TypeError):
+                return spec, f"Invalid target_price: '{tp_raw}'."
+            if tp_val < 0:
+                return spec, "target_price must be non-negative."
+            spec["target_price"] = tp_val
+    elif defaults:
+        spec["clear_target_price"] = defaults["clear_target_price"]
+        spec["target_price"] = defaults["target_price"]
+
+    if "target_strategy" in source:
+        ts = (source.get("target_strategy") or "").strip().lower()
+        if ts in ("good", "good_deal", "good_deal_10", "great", "great_deal", "great_deal_20"):
+            spec["target_strategy"] = ts
+        elif ts not in ("", "none"):
+            return spec, f"Invalid target_strategy: '{ts}'."
+    elif defaults:
+        spec["target_strategy"] = defaults["target_strategy"]
+
+    # Printing scope & finish
+    if "is_any_version" in source:
+        parsed_any = _parse_optional_bool(source.get("is_any_version"))
+        if parsed_any is not None:
+            spec["is_any_version"] = parsed_any
+    elif defaults:
+        spec["is_any_version"] = defaults["is_any_version"]
+
+    if "set_code" in source:
+        sc = (source.get("set_code") or "").strip().upper()
+        spec["has_set_code_update"] = True
+        spec["set_code"] = None if sc in ("", "ANY") else sc
+    elif defaults and defaults["has_set_code_update"]:
+        spec["has_set_code_update"] = True
+        spec["set_code"] = defaults["set_code"]
+
+    if "collector_number" in source:
+        cn = str(source.get("collector_number") or "").strip()
+        spec["has_collector_number_update"] = True
+        spec["collector_number"] = cn or None
+    elif defaults and defaults["has_collector_number_update"]:
+        spec["has_collector_number_update"] = True
+        spec["collector_number"] = defaults["collector_number"]
+
+    if "finish" in source:
+        fin = (source.get("finish") or "").strip().lower()
+        if fin:
+            if fin not in ("any", "nonfoil", "foil", "etched"):
+                return spec, f"Invalid finish: '{fin}'. Must be 'any', 'nonfoil', 'foil', or 'etched'."
+            spec["finish"] = fin
+    elif defaults:
+        spec["finish"] = defaults["finish"]
+
+    # Stock notification toggles
+    for nk in ("notify_mm_stock", "notify_ck_stock", "notify_scg_stock", "notify_csi_stock"):
+        if nk in source:
+            bval = _parse_optional_bool(source.get(nk))
+            if bval is not None:
+                spec[nk] = bval
+        elif defaults:
+            spec[nk] = defaults[nk]
+
+    return spec, None
+
+
+def _spec_has_any_change(spec: dict[str, Any]) -> bool:
+    return bool(
+        spec["tag_mode"] is not None
+        or spec["clear_target_price"]
+        or spec["target_price"] is not None
+        or spec["target_strategy"] is not None
+        or spec["is_any_version"] is not None
+        or spec["has_set_code_update"]
+        or spec["has_collector_number_update"]
+        or spec["finish"] is not None
+        or spec["notify_mm_stock"] is not None
+        or spec["notify_ck_stock"] is not None
+        or spec["notify_scg_stock"] is not None
+        or spec["notify_csi_stock"] is not None
+    )
+
+
+def _execute_modify_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any]:
+    """
+    Modifies existing WatchlistItem records for `user` (tags, target_price, scope, finish, alerts)
+    without creating new watchlist items.
+    """
+    default_spec, err = _extract_watchlist_modification_spec(args)
+    if err:
+        return {"error": err}
+
+    action = (args.get("action") or "").strip().lower()
+    filter_tag = (
+        args.get("filter_tag")
+        or args.get("current_tag")
+        or args.get("from_tag")
+        or args.get("match_tag")
+        or ""
+    )
+    filter_tag = filter_tag.strip() if isinstance(filter_tag, str) else ""
+    if not filter_tag and default_spec["implied_filter_tags"]:
+        filter_tag = default_spec["implied_filter_tags"][0]
+
+    if action == "rename_tag" and not filter_tag:
+        return {"error": "rename_tag requires 'filter_tag' (or 'from_tag') to specify the existing tag to rename."}
+
+    untagged_only = _parse_optional_bool(args.get("untagged_only")) is True
+    filter_set_code = (args.get("filter_set_code") or "").strip().upper()
+    filter_finish = (args.get("filter_finish") or "").strip().lower()
+
+    # Extract explicit ID selectors
+    requested_ids: list[int] = []
+    for id_list_key in ("card_ids", "item_ids", "watchlist_ids"):
+        raw_list = args.get(id_list_key)
+        if isinstance(raw_list, list):
+            for cid in raw_list:
+                try:
+                    cid_int = int(cid)
+                    if cid_int not in requested_ids:
+                        requested_ids.append(cid_int)
+                except (ValueError, TypeError):
+                    pass
+
+    for single_id_key in ("card_id", "item_id", "id", "watchlist_id"):
+        if args.get(single_id_key) is not None:
+            try:
+                cid_int = int(args[single_id_key])
+                if cid_int not in requested_ids:
+                    requested_ids.append(cid_int)
+            except (ValueError, TypeError):
+                pass
+
+    # Extract per-card dict entries from args['cards'] vs string card selectors
+    dict_entries: list[dict[str, Any]] = []
+    string_args: dict[str, Any] = {}
+    raw_cards = args.get("cards")
+    if isinstance(raw_cards, list):
+        str_cards = []
+        for entry in raw_cards:
+            if isinstance(entry, dict):
+                entry_spec, entry_err = _extract_watchlist_modification_spec(entry, defaults=default_spec)
+                if entry_err:
+                    return {"error": entry_err}
+                dict_entries.append({
+                    "raw": entry,
+                    "spec": entry_spec,
+                })
+            elif isinstance(entry, str) and entry.strip():
+                str_cards.append(entry)
+        if str_cards:
+            string_args["cards"] = str_cards
+    elif isinstance(raw_cards, str) and raw_cards.strip():
+        string_args["cards"] = raw_cards
+
+    for key in ("card_names", "card_name", "text"):
+        val = args.get(key)
+        if val is not None:
+            string_args[key] = val
+
+    # Support semicolon-delimited strings in card_name / cards / card_names
+    string_card_entries: list[dict[str, Any]] = []
+    if string_args:
+        expanded_strings: list[str] = []
+        for key in ("cards", "card_names", "card_name"):
+            val = string_args.get(key)
+            if isinstance(val, list):
+                for s in val:
+                    if isinstance(s, str) and ";" in s:
+                        expanded_strings.extend([p.strip() for p in s.split(";") if p.strip()])
+                    elif isinstance(s, str) and s.strip():
+                        expanded_strings.append(s.strip())
+            elif isinstance(val, str) and ";" in val and "\n" not in val:
+                expanded_strings.extend([p.strip() for p in val.split(";") if p.strip()])
+            elif isinstance(val, str) and val.strip():
+                expanded_strings.append(val.strip())
+
+        parse_input = {}
+        if expanded_strings:
+            parse_input["cards"] = expanded_strings
+        if string_args.get("text"):
+            parse_input["text"] = string_args["text"]
+
+        if parse_input:
+            string_card_entries = _parse_card_input_list(parse_input)
+
+    has_explicit_selector = bool(
+        requested_ids or dict_entries or string_card_entries or filter_tag or untagged_only
+    )
+    select_by_remove_tags = False
+    if not has_explicit_selector:
+        if default_spec["tag_mode"] == "remove_specific" and default_spec["remove_tag_names"]:
+            select_by_remove_tags = True
+        else:
+            return {
+                "error": (
+                    "Specify which watchlist items to modify using 'card_ids', 'cards', 'card_name', "
+                    "'text', 'filter_tag', 'untagged_only', or pass 'remove_tag' with a tag name."
+                )
+            }
+
+    if not _spec_has_any_change(default_spec) and not any(_spec_has_any_change(d["spec"]) for d in dict_entries):
+        return {
+            "error": (
+                "No modifications specified. Provide at least one field to update "
+                "(e.g. 'tag', 'add_tag', 'remove_tag', 'clear_tag', 'target_price', "
+                "'set_code', 'finish', or stock alert toggles)."
+            )
+        }
+
+    user_targets = (
+        WatchlistItem.query.filter_by(user_id=user.id)
+        .order_by(WatchlistItem.id.asc())
+        .all()
+    )
+    targets_by_id = {t.id: t for t in user_targets}
+
+    def _item_matches_filters(
+        item: WatchlistItem,
+        f_tag: str = filter_tag,
+        f_untagged: bool = untagged_only,
+        f_set: str = filter_set_code,
+        f_finish: str = filter_finish,
+    ) -> bool:
+        if f_untagged:
+            if item.tag and item.tag.strip():
+                return False
+        elif f_tag:
+            if (item.tag or "").strip().lower() != f_tag.lower():
+                return False
+        if f_set:
+            if f_set == "ANY":
+                if not item.is_any_version:
+                    return False
+            elif (item.set_code or "").upper() != f_set:
+                return False
+        if f_finish and f_finish != "any":
+            if (item.finish or "nonfoil").lower() != f_finish:
+                return False
+        return True
+
+    targets_to_modify: dict[int, tuple[WatchlistItem, dict[str, Any]]] = {}
+    not_found: list[Any] = []
+
+    # 1. Explicit IDs
+    for cid in requested_ids:
+        target = targets_by_id.get(cid)
+        if target:
+            targets_to_modify[target.id] = (target, default_spec)
+        else:
+            not_found.append(cid)
+
+    # 2. Per-card dict objects
+    for d_entry in dict_entries:
+        raw = d_entry["raw"]
+        d_spec = d_entry["spec"]
+        raw_id = raw.get("id") or raw.get("card_id") or raw.get("watchlist_id")
+        if raw_id is not None:
+            try:
+                cid = int(raw_id)
+                target = targets_by_id.get(cid)
+                if target:
+                    targets_to_modify[target.id] = (target, d_spec)
+                else:
+                    not_found.append(cid)
+            except (ValueError, TypeError):
+                not_found.append(raw_id)
+            continue
+
+        c_name = (raw.get("card_name") or raw.get("name") or "").strip()
+        if not c_name:
+            continue
+        clean_name = normalize_card_name(c_name)
+        d_f_set = (raw.get("filter_set_code") or filter_set_code or "").strip().upper()
+        d_f_fin = (raw.get("filter_finish") or filter_finish or "").strip().lower()
+        d_f_tag = (raw.get("filter_tag") or filter_tag or "").strip()
+
+        matched_for_dict = [
+            t for t in user_targets
+            if card_names_match(t.name, clean_name)
+            and _item_matches_filters(t, f_tag=d_f_tag, f_untagged=untagged_only, f_set=d_f_set, f_finish=d_f_fin)
+        ]
+        if matched_for_dict:
+            for t in matched_for_dict:
+                targets_to_modify[t.id] = (t, d_spec)
+        else:
+            not_found.append(c_name)
+
+    # 3. String card names
+    for s_entry in string_card_entries:
+        clean_name = s_entry["clean_name"]
+        alias_name = s_entry.get("alias_name") or ""
+        raw_label = s_entry.get("raw_query") or clean_name
+        s_set = (s_entry.get("set_code") or filter_set_code or "").strip().upper()
+
+        matched_for_str = [
+            t for t in user_targets
+            if (
+                card_names_match(t.name, clean_name)
+                or (alias_name and card_names_match(t.name, alias_name))
+            )
+            and _item_matches_filters(t, f_tag=filter_tag, f_untagged=untagged_only, f_set=s_set, f_finish=filter_finish)
+        ]
+        if matched_for_str:
+            for t in matched_for_str:
+                if t.id not in targets_to_modify:
+                    targets_to_modify[t.id] = (t, default_spec)
+        else:
+            not_found.append(raw_label)
+
+    # 4. Filter-based or global tag-removal selection when no explicit IDs/names given
+    if not requested_ids and not dict_entries and not string_card_entries:
+        if select_by_remove_tags:
+            remove_lower = {t.lower() for t in default_spec["remove_tag_names"]}
+            for t in user_targets:
+                current_tag = (t.tag or "").strip().lower()
+                if current_tag and current_tag in remove_lower and _item_matches_filters(
+                    t, f_tag="", f_untagged=False, f_set=filter_set_code, f_finish=filter_finish
+                ):
+                    targets_to_modify[t.id] = (t, default_spec)
+        elif filter_tag or untagged_only:
+            for t in user_targets:
+                if _item_matches_filters(t):
+                    targets_to_modify[t.id] = (t, default_spec)
+
+    modified_records: list[dict[str, Any]] = []
+    unchanged_items: list[WatchlistItem] = []
+    touched_items: list[WatchlistItem] = []
+
+    for item, spec in targets_to_modify.values():
+        changes: dict[str, dict[str, Any]] = {}
+
+        # Apply tag changes
+        old_tag = item.tag
+        tag_mode = spec["tag_mode"]
+        if tag_mode == "set":
+            new_tag = spec["tag_value"]
+            if (old_tag or None) != new_tag:
+                changes["tag"] = {"from": old_tag, "to": new_tag}
+                item.tag = new_tag
+        elif tag_mode == "clear":
+            if old_tag is not None:
+                changes["tag"] = {"from": old_tag, "to": None}
+                item.tag = None
+        elif tag_mode == "remove_specific":
+            if old_tag and old_tag.strip().lower() in {n.lower() for n in spec["remove_tag_names"]}:
+                changes["tag"] = {"from": old_tag, "to": None}
+                item.tag = None
+
+        # Apply target_price / target_strategy
+        if spec["clear_target_price"]:
+            if item.target_price is not None:
+                changes["target_price"] = {"from": item.target_price, "to": None}
+                item.target_price = None
+        elif spec["target_price"] is not None:
+            if item.target_price != spec["target_price"]:
+                changes["target_price"] = {"from": item.target_price, "to": spec["target_price"]}
+                item.target_price = spec["target_price"]
+        elif spec["target_strategy"] is not None:
+            base_price = item.market_price or item.median_price
+            if base_price and base_price > 0:
+                discount = 0.80 if "great" in spec["target_strategy"] else 0.90
+                new_tp = round(float(base_price) * discount, 2)
+                if item.target_price != new_tp:
+                    changes["target_price"] = {"from": item.target_price, "to": new_tp}
+                    item.target_price = new_tp
+
+        # Apply scope / set_code / collector_number
+        if spec["is_any_version"] is True:
+            if item.set_code is not None:
+                changes["set_code"] = {"from": item.set_code, "to": None}
+                item.set_code = None
+            if item.collector_number is not None:
+                changes["collector_number"] = {"from": item.collector_number, "to": None}
+                item.collector_number = None
+        else:
+            if spec["has_set_code_update"]:
+                new_sc = spec["set_code"]
+                if item.set_code != new_sc:
+                    changes["set_code"] = {"from": item.set_code, "to": new_sc}
+                    item.set_code = new_sc
+                if new_sc is None and item.collector_number is not None:
+                    changes["collector_number"] = {"from": item.collector_number, "to": None}
+                    item.collector_number = None
+            if spec["has_collector_number_update"] and not (spec["has_set_code_update"] and spec["set_code"] is None):
+                new_cn = spec["collector_number"]
+                if item.collector_number != new_cn:
+                    changes["collector_number"] = {"from": item.collector_number, "to": new_cn}
+                    item.collector_number = new_cn
+
+        # Apply finish
+        if spec["finish"] is not None and (item.finish or "nonfoil") != spec["finish"]:
+            changes["finish"] = {"from": item.finish, "to": spec["finish"]}
+            item.finish = spec["finish"]
+
+        # Apply vendor stock notification flags
+        for nk in ("notify_mm_stock", "notify_ck_stock", "notify_scg_stock", "notify_csi_stock"):
+            if spec[nk] is not None and bool(getattr(item, nk)) != spec[nk]:
+                changes[nk] = {"from": bool(getattr(item, nk)), "to": spec[nk]}
+                setattr(item, nk, spec[nk])
+
+        touched_items.append(item)
+        if changes:
+            modified_records.append({"item": item, "changes": changes})
+        else:
+            unchanged_items.append(item)
+
+    db.session.commit()
+
+    if touched_items:
+        _batch_enrich_watchlist_binder_status(user.id, touched_items)
+
+    active_tags = sorted({
+        t.tag.strip()
+        for t in WatchlistItem.query.filter_by(user_id=user.id).all()
+        if t.tag and t.tag.strip()
+    })
+
+    if not touched_items:
+        msg = "No matching watchlist items found to modify."
+    elif modified_records:
+        msg = f"Modified {len(modified_records)} watchlist item(s)" + (f" ({len(unchanged_items)} unchanged)" if unchanged_items else "") + "."
+    else:
+        msg = f"Matched {len(unchanged_items)} watchlist item(s), but no values changed."
+
+    resp: dict[str, Any] = {
+        "success": True,
+        "matched_count": len(touched_items),
+        "modified_count": len(modified_records),
+        "unchanged_count": len(unchanged_items),
+        "not_found_count": len(not_found),
+        "not_found": not_found,
+        "changes": [
+            {"id": r["item"].id, "name": r["item"].name, "changes": r["changes"]}
+            for r in modified_records
+        ],
+        "modified_items": [r["item"].to_dict() for r in modified_records],
+        "unchanged_items": [i.to_dict() for i in unchanged_items],
+        "active_tags": active_tags,
+        "message": msg,
+    }
+    if len(touched_items) == 1:
+        resp["item"] = touched_items[0].to_dict()
+
+    return resp
+
+
 def _evaluate_single_card_deck_fit(card_name: str, raw_query: str, user: User, decks: list[DeckAnalysis], owned_cards: list[UserInventoryCard], add_analyses: list[CardAddAnalysis]) -> dict[str, Any]:
     card_lower = card_name.lower()
     matching_owned = [c for c in owned_cards if card_names_match(c.name, card_name)]
@@ -3675,6 +4394,12 @@ TOOL_HANDLERS = {
     "add_to_watchlist": _execute_add_to_watchlist,
     "add_cards_to_watchlist": _execute_add_to_watchlist,
     "bulk_add_to_watchlist": _execute_add_to_watchlist,
+    "modify_watchlist": _execute_modify_watchlist,
+    "update_watchlist": _execute_modify_watchlist,
+    "edit_watchlist": _execute_modify_watchlist,
+    "tag_watchlist": _execute_modify_watchlist,
+    "update_watchlist_tags": _execute_modify_watchlist,
+    "modify_watchlist_tags": _execute_modify_watchlist,
     "check_card_deck_fit": _execute_check_card_deck_fit,
     "bulk_check_card_deck_fit": _execute_check_card_deck_fit,
     "upload_inventory": _execute_upload_inventory,
@@ -3798,7 +4523,7 @@ def handle_mcp_jsonrpc_message(
                     "search card details with search_inventory, inspect collection totals with get_inventory_summary, "
                     "check watched single-card prices and active retail deals across TCGplayer, "
                     "Mighty Meeple, eBay, MicroCenter, and Best Buy, inspect Commander deck "
-                    "analyses and upgrade recommendations, or add cards to the watchlist."
+                    "analyses and upgrade recommendations, or add and modify watchlist cards and tags."
                 ),
             },
         }
