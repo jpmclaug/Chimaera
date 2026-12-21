@@ -12,11 +12,13 @@ function switchDealsSection(section) {
     const sealedContainer = document.getElementById("deals-sealed-finder-container");
     const retailersContainer = document.getElementById("deals-retailers-container");
     const scoutContainer = document.getElementById("deals-seller-scout-container");
+    const buyoutContainer = document.getElementById("deals-tag-buyout-container");
     const btnSingle = document.getElementById("btn-deals-sec-single");
     const btnLots = document.getElementById("btn-deals-sec-lots");
     const btnSealed = document.getElementById("btn-deals-sec-sealed");
     const btnRetailers = document.getElementById("btn-deals-sec-retailers");
     const btnScout = document.getElementById("btn-deals-sec-scout");
+    const btnBuyout = document.getElementById("btn-deals-sec-buyout");
 
     if (!singleContainer || !lotsContainer) return;
 
@@ -27,11 +29,13 @@ function switchDealsSection(section) {
     if (sealedContainer) sealedContainer.classList.add("hidden");
     if (retailersContainer) retailersContainer.classList.add("hidden");
     if (scoutContainer) scoutContainer.classList.add("hidden");
+    if (buyoutContainer) buyoutContainer.classList.add("hidden");
     if (btnSingle) btnSingle.className = inactiveCls;
     if (btnLots) btnLots.className = inactiveCls;
     if (btnSealed) btnSealed.className = inactiveCls;
     if (btnRetailers) btnRetailers.className = inactiveCls;
     if (btnScout) btnScout.className = inactiveCls;
+    if (btnBuyout) btnBuyout.className = inactiveCls;
 
     if (section === "lots") {
         lotsContainer.classList.remove("hidden");
@@ -59,6 +63,13 @@ function switchDealsSection(section) {
         }
         try { history.replaceState(null, "", "#scout"); } catch (e) {}
         if (typeof initSellerScout === "function") initSellerScout();
+    } else if (section === "buyout" && buyoutContainer) {
+        buyoutContainer.classList.remove("hidden");
+        if (btnBuyout) {
+            btnBuyout.className = "py-2 px-3 text-xs font-mono font-bold uppercase transition flex items-center justify-center space-x-2 buyout-tab-active";
+        }
+        try { history.replaceState(null, "", "#buyout"); } catch (e) {}
+        if (typeof initTagBuyout === "function") initTagBuyout();
     } else {
         singleContainer.classList.remove("hidden");
         if (btnSingle) {
@@ -1533,5 +1544,7 @@ document.addEventListener("DOMContentLoaded", () => {
         switchDealsSection("sealed");
     } else if (window.location.hash === "#scout") {
         switchDealsSection("scout");
+    } else if (window.location.hash === "#buyout") {
+        switchDealsSection("buyout");
     }
 });

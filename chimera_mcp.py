@@ -1078,6 +1078,73 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": [],
         },
     },
+    {
+        "name": "optimize_tag_buyout",
+        "description": (
+            "Finds the lowest-landed-cost way to buy out all active singles under a chosen Watchlist tag "
+            "across dedicated MTG retailers (Card Kingdom, Star City Games, CoolStuffInc, Mighty Meeple), "
+            "multiple TCGplayer sellers + TCGplayer Direct, or a hybrid combo including shipping & free-shipping thresholds."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tag": {
+                    "type": "string",
+                    "description": "Watchlist tag name to buy out (or '__untagged__' for untagged cards).",
+                },
+                "include_dedicated_sites": {
+                    "type": "boolean",
+                    "description": "Include dedicated MTG stores (Card Kingdom, SCG, CSI, Mighty Meeple). Default true.",
+                    "default": True,
+                },
+                "include_tcgplayer": {
+                    "type": "boolean",
+                    "description": "Include live TCGplayer marketplace sellers. Default true.",
+                    "default": True,
+                },
+                "include_tcg_direct": {
+                    "type": "boolean",
+                    "description": "Include virtual TCGplayer Direct pool. Default true.",
+                    "default": True,
+                },
+                "shipping_overrides": {
+                    "type": "object",
+                    "description": "Optional per-store overrides mapping store name to {enabled, shipping, free_threshold}.",
+                },
+                "live_refresh_dedicated": {
+                    "type": "boolean",
+                    "description": "If true, queries dedicated stores live instead of using cached Watchlist prices (default false).",
+                    "default": False,
+                },
+                "exclude_owned": {
+                    "type": "boolean",
+                    "description": "If true, skips cards already owned in inventory/binder (default false).",
+                    "default": False,
+                },
+                "allow_mp": {
+                    "type": "boolean",
+                    "description": "Include Moderately Played condition listings on TCGplayer (default false).",
+                    "default": False,
+                },
+                "english_only": {
+                    "type": "boolean",
+                    "description": "Restrict TCGplayer listings to English (default true).",
+                    "default": True,
+                },
+                "price_tolerance_mode": {
+                    "type": "string",
+                    "enum": ["smart_50", "no_cap", "flex_20", "decent_10", "market_0"],
+                    "description": "Price guardrail mode (default 'smart_50').",
+                    "default": "smart_50",
+                },
+                "max_packages": {
+                    "type": "integer",
+                    "description": "Optional maximum number of packages/vendors allowed (1-15).",
+                },
+            },
+            "required": ["tag"],
+        },
+    },
 ]
 
 
@@ -4400,6 +4467,54 @@ def _execute_find_tcgplayer_combined_carts(user: User, args: dict[str, Any]) -> 
     )
 
 
+def _execute_optimize_tag_buyout(user: User, args: dict[str, Any]) -> dict[str, Any]:
+    """Finds the lowest-landed-cost way to buy out all active singles under a Watchlist tag."""
+    from providers.tcgplayer_seller_scan import build_user_scout_context
+    from tag_buyout_optimizer import TagBuyoutOptimizer
+
+    tag = str(args.get("tag", "") or "").strip()
+    if not tag:
+        return {"success": False, "error": "Parameter 'tag' is required."}
+
+    tolerance = str(args.get("price_tolerance_mode", "smart_50") or "smart_50").strip().lower()
+    if tolerance not in ("smart_50", "no_cap", "flex_20", "decent_10", "market_0"):
+        tolerance = "smart_50"
+
+    max_packages = None
+    if args.get("max_packages") is not None:
+        try:
+            mp = int(args["max_packages"])
+            if 1 <= mp <= 15:
+                max_packages = mp
+        except (TypeError, ValueError):
+            pass
+
+    ctx = build_user_scout_context(user.id)
+    saved_keys = [s.seller_key for s in ctx.get("saved_sellers", []) if getattr(s, "seller_key", None)]
+    scanner = _get_tcg_seller_scanner()
+    optimizer = TagBuyoutOptimizer(lot_provider=scanner.lot_provider)
+
+    overrides = args.get("shipping_overrides")
+    if not isinstance(overrides, dict):
+        overrides = None
+
+    return optimizer.optimize(
+        watchlist_items=ctx["watchlist_items"],
+        tag=tag,
+        dedicated_stores=overrides,
+        include_dedicated_sites=bool(args.get("include_dedicated_sites", True)),
+        include_tcgplayer=bool(args.get("include_tcgplayer", True)),
+        include_tcg_direct=bool(args.get("include_tcg_direct", True)),
+        live_refresh_dedicated=bool(args.get("live_refresh_dedicated", False)),
+        exclude_owned=bool(args.get("exclude_owned", False)),
+        allow_mp=bool(args.get("allow_mp", False)),
+        english_only=bool(args.get("english_only", True)),
+        price_tolerance_mode=tolerance,
+        max_packages=max_packages,
+        saved_seller_keys=saved_keys,
+    )
+
+
 TOOL_HANDLERS = {
     "get_inventory_summary": _execute_get_inventory_summary,
     "check_inventory_cards": _execute_check_inventory_cards,
@@ -4449,6 +4564,10 @@ TOOL_HANDLERS = {
     "find_tcgplayer_combined_carts": _execute_find_tcgplayer_combined_carts,
     "combined_tcgplayer_carts": _execute_find_tcgplayer_combined_carts,
     "find_combined_carts": _execute_find_tcgplayer_combined_carts,
+    "optimize_tag_buyout": _execute_optimize_tag_buyout,
+    "buyout_tag": _execute_optimize_tag_buyout,
+    "plan_tag_buyout": _execute_optimize_tag_buyout,
+    "optimize_watchlist_tag": _execute_optimize_tag_buyout,
 }
 
 

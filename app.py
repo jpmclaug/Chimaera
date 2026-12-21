@@ -51,6 +51,7 @@ from models import (
 )
 from playtest_engine import PlaytestEngine
 from deal_engine import DealEngine
+from tag_buyout_optimizer import TagBuyoutOptimizer, DEFAULT_STORE_SHIPPING
 from providers import (
     ScryfallProvider,
     MightyMeepleProvider,
@@ -929,11 +930,17 @@ def create_app(test_config=None):
         lot_provider=tcgplayer_lot_provider,
         sealed_provider=tcgplayer_sealed_provider,
     )
+    tag_buyout_optimizer = TagBuyoutOptimizer(
+        lot_provider=tcgplayer_lot_provider,
+        deal_engine=deal_engine,
+        scryfall_provider=scryfall_provider,
+    )
     card_add_evaluator = CardAddEvaluator(scryfall_provider=scryfall_provider, edhrec_provider=edhrec_provider)
     app.edhrec_provider = edhrec_provider
     app.tcgplayer_lot_provider = tcgplayer_lot_provider
     app.tcgplayer_sealed_provider = tcgplayer_sealed_provider
     app.tcgplayer_seller_scanner = tcgplayer_seller_scanner
+    app.tag_buyout_optimizer = tag_buyout_optimizer
     app.upgrade_engine = upgrade_engine
     app.inventory_manager = inventory_manager
     app.card_add_evaluator = card_add_evaluator
@@ -2209,6 +2216,16 @@ def create_app(test_config=None):
 
         total_savings = sum(item.savings_amount for item in deal_items)
         user_tags = sorted(list({item.tag.strip() for item in all_items if item.tag and item.tag.strip()}))
+        tag_single_counts = {}
+        untagged_single_count = 0
+        for _it in all_items:
+            if _it.is_sealed:
+                continue
+            _t = (_it.tag or "").strip()
+            if _t:
+                tag_single_counts[_t] = tag_single_counts.get(_t, 0) + 1
+            else:
+                untagged_single_count += 1
         watchlist_dropdown_items = sorted(all_items, key=lambda x: (x.name or "").lower())
         watchlist_flavor_names = {}
         for _witem in watchlist_dropdown_items:
@@ -2232,6 +2249,9 @@ def create_app(test_config=None):
             deals_count=len(deal_items),
             total_savings=total_savings,
             user_tags=user_tags,
+            tag_single_counts=tag_single_counts,
+            untagged_single_count=untagged_single_count,
+            buyout_default_shipping=DEFAULT_STORE_SHIPPING,
             all_watchlist_items=watchlist_dropdown_items,
             watchlist_flavor_names=watchlist_flavor_names,
             sealed_rows=sealed_rows,
@@ -2377,6 +2397,136 @@ def create_app(test_config=None):
                 "error": f"Failed to complete TCGplayer lot scan: {str(e)}",
                 "sellers": [],
                 "total_sellers_found": 0,
+            }), 500
+
+    @app.route("/tag-buyout")
+    @login_required
+    def tag_buyout_redirect():
+        """Convenience route redirecting to the Tag Buyout Optimizer tab on /deals."""
+        return redirect("/deals#buyout")
+
+    @app.route("/api/deals/tag-buyout", methods=["POST"])
+    @login_required
+    def api_deals_tag_buyout():
+        """
+        Finds the lowest-landed-cost way to buy out all active singles under a chosen
+        Watchlist tag across dedicated sites, TCGplayer sellers, or a hybrid combo.
+        """
+        user = get_current_user()
+        data = request.get_json(silent=True) or {}
+
+        tag = str(data.get("tag", "") or "").strip()
+        if not tag:
+            return jsonify({"success": False, "error": "Please select a Watchlist tag to optimize."}), 400
+
+        include_dedicated_sites = bool(data.get("include_dedicated_sites", True))
+        include_tcgplayer = bool(data.get("include_tcgplayer", True))
+        include_tcg_direct = bool(data.get("include_tcg_direct", True))
+        live_refresh_dedicated = bool(data.get("live_refresh_dedicated", False))
+        exclude_owned = bool(data.get("exclude_owned", False))
+        allow_mp = bool(data.get("allow_mp", False))
+        english_only = bool(data.get("english_only", True))
+
+        dedicated_stores = data.get("dedicated_stores")
+        if not isinstance(dedicated_stores, dict):
+            dedicated_stores = None
+
+        def _parse_nonneg_float(val, default):
+            if val is None or str(val).strip() == "":
+                return default
+            try:
+                return round(max(0.0, float(val)), 2)
+            except (TypeError, ValueError):
+                return default
+
+        tcg_direct_shipping = _parse_nonneg_float(data.get("tcg_direct_shipping"), 5.00)
+        tcg_direct_free_threshold = _parse_nonneg_float(data.get("tcg_direct_free_threshold"), 50.00)
+        tcg_free_ship_threshold = _parse_nonneg_float(data.get("tcg_free_ship_threshold"), 5.00)
+
+        price_tolerance_mode = str(data.get("price_tolerance_mode", "smart_50")).strip().lower()
+        if price_tolerance_mode not in ("smart_50", "no_cap", "flex_20", "decent_10", "market_0"):
+            price_tolerance_mode = "smart_50"
+
+        max_packages = None
+        if data.get("max_packages") is not None and str(data.get("max_packages")).strip() != "":
+            try:
+                mp_val = int(data.get("max_packages"))
+                if 1 <= mp_val <= 15:
+                    max_packages = mp_val
+            except (TypeError, ValueError):
+                pass
+
+        try:
+            max_tcg_sellers = max(5, min(35, int(data.get("max_tcg_sellers", 20))))
+        except (TypeError, ValueError):
+            max_tcg_sellers = 20
+
+        user_items = WatchlistItem.query.filter_by(user_id=user.id, is_active=True).all()
+        enrich_watchlist_items_with_binder_status(user_items, user.id)
+        saved_seller_keys = [
+            s.seller_key
+            for s in SavedTcgSeller.query.filter_by(user_id=user.id).all()
+            if s.seller_key
+        ]
+
+        pending_vendor_updates: List[Tuple[int, str, Dict[str, Any]]] = []
+
+        def _collect_vendor_update(item_obj: Any, store_name: str, res_dict: Dict[str, Any]) -> None:
+            if getattr(item_obj, "id", None) is not None and isinstance(res_dict, dict):
+                pending_vendor_updates.append((item_obj.id, store_name, res_dict))
+
+        try:
+            results = tag_buyout_optimizer.optimize(
+                watchlist_items=user_items,
+                tag=tag,
+                dedicated_stores=dedicated_stores,
+                include_dedicated_sites=include_dedicated_sites,
+                include_tcgplayer=include_tcgplayer,
+                include_tcg_direct=include_tcg_direct,
+                tcg_direct_shipping=tcg_direct_shipping,
+                tcg_direct_free_threshold=tcg_direct_free_threshold,
+                tcg_free_ship_threshold=tcg_free_ship_threshold,
+                live_refresh_dedicated=live_refresh_dedicated,
+                exclude_owned=exclude_owned,
+                allow_mp=allow_mp,
+                english_only=english_only,
+                price_tolerance_mode=price_tolerance_mode,
+                max_packages=max_packages,
+                max_tcg_sellers=max_tcg_sellers,
+                saved_seller_keys=saved_seller_keys,
+                persist_vendor_callback=_collect_vendor_update if live_refresh_dedicated else None,
+            )
+
+            if live_refresh_dedicated and pending_vendor_updates:
+                now_utc = utc_now()
+                for w_id, v_name, v_res in pending_vendor_updates:
+                    deal_engine._upsert_vendor_price(
+                        watchlist_id=w_id,
+                        vendor_name=v_name,
+                        price=float(v_res.get("price") or 0.0),
+                        condition=str(v_res.get("condition") or "NM"),
+                        in_stock=bool(v_res.get("in_stock", False)),
+                        product_url=v_res.get("product_url"),
+                        search_url=v_res.get("search_url") or v_res.get("product_url"),
+                        now=now_utc,
+                    )
+                db.session.commit()
+
+            rec = results.get("recommended_plan") or {}
+            log_activity(
+                "TAG_BUYOUT_OPTIMIZE",
+                details=(
+                    f"Optimized tag buyout (tag={tag}, cards={results.get('total_cards_in_tag', 0)}, "
+                    f"landed=${rec.get('landed_total', 0.0):.2f}, packages={rec.get('package_count', 0)})"
+                ),
+                user=user,
+            )
+            return jsonify(results)
+        except Exception as e:
+            logger.error(f"Error during tag buyout optimization: {e}", exc_info=True)
+            return jsonify({
+                "success": False,
+                "error": f"Failed to optimize tag buyout: {str(e)}",
             }), 500
 
     # ---------------------------------------------------------

@@ -176,23 +176,31 @@
             </div>
         </div>
 
-        <!-- Tag Quick-Filter Pills Bar -->
-        <div id="watchlist-tag-pills-bar" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1 border-t border-[#263245]/60">
-            <span class="text-[10px] font-mono text-[#64748B] uppercase font-bold mr-1 flex-shrink-0">TAGS:</span>
-            <button onclick="filterByTag('all')" class="tag-pill tag-pill-btn active flex-shrink-0" data-tag="all">
-                ALL ({{ items|length }})
-            </button>
-            {% if user_tags %}
-            {% for tag in user_tags %}
-            {% set tag_count = items|selectattr("tag")|selectattr("tag", "equalto", tag)|list|length %}
-            <button onclick="filterByTag('{{ tag|replace("'", "\\'") }}')" class="tag-pill tag-pill-btn flex-shrink-0" data-tag="{{ tag|lower }}">
-                🏷️ {{ tag }} ({{ tag_count }})
-            </button>
-            {% endfor %}
-            {% endif %}
-            <button onclick="filterByTag('__untagged__')" class="tag-pill tag-pill-btn flex-shrink-0" data-tag="__untagged__">
-                UNTAGGED
-            </button>
+        <!-- Tag Quick-Filter Pills Bar + Contextual Tag Buyout Launch -->
+        <div class="flex items-center gap-2 pt-1 border-t border-[#263245]/60">
+            <div id="watchlist-tag-pills-bar" class="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                <span class="text-[10px] font-mono text-[#64748B] uppercase font-bold mr-1 flex-shrink-0">TAGS:</span>
+                <button onclick="filterByTag('all')" class="tag-pill tag-pill-btn active flex-shrink-0" data-tag="all">
+                    ALL ({{ items|length }})
+                </button>
+                {% if user_tags %}
+                {% for tag in user_tags %}
+                {% set tag_count = items|selectattr("tag")|selectattr("tag", "equalto", tag)|list|length %}
+                <button onclick="filterByTag('{{ tag|replace("'", "\\'") }}')" class="tag-pill tag-pill-btn flex-shrink-0" data-tag="{{ tag|lower }}">
+                    🏷️ {{ tag }} ({{ tag_count }})
+                </button>
+                {% endfor %}
+                {% endif %}
+                <button onclick="filterByTag('__untagged__')" class="tag-pill tag-pill-btn flex-shrink-0" data-tag="__untagged__">
+                    UNTAGGED
+                </button>
+            </div>
+            <a id="btn-buyout-selected-tag" href="/deals#buyout"
+                class="hidden flex-shrink-0 px-2.5 py-1 bg-[#2DD4BF]/15 hover:bg-[#2DD4BF] text-[#2DD4BF] hover:text-[#10141D] border border-[#2DD4BF]/60 text-[10px] font-mono font-bold uppercase tracking-wider transition items-center gap-1 whitespace-nowrap"
+                title="Find the cheapest way to buy out all cards in this tag across dedicated sites and TCGplayer sellers">
+                <span>🛒</span>
+                <span id="btn-buyout-selected-tag-label">Buy Out Tag</span>
+            </a>
         </div>
     </div>
 

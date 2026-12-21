@@ -246,6 +246,24 @@ function setModalTag(inputId, tagName) {
     }
 }
 
+function updateBuyoutTagButton(tagValue) {
+    const btn = document.getElementById("btn-buyout-selected-tag");
+    const lbl = document.getElementById("btn-buyout-selected-tag-label");
+    if (!btn) return;
+    const clean = (tagValue || "").trim();
+    if (!clean || clean.toLowerCase() === "all") {
+        btn.classList.add("hidden");
+        btn.classList.remove("inline-flex");
+        return;
+    }
+    btn.classList.remove("hidden");
+    btn.classList.add("inline-flex");
+    btn.href = `/deals?tag=${encodeURIComponent(clean)}&autorun=1#buyout`;
+    if (lbl) {
+        lbl.textContent = clean.toLowerCase() === "__untagged__" ? "Buy Out Untagged" : "Buy Out Tag";
+    }
+}
+
 function filterByTag(tagName) {
     const filter = document.getElementById("watchlist-filter-tag");
     const tagVal = (tagName || "").toLowerCase().trim();
@@ -253,11 +271,13 @@ function filterByTag(tagName) {
         filter.value = tagVal;
     }
     syncTagPillHighlight(".tag-pill-btn", tagVal);
+    updateBuyoutTagButton(tagName);
     filterWatchlist();
 }
 
 function syncTagDropdownToPills(tagValue) {
     syncTagPillHighlight(".tag-pill-btn", tagValue);
+    updateBuyoutTagButton(tagValue);
     filterWatchlist();
 }
 
@@ -2509,6 +2529,7 @@ function refreshRegistryTagsDom() {
     if (datalist && sortedTagKeys.length > 0) {
         datalist.innerHTML = sortedTagKeys.map(k => `<option value="${tagMap.get(k)}">`).join("");
     }
+    updateBuyoutTagButton(currentDropdownVal);
 }
 
 // =========================================================================

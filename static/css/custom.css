@@ -764,10 +764,26 @@ input:focus, select:focus, textarea:focus {
 /* =========================================================================
    Black Friday TCGplayer Seller Scout & Combined Carts UI
    ========================================================================= */
+@media (min-width: 640px) and (max-width: 1023px) {
+    .deals-tabs-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+    }
+}
+
 @media (min-width: 1024px) {
     .deals-tabs-grid {
-        grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+        grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
     }
+}
+
+.buyout-tab-active {
+    background-color: #2DD4BF !important;
+    color: #10141D !important;
+}
+
+.buyout-strategy-card.active {
+    border-color: #2DD4BF !important;
+    background-color: rgba(45, 212, 191, 0.12) !important;
 }
 
 .scout-tab-active {

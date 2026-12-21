@@ -9,7 +9,7 @@ Use this skill when the user asks questions about their Magic: The Gathering col
 
 ## Available MCP Tools
 
-The Chimaera MCP engine ([chimera_mcp.py](file:///c:/Users/jpmcl/Python%20Development/Chimera/chimera_mcp.py)) exposes 18 tools with full bulk upload and batch input support:
+The Chimaera MCP engine ([chimera_mcp.py](file:///c:/Users/jpmcl/Python%20Development/Chimera/chimera_mcp.py)) exposes 19 tools with full bulk upload and batch input support:
 
 1. `get_inventory_summary(top_n=15)`: Returns total card quantity, unique printings, total USD market value, foil breakdown, binder breakdown, color identity distribution, and top valuable cards.
 2. `check_inventory_cards(cards, card_names, card_name, text, csv_content, binder_name, include_details, match_mode)`: Fast batch or single ownership verification across inventory.
@@ -29,6 +29,7 @@ The Chimaera MCP engine ([chimera_mcp.py](file:///c:/Users/jpmcl/Python%20Develo
 16. `scan_sealed_retailers(query, include_unverified, live)`: Sweeps watched sealed MTG products across TCGplayer, Card Kingdom, Star City Games, CoolStuffInc, and Shopify Global Catalog.
 17. `scan_tcgplayer_seller(seller, min_discount_pct=10.0, min_market=1.0, include_sealed=True, include_value=True, include_deck_upgrades=True, exclude_owned=True, save_seller=False, note, limit_per_bucket=25)`: Scans a TCGplayer seller storefront (URL, 8-char key, or saved seller name) for watchlist hits, Commander deck upgrades, pure below-market singles, and below-market/watched sealed products while excluding owned cards (or lists saved sellers when `seller` is omitted).
 18. `find_tcgplayer_combined_carts(min_sealed=1, min_singles=1, price_tolerance_mode="decent_10", sealed_min_discount_pct=0.0, tag_filter="all", max_sellers=20)`: Finds TCGplayer sellers carrying both wanted sealed products and watchlist singles for single-cart consolidated shipping.
+19. `optimize_tag_buyout(tag, include_dedicated_sites=True, include_tcgplayer=True, include_tcg_direct=True, shipping_overrides, live_refresh_dedicated=False, exclude_owned=False, allow_mp=False, english_only=True, price_tolerance_mode="smart_50", max_packages)`: Finds the lowest-landed-cost way to buy out all active singles under a Watchlist tag across dedicated MTG retailers (Card Kingdom, Star City Games, CoolStuffInc, Mighty Meeple), multiple TCGplayer sellers, or a hybrid combo.
 
 ## Connecting via Google Cloud Run (Gemini Mobile App & Connected Apps)
 
