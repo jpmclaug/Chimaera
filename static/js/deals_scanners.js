@@ -551,9 +551,12 @@ function renderSellerLotResults(data) {
                             ${goldBadge}
                             ${anchorHeaderBadge}
                         </div>
-                        <h4 class="text-base sm:text-lg font-heading font-black text-white uppercase tracking-wider mt-0.5">
-                            ${seller.sellerName}
-                        </h4>
+                        <div class="flex flex-wrap items-center gap-2 mt-0.5">
+                            <h4 class="text-base sm:text-lg font-heading font-black text-white uppercase tracking-wider">
+                                ${escapeHtml(seller.sellerName)}
+                            </h4>
+                            ${typeof renderTcgSellerKeyBadge === "function" ? renderTcgSellerKeyBadge(seller.sellerKey, seller.sellerName) : ""}
+                        </div>
                         <div class="text-xs text-[#94A3B8] mt-0.5 flex flex-wrap items-center gap-2">
                             <span>★ ${seller.sellerRating}% Rating</span>
                             <span>&bull;</span>
@@ -669,7 +672,8 @@ function copySellerLotList(sellerIndex) {
     const seller = currentSellerLots[sellerIndex];
     if (!seller) return;
 
-    let text = `TCGplayer Seller Lot: ${seller.sellerName}\n`;
+    const keyTag = seller.sellerKey ? ` [${seller.sellerKey}]` : "";
+    let text = `TCGplayer Seller Lot: ${seller.sellerName}${keyTag}\n`;
     text += `Cards In Stock: ${seller.qualifyingCount} | Subtotal: $${seller.subtotal.toFixed(2)} | Est. Shipping: $${seller.estShipping.toFixed(2)}\n`;
     text += `--------------------------------------------------\n`;
 
@@ -1211,7 +1215,10 @@ function renderSealedDealScanResults(data) {
                         <div class="bg-[#10141D] border border-[#263245] p-3 space-y-2 text-xs">
                             <div class="flex items-center justify-between gap-2">
                                 <div>
-                                    <div class="font-bold text-white">${s.sellerName}</div>
+                                    <div class="font-bold text-white flex items-center gap-1.5 flex-wrap">
+                                        <span>${escapeHtml(s.sellerName)}</span>
+                                        ${typeof renderTcgSellerKeyBadge === "function" ? renderTcgSellerKeyBadge(s.sellerKey, s.sellerName, { compact: true }) : ""}
+                                    </div>
                                     <div class="text-[10px] text-[#94A3B8]">★ ${s.sellerRating}% &bull; ${s.sellerSales} Sales &bull; ${s.productCount} Items</div>
                                 </div>
                                 <a href="${s.storeUrl}" target="_blank" rel="noopener" class="btn-bridge px-2.5 py-1 text-[10px] text-[#00CED1] hover:text-white uppercase font-bold">
@@ -1269,7 +1276,8 @@ function renderSealedDealScanResults(data) {
                 <tr class="border-b border-[#263245]/60 hover:bg-[#161C28] text-xs ${idx === 0 && l.isDeal ? 'bg-[#10B981]/5' : ''}">
                     <td class="p-2">
                         <div class="font-bold text-white flex items-center gap-1.5 flex-wrap">
-                            <span>${l.sellerName}</span>
+                            <span>${escapeHtml(l.sellerName)}</span>
+                            ${typeof renderTcgSellerKeyBadge === "function" ? renderTcgSellerKeyBadge(l.sellerKey, l.sellerName, { compact: true }) : ""}
                             ${directTag}
                             ${goldTag}
                         </div>

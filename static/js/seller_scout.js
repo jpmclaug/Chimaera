@@ -40,6 +40,15 @@ function _scoutToast(msg, level) {
     }
 }
 
+function _scoutSellerKeyBadge(sellerKey, sellerName, options) {
+    if (typeof renderTcgSellerKeyBadge === "function") {
+        return renderTcgSellerKeyBadge(sellerKey, sellerName, options);
+    }
+    const cleanKey = String(sellerKey || "").trim();
+    if (!cleanKey) return "";
+    return `<span class="text-[11px] font-mono text-[#94A3B8]">${_scoutEsc(cleanKey)}</span>`;
+}
+
 function initSellerScout() {
     if (sellerScoutInitialized) return;
     sellerScoutInitialized = true;
@@ -172,6 +181,7 @@ function renderSavedSellerChips() {
                     ${noteHtml}
                     ${badgeHtml}
                 </button>
+                ${_scoutSellerKeyBadge(s.sellerKey, s.sellerName || s.sellerKey, { compact: true, embedded: true })}
                 <button type="button" onclick="deleteSavedSeller(${Number(s.id)}, event)"
                     class="px-1.5 py-1 text-xs text-[#64748B] hover:text-[#FF3358] border-l border-[#263245]"
                     title="Remove saved seller">
@@ -423,7 +433,7 @@ function renderSellerValueResults(data) {
                 <div>
                     <div class="flex flex-wrap items-center gap-2">
                         <span class="text-sm font-heading font-black text-white uppercase">${_scoutEsc(seller.sellerName || seller.sellerKey)}</span>
-                        <span class="text-[11px] text-[#64748B] font-mono">[${_scoutEsc(seller.sellerKey)}]</span>
+                        ${_scoutSellerKeyBadge(seller.sellerKey, seller.sellerName || seller.sellerKey)}
                         ${directTag}${goldTag}${certTag}
                     </div>
                     <div class="text-xs text-[#94A3B8] font-mono mt-0.5">
@@ -829,7 +839,7 @@ function renderCombinedCartsResults(data) {
                     <div>
                         <div class="flex flex-wrap items-center gap-2">
                             <span class="text-sm font-heading font-black text-white uppercase">${_scoutEsc(cart.sellerName)}</span>
-                            <span class="text-[11px] font-mono text-[#64748B]">[${_scoutEsc(cart.sellerKey)}]</span>
+                            ${_scoutSellerKeyBadge(cart.sellerKey, cart.sellerName)}
                             ${directTag}${goldTag}
                         </div>
                         <div class="text-xs font-mono text-[#94A3B8] mt-0.5">

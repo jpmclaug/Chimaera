@@ -641,6 +641,99 @@ function toScryfallThumb(url) {
     return url;
 }
 
+// =========================================================================
+// Copyable TCGplayer Seller Key Badge Helper
+// =========================================================================
+function _fallbackCopyText(text) {
+    try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.top = "-9999px";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        return ok;
+    } catch (_) {
+        return false;
+    }
+}
+
+function _flashSellerKeyCopied(triggerEl) {
+    if (!triggerEl) return;
+    triggerEl.classList.add("copied");
+    const copyIcon = triggerEl.querySelector(".tcg-seller-key-icon-copy");
+    const checkIcon = triggerEl.querySelector(".tcg-seller-key-icon-check");
+    if (copyIcon) copyIcon.classList.add("hidden");
+    if (checkIcon) checkIcon.classList.remove("hidden");
+    if (triggerEl._copyResetTimer) clearTimeout(triggerEl._copyResetTimer);
+    triggerEl._copyResetTimer = setTimeout(() => {
+        triggerEl.classList.remove("copied");
+        if (copyIcon) copyIcon.classList.remove("hidden");
+        if (checkIcon) checkIcon.classList.add("hidden");
+    }, 1500);
+}
+
+function copyTcgSellerKey(sellerKey, sellerName = "", triggerEl = null, ev = null) {
+    if (ev) {
+        ev.stopPropagation();
+        ev.preventDefault();
+    }
+    const cleanKey = String(sellerKey || "").trim();
+    if (!cleanKey) return;
+    const cleanName = String(sellerName || "").trim();
+    const labelSuffix = cleanName ? ` (${cleanName})` : "";
+
+    const onSuccess = () => {
+        _flashSellerKeyCopied(triggerEl);
+        if (typeof showToast === "function") {
+            showToast(`Copied seller key ${cleanKey}${labelSuffix}`, "success");
+        }
+    };
+
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(cleanKey).then(onSuccess).catch(() => {
+            if (_fallbackCopyText(cleanKey)) {
+                onSuccess();
+            } else if (typeof showToast === "function") {
+                showToast(`Could not copy seller key ${cleanKey}.`, "error");
+            }
+        });
+    } else if (_fallbackCopyText(cleanKey)) {
+        onSuccess();
+    } else if (typeof showToast === "function") {
+        showToast(`Could not copy seller key ${cleanKey}.`, "error");
+    }
+}
+
+function copyTcgSellerKeyFromEl(el, ev) {
+    if (ev) {
+        ev.stopPropagation();
+        ev.preventDefault();
+    }
+    if (!el) return;
+    copyTcgSellerKey(el.dataset.sellerKey || "", el.dataset.sellerName || "", el);
+}
+
+function renderTcgSellerKeyBadge(sellerKey, sellerName = "", options = {}) {
+    const cleanKey = String(sellerKey || "").trim();
+    if (!cleanKey) return "";
+    const escKey = escapeHtml(cleanKey);
+    const escName = escapeHtml(String(sellerName || "").trim());
+    const classes = ["tcg-seller-key-badge"];
+    if (options && options.compact) classes.push("is-compact");
+    if (options && options.embedded) classes.push("is-embedded");
+    const extraCls = options && options.extraClass ? ` ${options.extraClass}` : "";
+    const titleText = escName
+        ? `Click to copy TCGplayer seller key ${escKey} (${escName})`
+        : `Click to copy TCGplayer seller key ${escKey}`;
+    return `<button type="button" class="${classes.join(" ")}${extraCls}" data-seller-key="${escKey}" data-seller-name="${escName}" onclick="copyTcgSellerKeyFromEl(this, event)" title="${titleText}" aria-label="${titleText}"><span class="tcg-seller-key-text">${escKey}</span><svg class="tcg-seller-key-icon tcg-seller-key-icon-copy" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg><svg class="tcg-seller-key-icon tcg-seller-key-icon-check hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2.5" d="M5 13l4 4L19 7"></path></svg></button>`;
+}
+
 document.addEventListener("DOMContentLoaded", () => {
     const searchInput = document.getElementById("card-search-input");
     const dropdown = document.getElementById("autocomplete-dropdown");
@@ -3291,7 +3384,10 @@ function buildSwipeVendorRow(label, vp, isEbay = false) {
                 (vp.product_url ? ` <a href="${escapeHtml(vp.product_url)}" target="_blank" rel="noopener" class="text-[#00CED1] hover:text-white underline font-bold">Buy &rarr;</a>` : "");
         }
     }
-    return `<div class="flex items-center justify-between text-xs bg-[#10141D] p-2.5 border border-[#263245]"><span class="text-[#94A3B8]">${label}</span><div class="flex items-center space-x-2">${valHtml}</div></div>`;
+    const sellerKeyHtml = (label === "TCGplayer" && vp && vp.seller_key)
+        ? renderTcgSellerKeyBadge(vp.seller_key, "TCGplayer", { compact: true })
+        : "";
+    return `<div class="flex items-center justify-between gap-2 text-xs bg-[#10141D] p-2.5 border border-[#263245]"><div class="flex items-center gap-1.5 min-w-0 flex-wrap"><span class="text-[#94A3B8]">${label}</span>${sellerKeyHtml}</div><div class="flex items-center space-x-2 flex-shrink-0">${valHtml}</div></div>`;
 }
 
 function hydrateWatchlistSwipeIfNeeded() {
@@ -3502,7 +3598,7 @@ function hydrateDealsSwipeIfNeeded() {
         const vendorBox = best
             ? `<div class="mt-3 bg-[#10141D] p-3.5 border border-[#263245] font-mono">
                 <div class="text-xs text-[#00CED1] uppercase font-bold tracking-wider">Optimal Acquisition Source</div>
-                <div class="flex items-center justify-between mt-2"><div class="text-sm font-bold text-white">${escapeHtml(best.vendor_name)} <span class="text-xs text-[#94A3B8] font-normal">(${escapeHtml(best.condition || "NM")})</span></div><span class="text-sm font-bold text-[#00CED1]">$${Number(best.price).toFixed(2)}</span></div>
+                <div class="flex items-center justify-between gap-2 mt-2"><div class="text-sm font-bold text-white flex items-center gap-1.5 flex-wrap"><span>${escapeHtml(best.vendor_name)}</span>${best.seller_key ? renderTcgSellerKeyBadge(best.seller_key, best.vendor_name, { compact: true }) : ""}<span class="text-xs text-[#94A3B8] font-normal">(${escapeHtml(best.condition || "NM")})</span></div><span class="text-sm font-bold text-[#00CED1]">$${Number(best.price).toFixed(2)}</span></div>
                 ${best.product_url ? `<a href="${escapeHtml(best.product_url)}" target="_blank" rel="noopener" class="btn-crimson mt-3 block w-full text-center py-2.5 text-xs uppercase font-bold tracking-wider">Execute Acquisition on ${escapeHtml(best.vendor_name)} &rarr;</a>` : ""}
               </div>`
             : "";
@@ -4653,9 +4749,10 @@ async function fetchCadenceTelemetry() {
             if (recent.length > 0) {
                 regScansContainer.innerHTML = recent.slice(0, 3).map((t, idx) => {
                     const isFirst = idx === 0;
+                    const visClass = isFirst ? "inline-flex" : "sweep-history-extra";
                     const borderClass = isFirst ? "border-[#00CED1]/50 text-white font-bold" : "border-[#263245] text-[#94A3B8]";
                     const badgeClass = isFirst ? "text-[#00CED1]" : "text-[#64748B]";
-                    return `<span class="inline-flex items-center space-x-1 bg-[#1B2230] border ${borderClass} px-2 py-0.5 text-[10px]">
+                    return `<span class="${visClass} items-center space-x-1 bg-[#1B2230] border ${borderClass} px-2 py-0.5 text-[10px]">
                         <span class="${badgeClass} font-bold">#${idx + 1}:</span>
                         <span>${formatESTDate(t)}</span>
                     </span>`;
@@ -5244,9 +5341,12 @@ function renderInactiveWatchlist() {
         const vendorSnapshotHtml = vps.length > 0
             ? `<div class="mt-2.5 pt-2 border-t border-[#263245]/70 space-y-1 text-[11px] font-mono">
                 <div class="text-[10px] text-[#64748B] uppercase font-bold">Last-Known Prices</div>
-                ${vps.slice(0, 4).map(vp => `<div class="flex items-center justify-between text-[#94A3B8]">
-                    <span class="truncate pr-2">${escapeHtml(vp.vendor_name)}</span>
-                    <span class="font-bold ${vp.in_stock ? "text-white" : "text-[#64748B]"}">$${Number(vp.price).toFixed(2)}${vp.in_stock ? "" : " (OOS)"}</span>
+                ${vps.slice(0, 4).map(vp => `<div class="flex items-center justify-between gap-2 text-[#94A3B8]">
+                    <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                        <span class="truncate">${escapeHtml(vp.vendor_name)}</span>
+                        ${vp.seller_key ? renderTcgSellerKeyBadge(vp.seller_key, vp.vendor_name, { compact: true }) : ""}
+                    </div>
+                    <span class="font-bold flex-shrink-0 ${vp.in_stock ? "text-white" : "text-[#64748B]"}">$${Number(vp.price).toFixed(2)}${vp.in_stock ? "" : " (OOS)"}</span>
                 </div>`).join("")}
                </div>`
             : "";

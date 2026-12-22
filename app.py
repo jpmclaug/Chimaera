@@ -3232,7 +3232,7 @@ def create_app(test_config=None):
             set_code = (entry.get("setCode") or entry.get("set_code") or "").strip().upper()[:10] or None
             cat_label = (entry.get("categoryLabel") or entry.get("category_label") or "Sealed Product").strip()
             image_url = (entry.get("imageUrl") or entry.get("image_url") or f"https://tcgplayer-cdn.tcgplayer.com/product/{pid}_in_400x400.jpg").strip()
-            tcg_url = (entry.get("tcgplayerUrl") or entry.get("bestBuyUrl") or f"https://www.tcgplayer.com/product/{pid}?Language=English").strip()
+            tcg_url = (entry.get("bestBuyUrl") or entry.get("tcgplayerUrl") or f"https://www.tcgplayer.com/product/{pid}?Language=English").strip()
 
             market_price = None
             raw_mkt = entry.get("marketPrice") if "marketPrice" in entry else entry.get("market_price")

@@ -3,16 +3,16 @@
 {% block title %}Chimaera // Target Registry & Market Surveillance{% endblock %}
 
 {% block content %}
-<div class="space-y-4 sm:space-y-6">
+<div class="space-y-3 sm:space-y-6">
     {% with domain='market' %}{% include 'partials/nav_tabs.html' %}{% endwith %}
 
     <!-- Tactical Telemetry KPI Summary Bar -->
     <div id="watchlist-kpi-bar" class="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3.5 transition-all duration-300">
         <!-- Telemetry Module 1 -->
         <div class="bg-[#1B2230] border border-[#263245] p-2.5 sm:p-4 relative overflow-hidden">
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-1.5">
                 <span class="text-[10px] sm:text-xs font-mono font-bold text-[#94A3B8] uppercase tracking-wider truncate">Monitored Targets</span>
-                <span class="text-[9px] sm:text-xs font-mono text-[#00CED1] font-bold hidden xs:inline">[ REG:01 ]</span>
+                <span class="text-[9px] sm:text-xs font-mono text-[#00CED1] font-bold hidden sm:inline whitespace-nowrap flex-shrink-0">[ REG:01 ]</span>
             </div>
             <div id="kpi-monitored-count" class="text-lg sm:text-2xl lg:text-3xl font-mono font-bold text-white mt-0.5 sm:mt-1 tracking-tight">{{ total_items }}</div>
             <div class="text-[10px] sm:text-xs text-[#94A3B8] mt-0.5 sm:mt-1 font-sans truncate">Total database assets</div>
@@ -20,9 +20,9 @@
 
         <!-- Telemetry Module 2 -->
         <div id="kpi-deals-box" class="bg-[#1B2230] border {% if deals_count > 0 %}border-[#DC143C] bg-[#DC143C]/10{% else %}border-[#263245]{% endif %} p-2.5 sm:p-4 relative overflow-hidden">
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-1.5">
                 <span id="kpi-deals-title" class="text-[10px] sm:text-xs font-mono font-bold {% if deals_count > 0 %}text-[#FF3358]{% else %}text-[#94A3B8]{% endif %} uppercase tracking-wider truncate">Active Deals</span>
-                <span id="kpi-deals-badge" class="text-[9px] sm:text-xs font-mono {% if deals_count > 0 %}text-[#FF3358] font-bold animate-tactical-pulse{% else %}text-[#94A3B8]{% endif %} hidden xs:inline">[ ALERT ]</span>
+                <span id="kpi-deals-badge" class="text-[9px] sm:text-xs font-mono {% if deals_count > 0 %}text-[#FF3358] font-bold animate-tactical-pulse{% else %}text-[#94A3B8]{% endif %} hidden sm:inline whitespace-nowrap flex-shrink-0">[ ALERT ]</span>
             </div>
             <div id="kpi-deals-count" class="text-lg sm:text-2xl lg:text-3xl font-mono font-bold {% if deals_count > 0 %}text-[#FF3358]{% else %}text-white{% endif %} mt-0.5 sm:mt-1 tracking-tight">
                 {{ deals_count }}
@@ -32,9 +32,9 @@
 
         <!-- Telemetry Module 3 -->
         <div class="bg-[#1B2230] border border-[#263245] p-2.5 sm:p-4 relative overflow-hidden">
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-1.5">
                 <span class="text-[10px] sm:text-xs font-mono font-bold text-[#94A3B8] uppercase tracking-wider truncate">Target Portfolio</span>
-                <span class="text-[9px] sm:text-xs font-mono text-[#00CED1] font-bold hidden xs:inline">[ VAL:TGT ]</span>
+                <span class="text-[9px] sm:text-xs font-mono text-[#00CED1] font-bold hidden sm:inline whitespace-nowrap flex-shrink-0">[ VAL:TGT ]</span>
             </div>
             <div id="kpi-target-portfolio" class="text-lg sm:text-2xl lg:text-3xl font-mono font-bold text-white mt-0.5 sm:mt-1 tracking-tight">
                 ${{ "%.2f"|format(total_target_value) }}
@@ -44,9 +44,9 @@
 
         <!-- Telemetry Module 4 -->
         <div class="bg-[#1B2230] border border-[#263245] p-2.5 sm:p-4 relative overflow-hidden">
-            <div class="flex items-center justify-between">
+            <div class="flex items-center justify-between gap-1.5">
                 <span class="text-[10px] sm:text-xs font-mono font-bold text-[#94A3B8] uppercase tracking-wider truncate">Live Market Sum</span>
-                <span class="text-[9px] sm:text-xs font-mono text-[#00CED1] font-bold hidden xs:inline">[ VAL:MKT ]</span>
+                <span class="text-[9px] sm:text-xs font-mono text-[#00CED1] font-bold hidden sm:inline whitespace-nowrap flex-shrink-0">[ VAL:MKT ]</span>
             </div>
             <div class="text-lg sm:text-2xl lg:text-3xl font-mono font-bold text-[#00CED1] mt-0.5 sm:mt-1 tracking-tight">
                 ${{ "%.2f"|format(lowest_market_sum) }}
@@ -56,61 +56,64 @@
     </div>
 
     <!-- Clinical Toolbar: Search, Filters & Action Controls -->
-    <div class="bg-[#1B2230] border border-[#263245] p-2.5 sm:p-3.5 space-y-2 sm:space-y-2.5">
-        <!-- Top Row: Search Input + View Mode Switcher -->
-        <div class="flex items-center gap-2">
+    <div class="bg-[#1B2230] border border-[#263245] p-2.5 sm:p-3.5 space-y-2 sm:space-y-2.5 overflow-hidden">
+        <!-- Top Row: Search Input (full-width on mobile) + Status & View Switchers -->
+        <div class="flex flex-col md:flex-row md:items-center gap-2">
             <!-- Search Field -->
-            <div class="flex-1 relative min-w-0">
+            <div class="watchlist-search-wrap relative min-w-0">
                 <input type="text" id="watchlist-search" placeholder="FILTER BY NAME, SET, OR TAG..."
                     autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"
-                    class="w-full bg-[#10141D] border border-[#263245] pl-3 pr-14 py-2 text-xs text-white uppercase placeholder-[#64748B] focus:border-[#00CED1] font-mono tracking-wide h-9"
+                    class="w-full bg-[#10141D] border border-[#263245] pl-3 pr-12 py-2 text-xs text-white uppercase placeholder-[#64748B] focus:border-[#00CED1] font-mono tracking-wide h-9"
                     oninput="debouncedFilterWatchlist()">
                 <button type="button" id="btn-clear-watchlist-search" onclick="clearWatchlistSearch()" class="hidden absolute right-7 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-white font-mono text-xs px-1" title="Clear search">✕</button>
-                <span class="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-mono text-[#64748B] border border-[#263245] bg-[#1B2230] px-1 leading-tight">/</span>
+                <span class="hidden sm:inline-block pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-mono text-[#64748B] border border-[#263245] bg-[#1B2230] px-1 leading-tight">/</span>
             </div>
 
-            <!-- Active / Inactive Status Switcher -->
-            <div class="flex items-center border border-[#263245] bg-[#10141D] p-0.5 flex-shrink-0 h-9 font-mono text-xs" title="Switch Active vs Inactive History">
-                <button type="button" onclick="setWatchlistStatusTab('active')" id="btn-status-active" class="view-btn active h-full px-2 sm:px-2.5 uppercase font-bold">
-                    Active (<span id="active-tab-count">{{ items|length }}</span>)
-                </button>
-                <button type="button" onclick="setWatchlistStatusTab('inactive')" id="btn-status-inactive" class="view-btn h-full px-2 sm:px-2.5 uppercase font-bold text-[#94A3B8]">
-                    Inactive (<span id="inactive-tab-count">{{ inactive_count|default(0) }}</span>)
-                </button>
-            </div>
+            <!-- Status & View Mode Switchers -->
+            <div class="flex flex-wrap items-center justify-between md:justify-end gap-1.5 sm:gap-2 flex-shrink-0">
+                <!-- Active / Inactive Status Switcher -->
+                <div class="watchlist-status-switcher flex items-center border border-[#263245] bg-[#10141D] p-0.5 flex-shrink-0 h-9 font-mono text-xs" title="Switch Active vs Inactive History">
+                    <button type="button" onclick="setWatchlistStatusTab('active')" id="btn-status-active" class="view-btn active h-full px-2 sm:px-2.5 uppercase font-bold whitespace-nowrap">
+                        Active (<span id="active-tab-count">{{ items|length }}</span>)
+                    </button>
+                    <button type="button" onclick="setWatchlistStatusTab('inactive')" id="btn-status-inactive" class="view-btn h-full px-2 sm:px-2.5 uppercase font-bold text-[#94A3B8] whitespace-nowrap">
+                        Inactive (<span id="inactive-tab-count">{{ inactive_count|default(0) }}</span>)
+                    </button>
+                </div>
 
-            <!-- View Mode Switcher -->
-            <div class="flex items-center border border-[#263245] bg-[#10141D] p-0.5 flex-shrink-0 h-9" title="Switch View Mode">
-                <button onclick="setViewMode('grid')" id="btn-view-grid" class="view-btn active h-full flex items-center justify-center px-2 sm:px-2.5" title="Detailed Grid View">
-                    <span class="hidden sm:inline">Grid</span>
-                    <svg class="w-3.5 h-3.5 sm:hidden inline" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"></path>
-                    </svg>
-                </button>
-                <button onclick="setViewMode('compact')" id="btn-view-compact" class="view-btn h-full flex items-center justify-center px-2 sm:px-2.5" title="High-Level Compact List">
-                    <span class="hidden sm:inline">List</span>
-                    <svg class="w-3.5 h-3.5 sm:hidden inline" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path>
-                    </svg>
-                </button>
-                <button onclick="setViewMode('swipe')" id="btn-view-swipe" class="view-btn h-full flex items-center justify-center px-2 sm:px-2.5" title="Swipe Deck / Single Card Carousel">
-                    <span class="hidden sm:inline">Swipe</span>
-                    <svg class="w-3.5 h-3.5 sm:hidden inline" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"></path>
-                    </svg>
-                </button>
-                <button onclick="setViewMode('inperson')" id="btn-view-inperson" class="view-btn h-full flex items-center justify-center px-2 sm:px-2.5" title="In-Person LGS / Binder View">
-                    <span class="hidden sm:inline">In-Person</span>
-                    <svg class="w-3.5 h-3.5 sm:hidden inline" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0zM2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path>
-                    </svg>
-                </button>
+                <!-- View Mode Switcher -->
+                <div class="watchlist-view-switcher flex items-center border border-[#263245] bg-[#10141D] p-0.5 flex-shrink-0 h-9" title="Switch View Mode">
+                    <button onclick="setViewMode('grid')" id="btn-view-grid" class="view-btn active h-full flex items-center justify-center px-2 sm:px-2.5" title="Detailed Grid View">
+                        <span class="hidden sm:inline">Grid</span>
+                        <svg class="w-3.5 h-3.5 sm:hidden inline" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"></path>
+                        </svg>
+                    </button>
+                    <button onclick="setViewMode('compact')" id="btn-view-compact" class="view-btn h-full flex items-center justify-center px-2 sm:px-2.5" title="High-Level Compact List">
+                        <span class="hidden sm:inline">List</span>
+                        <svg class="w-3.5 h-3.5 sm:hidden inline" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path>
+                        </svg>
+                    </button>
+                    <button onclick="setViewMode('swipe')" id="btn-view-swipe" class="view-btn h-full flex items-center justify-center px-2 sm:px-2.5" title="Swipe Deck / Single Card Carousel">
+                        <span class="hidden sm:inline">Swipe</span>
+                        <svg class="w-3.5 h-3.5 sm:hidden inline" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"></path>
+                        </svg>
+                    </button>
+                    <button onclick="setViewMode('inperson')" id="btn-view-inperson" class="view-btn h-full flex items-center justify-center px-2 sm:px-2.5" title="In-Person LGS / Binder View">
+                        <span class="hidden sm:inline">In-Person</span>
+                        <svg class="w-3.5 h-3.5 sm:hidden inline" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0zM2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"></path>
+                        </svg>
+                    </button>
+                </div>
             </div>
         </div>
 
-        <!-- Controls Row: 2-column filters on mobile + 3-column action buttons on mobile, unified flex on md+ -->
+        <!-- Controls Row: 2-column filters on mobile (Tags via quick-pill bar below) + 3-column action buttons, unified flex on md+ -->
         <div class="flex flex-col md:flex-row md:items-center justify-between gap-2">
-            <!-- Filter Dropdowns (2 columns on mobile, auto width on md+) -->
+            <!-- Filter Dropdowns -->
             <div class="grid grid-cols-2 md:flex items-center gap-2">
                 <select id="watchlist-filter-deal" onchange="filterWatchlist()"
                     class="w-full md:w-auto bg-[#10141D] border border-[#263245] px-2.5 py-1.5 sm:py-2 text-xs text-white focus:border-[#00CED1] uppercase font-mono font-medium truncate h-9">
@@ -130,7 +133,7 @@
                 </select>
 
                 <select id="watchlist-filter-tag" onchange="syncTagDropdownToPills(this.value)"
-                    class="w-full md:w-auto bg-[#10141D] border border-[#263245] px-2.5 py-1.5 sm:py-2 text-xs text-[#C084FC] focus:border-[#00CED1] uppercase font-mono font-medium truncate h-9">
+                    class="hidden md:block w-full md:w-auto bg-[#10141D] border border-[#263245] px-2.5 py-1.5 sm:py-2 text-xs text-[#C084FC] focus:border-[#00CED1] uppercase font-mono font-medium truncate h-9">
                     <option value="all">ALL TAGS</option>
                     {% if user_tags %}
                     {% for tag in user_tags %}
@@ -141,7 +144,7 @@
                 </select>
 
                 <select id="watchlist-sort" onchange="sortWatchlist()"
-                    class="col-span-2 md:col-span-1 w-full md:w-auto bg-[#10141D] border border-[#263245] px-2.5 py-1.5 sm:py-2 text-xs text-[#00CED1] focus:border-[#00CED1] uppercase font-mono font-medium truncate h-9"
+                    class="w-full md:w-auto bg-[#10141D] border border-[#263245] px-2.5 py-1.5 sm:py-2 text-xs text-[#00CED1] focus:border-[#00CED1] uppercase font-mono font-medium truncate h-9"
                     title="Sort Watchlist Targets">
                     <option value="default">SORT: DEALS &amp; PRIORITY</option>
                     <option value="proximity">SORT: CLOSEST TO TARGET</option>
@@ -155,20 +158,22 @@
 
             <!-- Tactical Action Buttons (3 equal columns on mobile, auto width flex on md+) -->
             <div class="grid grid-cols-3 md:flex items-center gap-1.5 sm:gap-2">
-                <button onclick="toggleBulkSelectMode()" id="btn-toggle-select-mode" class="btn-bridge h-9 px-2 sm:px-2.5 text-xs text-[#94A3B8] hover:text-[#00CED1] hover:border-[#00CED1] flex items-center justify-center space-x-1 uppercase font-mono font-bold" title="Toggle Multi-Card Selection">
+                <button onclick="toggleBulkSelectMode()" id="btn-toggle-select-mode" class="btn-bridge h-9 px-2 sm:px-2.5 text-[11px] sm:text-xs text-[#94A3B8] hover:text-[#00CED1] hover:border-[#00CED1] flex items-center justify-center space-x-1 uppercase font-mono font-bold" title="Toggle Multi-Card Selection">
                     <svg class="w-3.5 h-3.5 text-[#00CED1] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"></path>
                     </svg>
                     <span id="btn-select-mode-text" class="truncate">Select</span>
                 </button>
 
-                <button onclick="openBulkAddModal()" class="btn-bridge h-9 px-2 sm:px-2.5 text-xs text-[#94A3B8] hover:text-[#00CED1] hover:border-[#00CED1] flex items-center justify-center space-x-1 uppercase font-mono font-bold" title="Bulk Register Targets">
+                <button onclick="openBulkAddModal()" class="btn-bridge h-9 px-2 sm:px-2.5 text-[11px] sm:text-xs text-[#94A3B8] hover:text-[#00CED1] hover:border-[#00CED1] flex items-center justify-center space-x-1 uppercase font-mono font-bold" title="Bulk Register Targets">
                     <span class="text-[#00CED1] font-bold">+</span>
                     <span class="truncate">Bulk</span>
                 </button>
 
-                <button onclick="openTcgPurchaseModal()" class="btn-bridge h-9 px-2 sm:px-2.5 text-xs text-[#94A3B8] hover:text-[#FF3358] hover:border-[#DC143C] flex items-center justify-center space-x-1 uppercase font-mono font-bold" title="Import TCGplayer Order & Auto-Remove Matched Watchlist Targets">
-                    <span class="text-[#DC143C] font-black">📥</span>
+                <button onclick="openTcgPurchaseModal()" class="btn-bridge h-9 px-2 sm:px-2.5 text-[11px] sm:text-xs text-[#94A3B8] hover:text-[#FF3358] hover:border-[#DC143C] flex items-center justify-center space-x-1 uppercase font-mono font-bold" title="Import TCGplayer Order & Auto-Remove Matched Watchlist Targets">
+                    <svg class="w-3.5 h-3.5 text-[#00CED1] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"></path>
+                    </svg>
                     <span class="truncate">TCG Order</span>
                 </button>
 
@@ -177,7 +182,7 @@
         </div>
 
         <!-- Tag Quick-Filter Pills Bar + Contextual Tag Buyout Launch -->
-        <div class="flex items-center gap-2 pt-1 border-t border-[#263245]/60">
+        <div class="flex items-center gap-2 pt-1.5 border-t border-[#263245]/60">
             <div id="watchlist-tag-pills-bar" class="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                 <span class="text-[10px] font-mono text-[#64748B] uppercase font-bold mr-1 flex-shrink-0">TAGS:</span>
                 <button onclick="filterByTag('all')" class="tag-pill tag-pill-btn active flex-shrink-0" data-tag="all">
@@ -205,14 +210,17 @@
     </div>
 
     <!-- Registry Scan Telemetry Feedback Bar -->
-    <div id="registry-telemetry-status" class="bg-[#10141D] border border-[#263245] px-3.5 py-2 text-[11px] font-mono text-[#94A3B8] flex flex-col md:flex-row md:items-center justify-between gap-2">
-        <div class="flex items-center space-x-2 min-w-0 flex-wrap">
+    <div id="registry-telemetry-status" class="bg-[#10141D] border border-[#263245] px-3 py-1.5 sm:px-3.5 sm:py-2 text-[11px] font-mono text-[#94A3B8] flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-wrap">
             <span class="w-1.5 h-1.5 bg-[#00CED1] inline-block flex-shrink-0"></span>
-            <span class="text-[#64748B] uppercase font-bold mr-1 flex-shrink-0">LAST 3 SUCCESSFUL SWEEPS:</span>
+            <span class="text-[#64748B] uppercase font-bold text-[10px] sm:text-[11px] flex-shrink-0">
+                <span class="sm:hidden">LAST SWEEP:</span>
+                <span class="hidden sm:inline">LAST 3 SUCCESSFUL SWEEPS:</span>
+            </span>
             <div id="registry-last-scans-container" class="inline-flex flex-wrap items-center gap-1.5">
                 {% if recent_poll_times and recent_poll_times|length > 0 %}
                     {% for t in recent_poll_times %}
-                    <span class="inline-flex items-center space-x-1 bg-[#1B2230] border {% if loop.first %}border-[#00CED1]/50 text-white font-bold{% else %}border-[#263245] text-[#94A3B8]{% endif %} px-2 py-0.5 text-[10px]">
+                    <span class="{% if loop.first %}inline-flex{% else %}sweep-history-extra{% endif %} items-center space-x-1 bg-[#1B2230] border {% if loop.first %}border-[#00CED1]/50 text-white font-bold{% else %}border-[#263245] text-[#94A3B8]{% endif %} px-2 py-0.5 text-[10px]">
                         <span class="{% if loop.first %}text-[#00CED1]{% else %}text-[#64748B]{% endif %} font-bold">#{{ loop.index }}:</span>
                         <span>{{ t|eastern('%Y-%m-%d %H:%M:%S EST') }}</span>
                     </span>
@@ -229,8 +237,9 @@
             <span id="registry-last-poll-label" class="hidden">{% if last_poll_time %}{{ last_poll_time|eastern('%Y-%m-%d %H:%M:%S EST') }}{% endif %}</span>
         </div>
         <div class="text-[10px] text-[#64748B] uppercase font-bold flex-shrink-0 flex items-center space-x-3">
-            <button onclick="triggerRefreshAll()" class="hover:text-[#00CED1] transition flex items-center space-x-1 font-bold">
-                <span>⚡ Poll Registry Now &rarr;</span>
+            <button onclick="triggerRefreshAll()" class="hover:text-[#00CED1] transition flex items-center space-x-1 font-bold whitespace-nowrap">
+                <span class="sm:hidden">⚡ Poll &rarr;</span>
+                <span class="hidden sm:inline">⚡ Poll Registry Now &rarr;</span>
             </button>
         </div>
     </div>
@@ -579,9 +588,12 @@
                     {% set csi = item.get_vendor_price('CoolStuffInc') %}
 
                     <!-- TCGplayer -->
-                    <div class="flex items-center justify-between text-xs bg-[#10141D] px-3 py-1.5 border border-[#263245]">
-                        <span class="text-[#94A3B8] text-xs font-medium">TCGplayer</span>
-                        <div class="flex items-center space-x-2">
+                    <div class="flex items-center justify-between gap-2 text-xs bg-[#10141D] px-3 py-1.5 border border-[#263245]">
+                        <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                            <span class="text-[#94A3B8] text-xs font-medium">TCGplayer</span>
+                            {% if tcg and tcg.tcg_seller_key %}{% with seller_key=tcg.tcg_seller_key, seller_name='TCGplayer', compact=true %}{% include 'partials/tcg_seller_key_badge.html' %}{% endwith %}{% endif %}
+                        </div>
+                        <div class="flex items-center space-x-2 flex-shrink-0">
                             {% if tcg and tcg.price > 0 %}
                             <span class="font-bold text-white text-xs">${{ "%.2f"|format(tcg.price) }}</span>
                             {% if tcg.product_url %}

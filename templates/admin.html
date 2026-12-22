@@ -385,8 +385,9 @@
                             <div class="font-bold {% if item.is_deal %}text-[#FF3358]{% else %}text-white{% endif %}">
                                 ${{ "%.2f"|format(item.lowest_in_stock_price) }}
                             </div>
-                            <div class="text-[10px] text-[#94A3B8]">
-                                via {{ item.best_vendor.vendor_name if item.best_vendor else 'Vendor' }}
+                            <div class="text-[10px] text-[#94A3B8] flex items-center gap-1 flex-wrap">
+                                <span>via {{ item.best_vendor.vendor_name if item.best_vendor else 'Vendor' }}</span>
+                                {% if item.best_vendor and item.best_vendor.tcg_seller_key %}{% with seller_key=item.best_vendor.tcg_seller_key, seller_name=item.best_vendor.vendor_name, compact=true %}{% include 'partials/tcg_seller_key_badge.html' %}{% endwith %}{% endif %}
                             </div>
                             {% else %}
                             <span class="text-[#64748B] text-[11px]">Out of Stock</span>

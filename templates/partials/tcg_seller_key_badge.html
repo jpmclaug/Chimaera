@@ -1,0 +1,17 @@
+{% if seller_key %}
+<button type="button"
+    class="tcg-seller-key-badge{% if compact %} is-compact{% endif %}{% if embedded %} is-embedded{% endif %}"
+    data-seller-key="{{ seller_key }}"
+    data-seller-name="{{ seller_name or '' }}"
+    onclick="copyTcgSellerKeyFromEl(this, event)"
+    title="Click to copy TCGplayer seller key {{ seller_key }}{% if seller_name %} ({{ seller_name }}){% endif %}"
+    aria-label="Click to copy TCGplayer seller key {{ seller_key }}{% if seller_name %} ({{ seller_name }}){% endif %}">
+    <span class="tcg-seller-key-text">{{ seller_key }}</span>
+    <svg class="tcg-seller-key-icon tcg-seller-key-icon-copy" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+    </svg>
+    <svg class="tcg-seller-key-icon tcg-seller-key-icon-check hidden" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+        <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2.5" d="M5 13l4 4L19 7"></path>
+    </svg>
+</button>
+{% endif %}

@@ -33,7 +33,7 @@
     </div>
 
     <!-- Deals Mode Section Switcher (Single Deals vs Retail & Sellers vs Seller Lot Finder vs Sealed Product Deals vs Seller Scout) -->
-    <div class="grid grid-cols-1 sm:grid-cols-2 deals-tabs-grid border border-[#263245] bg-[#1B2230] p-1 gap-1">
+    <div class="grid grid-cols-2 deals-tabs-grid border border-[#263245] bg-[#1B2230] p-1 gap-1">
         <button onclick="switchDealsSection('single')" id="btn-deals-sec-single"
             class="py-2 px-3 text-xs font-mono font-bold uppercase transition flex items-center justify-center space-x-2 bg-[#DC143C] text-white">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -57,10 +57,10 @@
         </button>
         <button onclick="switchDealsSection('sealed')" id="btn-deals-sec-sealed"
             class="py-2 px-3 text-xs font-mono font-bold uppercase transition flex items-center justify-center space-x-2 text-[#94A3B8] hover:text-white hover:bg-[#10141D]">
-            <svg class="w-4 h-4 text-[#F59E0B]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg class="w-4 h-4 text-[#F59E0B] flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"></path>
             </svg>
-            <span>📦 Sealed Scanner</span>
+            <span>Sealed Scanner</span>
         </button>
         <button onclick="switchDealsSection('scout')" id="btn-deals-sec-scout"
             class="py-2 px-3 text-xs font-mono font-bold uppercase transition flex items-center justify-center space-x-2 text-[#94A3B8] hover:text-white hover:bg-[#10141D]">
@@ -143,7 +143,7 @@
                 </select>
             </div>
 
-            <div class="col-span-2 md:col-span-1 flex items-center justify-end space-x-2">
+            <div class="col-span-2 md:col-span-1 flex items-center justify-end gap-2">
                 <a href="/" class="btn-bridge h-9 px-3 text-xs text-[#94A3B8] hover:text-[#00CED1] hover:border-[#00CED1] flex items-center justify-center space-x-1 uppercase font-mono font-bold w-full md:w-auto" title="Return to Registry">
                     <span>Registry &rarr;</span>
                 </a>
@@ -315,9 +315,10 @@
                 {% if best %}
                 <div class="mt-3 bg-[#10141D] p-3 border border-[#263245] font-mono">
                     <div class="text-xs text-[#00CED1] uppercase font-bold tracking-wider">Optimal Vendor Source</div>
-                    <div class="flex items-center justify-between mt-1.5">
-                        <div class="text-xs font-bold text-white flex items-center space-x-1.5">
+                    <div class="flex items-center justify-between gap-2 mt-1.5">
+                        <div class="text-xs font-bold text-white flex items-center flex-wrap gap-1.5">
                             <span>{{ best.vendor_name }}</span>
+                            {% if best.tcg_seller_key %}{% with seller_key=best.tcg_seller_key, seller_name=best.vendor_name, compact=true %}{% include 'partials/tcg_seller_key_badge.html' %}{% endwith %}{% endif %}
                             <span class="text-xs text-[#94A3B8] font-normal">({{ best.condition }})</span>
                         </div>
                         <span class="text-xs font-bold text-[#00CED1]">${{ "%.2f"|format(best.price) }}</span>
@@ -975,7 +976,10 @@
                                     ${{ "%.2f"|format(row.tcg.price) }}
                                 </div>
                                 {% if row.tcg.product_url %}
-                                <a href="{{ row.tcg.product_url }}" target="_blank" rel="noopener" class="text-[10px] text-[#00CED1] hover:text-white underline uppercase">Buy</a>
+                                <div class="flex items-center justify-end gap-1.5 flex-wrap mt-0.5">
+                                    {% if row.tcg.tcg_seller_key %}{% with seller_key=row.tcg.tcg_seller_key, seller_name='TCGplayer', compact=true %}{% include 'partials/tcg_seller_key_badge.html' %}{% endwith %}{% endif %}
+                                    <a href="{{ row.tcg.product_url }}" target="_blank" rel="noopener" class="text-[10px] text-[#00CED1] hover:text-white underline uppercase">Buy</a>
+                                </div>
                                 {% endif %}
                                 {% else %}
                                 <span class="text-[#64748B]">N/A</span>

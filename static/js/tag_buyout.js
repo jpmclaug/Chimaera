@@ -438,7 +438,10 @@ function renderActiveBuyoutPlan(plan, data) {
                             ${typeBadge}
                             ${pkg.gold_seller ? `<span class="bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/40 text-[10px] px-1.5 py-0.2 font-bold">★ Gold</span>` : ""}
                         </div>
-                        <h4 class="text-base font-heading font-black text-white uppercase tracking-wider mt-1">${_buyoutEsc(pkg.vendor_name)}</h4>
+                        <div class="flex flex-wrap items-center gap-2 mt-1">
+                            <h4 class="text-base font-heading font-black text-white uppercase tracking-wider">${_buyoutEsc(pkg.vendor_name)}</h4>
+                            ${pkg.seller_key && typeof renderTcgSellerKeyBadge === "function" ? renderTcgSellerKeyBadge(pkg.seller_key, pkg.vendor_name) : ""}
+                        </div>
                         ${pkg.seller_rating ? `<div class="text-[11px] text-[#94A3B8]">★ ${pkg.seller_rating}% &bull; ${_buyoutEsc(pkg.seller_sales)} Sales</div>` : ""}
                     </div>
                     <div class="flex flex-wrap items-center gap-1.5">
@@ -589,7 +592,8 @@ function copyBuyoutPackageMassEntry(pkgIndex) {
 function copyBuyoutPackageList(pkgIndex) {
     if (!activeBuyoutPlanObj || !activeBuyoutPlanObj.packages[pkgIndex]) return;
     const pkg = activeBuyoutPlanObj.packages[pkgIndex];
-    let text = `${pkg.vendor_name} (${pkg.card_count} cards | Subtotal: $${pkg.subtotal.toFixed(2)} | Ship: $${pkg.est_shipping.toFixed(2)} | Total: $${pkg.landed_total.toFixed(2)})\n`;
+    const keyTag = pkg.seller_key ? ` [${pkg.seller_key}]` : "";
+    let text = `${pkg.vendor_name}${keyTag} (${pkg.card_count} cards | Subtotal: $${pkg.subtotal.toFixed(2)} | Ship: $${pkg.est_shipping.toFixed(2)} | Total: $${pkg.landed_total.toFixed(2)})\n`;
     text += `--------------------------------------------------\n`;
     (pkg.cards || []).forEach(c => {
         text += `1x ${c.name} (${c.condition}, ${c.printing}) - $${c.price.toFixed(2)}\n`;
@@ -606,7 +610,8 @@ function copyFullBuyoutPlan() {
     text += `Tag: ${lastBuyoutData?.tag || ""} | Cards: ${p.covered_count}/${p.total_cards} | Packages: ${p.package_count} | Landed Total: $${p.landed_total.toFixed(2)}\n`;
     text += `==================================================\n`;
     (p.packages || []).forEach((pkg, i) => {
-        text += `\n[${i + 1}] ${pkg.vendor_name} — ${pkg.card_count} cards ($${pkg.subtotal.toFixed(2)} + $${pkg.est_shipping.toFixed(2)} ship = $${pkg.landed_total.toFixed(2)})\n`;
+        const keyTag = pkg.seller_key ? ` [${pkg.seller_key}]` : "";
+        text += `\n[${i + 1}] ${pkg.vendor_name}${keyTag} — ${pkg.card_count} cards ($${pkg.subtotal.toFixed(2)} + $${pkg.est_shipping.toFixed(2)} ship = $${pkg.landed_total.toFixed(2)})\n`;
         (pkg.cards || []).forEach(c => {
             text += `  1x ${c.name} (${c.condition}) - $${c.price.toFixed(2)}\n`;
         });

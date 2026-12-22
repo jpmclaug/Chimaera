@@ -761,6 +761,22 @@ class VendorPrice(db.Model):
     search_url = db.Column(db.Text, nullable=True)
     last_checked = db.Column(db.DateTime, default=utc_now)
 
+    _TCG_SELLER_KEY_URL_RE = re.compile(
+        r"(?:[?&]seller=|/sellerfeedback/)([0-9a-fA-F]{6,16})(?:[&#/?]|$)",
+        re.IGNORECASE,
+    )
+
+    @property
+    def tcg_seller_key(self) -> str | None:
+        """Extracts a TCGplayer sellerKey from product_url when this offer points to a specific TCG seller."""
+        if (self.vendor_name or "").strip().lower() != "tcgplayer":
+            return None
+        url = (self.product_url or "").strip()
+        if not url:
+            return None
+        m = self._TCG_SELLER_KEY_URL_RE.search(url)
+        return m.group(1) if m else None
+
     def to_dict(self):
         """Serializes vendor price record into a dict."""
         return {
@@ -772,6 +788,7 @@ class VendorPrice(db.Model):
             "in_stock": self.in_stock,
             "product_url": self.product_url,
             "search_url": self.search_url or self.product_url,
+            "seller_key": self.tcg_seller_key,
             "last_checked": self.last_checked.isoformat() if self.last_checked else None,
         }
 

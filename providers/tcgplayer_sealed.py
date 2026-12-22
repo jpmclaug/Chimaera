@@ -933,6 +933,7 @@ class TCGplayerSealedProvider:
                 "bestItemPrice": best_listing["price"] if best_listing else None,
                 "bestShippingPrice": best_listing["shippingPrice"] if best_listing else None,
                 "bestSellerName": best_listing["sellerName"] if best_listing else None,
+                "bestSellerKey": best_listing["sellerKey"] if best_listing else None,
                 "bestBuyUrl": best_listing["buyUrl"] if best_listing else f"https://www.tcgplayer.com/product/{pid}?Language=English",
                 "pricePerPack": (
                     round(best_landed / pack_count, 2)
