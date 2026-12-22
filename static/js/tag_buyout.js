@@ -30,6 +30,7 @@ function getBuyoutDefaultPrefs() {
         tcg_direct_free_threshold: 50.0,
         include_tcgplayer: true,
         tcg_free_ship_threshold: 5.0,
+        consolidation_mode: "balanced",
     };
 }
 
@@ -71,6 +72,7 @@ function readBuyoutPrefsFromDom() {
         tcg_direct_free_threshold: _num("buyout-free-tcg-direct", 50.0),
         include_tcgplayer: _chk("buyout-enable-tcg", true),
         tcg_free_ship_threshold: _num("buyout-free-tcg", 5.0),
+        consolidation_mode: document.getElementById("buyout-consolidation-mode")?.value || "balanced",
     };
 }
 
@@ -101,6 +103,9 @@ function applyBuyoutPrefsToDom(prefs) {
     const tFree = document.getElementById("buyout-free-tcg");
     if (tChk) tChk.checked = p.include_tcgplayer !== false;
     if (tFree) tFree.value = (p.tcg_free_ship_threshold ?? 5.0).toFixed(2);
+
+    const cMode = document.getElementById("buyout-consolidation-mode");
+    if (cMode && p.consolidation_mode) cMode.value = p.consolidation_mode;
 }
 
 function saveBuyoutShippingPrefs() {
@@ -193,6 +198,7 @@ async function runTagBuyoutScan() {
         english_only: Boolean(document.getElementById("buyout-english-only")?.checked ?? true),
         allow_mp: Boolean(document.getElementById("buyout-allow-mp")?.checked),
         price_tolerance_mode: document.getElementById("buyout-price-tolerance")?.value || "smart_50",
+        consolidation_mode: prefs.consolidation_mode || "balanced",
         max_packages: document.getElementById("buyout-max-packages")?.value || null,
     };
 
@@ -347,6 +353,20 @@ function renderActiveBuyoutPlan(plan, data) {
         return;
     }
 
+    const uncons = data?.plans?.cheapest_unconsolidated;
+    let consolNoteHtml = "";
+    if (
+        activeBuyoutPlanKey === "best_overall" &&
+        data?.consolidation_mode !== "cheapest" &&
+        uncons &&
+        uncons.package_count > plan.package_count &&
+        uncons.landed_total < plan.landed_total
+    ) {
+        const extraPkgs = uncons.package_count - plan.package_count;
+        const deltaDollars = (plan.landed_total - uncons.landed_total).toFixed(2);
+        consolNoteHtml = `<div class="text-[11px] text-[#10B981] mt-1">✓ Consolidated: avoided ${extraPkgs} extra package${extraPkgs === 1 ? "" : "s"} (+$${deltaDollars} vs split $${uncons.landed_total.toFixed(2)} / ${uncons.package_count} pkgs)</div>`;
+    }
+
     let html = `
         <div class="bg-[#1B2230] border border-[#2DD4BF]/50 p-3.5 sm:p-4 font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
@@ -355,6 +375,7 @@ function renderActiveBuyoutPlan(plan, data) {
                     ${plan.covered_count}/${plan.total_cards} Cards &bull; ${plan.package_count} Package${plan.package_count === 1 ? "" : "s"} &bull;
                     Subtotal $${plan.subtotal.toFixed(2)} + Shipping $${plan.est_shipping.toFixed(2)} = <span class="text-[#2DD4BF]">$${plan.landed_total.toFixed(2)}</span>
                 </div>
+                ${consolNoteHtml}
             </div>
             <button type="button" onclick="copyFullBuyoutPlan()" class="btn-bridge px-3 py-1.5 text-xs text-[#2DD4BF] border-[#2DD4BF]/40 hover:bg-[#2DD4BF] hover:text-[#10141D] font-bold uppercase whitespace-nowrap">
                 📋 Copy Full Plan

@@ -1137,6 +1137,12 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "description": "Price guardrail mode (default 'smart_50').",
                     "default": "smart_50",
                 },
+                "consolidation_mode": {
+                    "type": "string",
+                    "enum": ["balanced", "tight", "fewest", "cheapest"],
+                    "description": "Consolidation preference: 'balanced' (default, avoids splits saving < $1.50/pkg), 'tight' (< $3.50/pkg), 'fewest' (minimize packages first), or 'cheapest' (allow 1-card splits).",
+                    "default": "balanced",
+                },
                 "max_packages": {
                     "type": "integer",
                     "description": "Optional maximum number of packages/vendors allowed (1-15).",
@@ -4480,6 +4486,10 @@ def _execute_optimize_tag_buyout(user: User, args: dict[str, Any]) -> dict[str, 
     if tolerance not in ("smart_50", "no_cap", "flex_20", "decent_10", "market_0"):
         tolerance = "smart_50"
 
+    consolidation_mode = str(args.get("consolidation_mode", "balanced") or "balanced").strip().lower()
+    if consolidation_mode not in ("balanced", "tight", "fewest", "cheapest"):
+        consolidation_mode = "balanced"
+
     max_packages = None
     if args.get("max_packages") is not None:
         try:
@@ -4510,6 +4520,7 @@ def _execute_optimize_tag_buyout(user: User, args: dict[str, Any]) -> dict[str, 
         allow_mp=bool(args.get("allow_mp", False)),
         english_only=bool(args.get("english_only", True)),
         price_tolerance_mode=tolerance,
+        consolidation_mode=consolidation_mode,
         max_packages=max_packages,
         saved_seller_keys=saved_keys,
     )

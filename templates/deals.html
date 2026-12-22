@@ -1553,7 +1553,7 @@
             </div>
 
             <!-- Primary Controls Grid -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                 <div>
                     <label class="text-[10px] uppercase font-bold text-[#2DD4BF] block mb-1">Watchlist Tag to Buy Out</label>
                     <select id="buyout-tag-select" class="w-full bg-[#10141D] border border-[#263245] text-xs text-white p-2 font-mono focus:border-[#2DD4BF]">
@@ -1567,6 +1567,16 @@
                         {% if untagged_single_count is defined and untagged_single_count > 0 %}
                         <option value="__untagged__">[ UNTAGGED ] ({{ untagged_single_count }} {{ 'single' if untagged_single_count == 1 else 'singles' }})</option>
                         {% endif %}
+                    </select>
+                </div>
+
+                <div>
+                    <label class="text-[10px] uppercase font-bold text-[#94A3B8] block mb-1">Consolidation</label>
+                    <select id="buyout-consolidation-mode" onchange="saveBuyoutShippingPrefs()" class="w-full bg-[#10141D] border border-[#263245] text-xs text-[#2DD4BF] font-bold p-2 font-mono focus:border-[#2DD4BF]">
+                        <option value="balanced" selected>Balanced (Avoid splits &lt; $1.50/pkg)</option>
+                        <option value="tight">Strong (Avoid splits &lt; $3.50/pkg)</option>
+                        <option value="fewest">Fewest Packages First</option>
+                        <option value="cheapest">Pure Lowest $ (Allow 1-Card Splits)</option>
                     </select>
                 </div>
 

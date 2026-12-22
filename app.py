@@ -2447,6 +2447,10 @@ def create_app(test_config=None):
         if price_tolerance_mode not in ("smart_50", "no_cap", "flex_20", "decent_10", "market_0"):
             price_tolerance_mode = "smart_50"
 
+        consolidation_mode = str(data.get("consolidation_mode", "balanced") or "balanced").strip().lower()
+        if consolidation_mode not in ("balanced", "tight", "fewest", "cheapest"):
+            consolidation_mode = "balanced"
+
         max_packages = None
         if data.get("max_packages") is not None and str(data.get("max_packages")).strip() != "":
             try:
@@ -2457,9 +2461,9 @@ def create_app(test_config=None):
                 pass
 
         try:
-            max_tcg_sellers = max(5, min(35, int(data.get("max_tcg_sellers", 20))))
+            max_tcg_sellers = max(5, min(35, int(data.get("max_tcg_sellers", 25))))
         except (TypeError, ValueError):
-            max_tcg_sellers = 20
+            max_tcg_sellers = 25
 
         user_items = WatchlistItem.query.filter_by(user_id=user.id, is_active=True).all()
         enrich_watchlist_items_with_binder_status(user_items, user.id)
@@ -2491,6 +2495,7 @@ def create_app(test_config=None):
                 allow_mp=allow_mp,
                 english_only=english_only,
                 price_tolerance_mode=price_tolerance_mode,
+                consolidation_mode=consolidation_mode,
                 max_packages=max_packages,
                 max_tcg_sellers=max_tcg_sellers,
                 saved_seller_keys=saved_seller_keys,

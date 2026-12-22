@@ -426,3 +426,153 @@ def test_flask_routes_and_mcp_tool(flask_test_ctx):
     mcp_payload = _json.loads(mcp_res["content"][0]["text"])
     assert mcp_payload["success"] is True
     assert mcp_payload["recommended_plan"]["landed_total"] == 51.00
+
+
+def test_uppercase_seller_key_preserved_in_stage_b():
+    lot_provider = TCGplayerLotProvider()
+    opt = TagBuyoutOptimizer(lot_provider=lot_provider)
+    items = [_make_item(1, "Sol Ring", tag="Staples", market_price=2.0)]
+
+    mock_search_resp = {
+        "results": [
+            {
+                "results": [
+                    {
+                        "productId": 1001,
+                        "productName": "Sol Ring",
+                        "setName": "Commander",
+                        "lowestPrice": 2.0,
+                        "marketPrice": 2.0,
+                        "listings": [
+                            {
+                                "sellerKey": "44FC0A70",
+                                "sellerName": "Cardhaus Games",
+                                "sellerSales": "50000+",
+                                "price": 2.0,
+                                "shippingPrice": 1.49,
+                                "condition": "Near Mint",
+                                "printing": "Normal",
+                                "language": "English",
+                                "languageAbbreviation": "EN",
+                            }
+                        ],
+                    }
+                ]
+            }
+        ]
+    }
+    captured_keys = []
+
+    def _fake_deep_scan(seller_key, **kwargs):
+        captured_keys.append(seller_key)
+        return []
+
+    with patch.object(lot_provider, "_post_json", return_value=mock_search_resp):
+        with patch.object(lot_provider, "_query_seller_watchlist_inventory", side_effect=_fake_deep_scan):
+            vendors, _ = opt._gather_tcgplayer_offers(items, include_tcg_direct=False)
+
+    assert "44FC0A70" in captured_keys
+    assert "44fc0a70" not in captured_keys
+    assert vendors[0].seller_key == "44FC0A70"
+
+
+def test_shipping_not_zeroed_by_above_threshold_or_missing_shipping():
+    lot_provider = TCGplayerLotProvider()
+    opt = TagBuyoutOptimizer(lot_provider=lot_provider)
+    items = [
+        _make_item(1, "Expensive Card", tag="Test", market_price=10.0),
+        _make_item(2, "Cheap Card", tag="Test", market_price=1.0),
+    ]
+
+    mock_resp = {
+        "results": [
+            {
+                "results": [
+                    {
+                        "productId": 101,
+                        "productName": "Expensive Card",
+                        "marketPrice": 10.0,
+                        "listings": [
+                            # Seller A: >=$5 shows 0.00 shipping, cheap card has None shipping -> must default 1.31
+                            {"sellerKey": "s_none", "sellerName": "Seller None", "price": 10.0, "shippingPrice": 0.0, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"},
+                            # Seller B: >=$5 shows 0.00 shipping, cheap card has 1.49 -> must be 1.49
+                            {"sellerKey": "s_real", "sellerName": "Seller Real", "price": 10.0, "shippingPrice": 0.0, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"},
+                        ],
+                    },
+                    {
+                        "productId": 102,
+                        "productName": "Cheap Card",
+                        "marketPrice": 1.0,
+                        "listings": [
+                            {"sellerKey": "s_none", "sellerName": "Seller None", "price": 1.0, "shippingPrice": None, "sellerShippingPrice": None, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"},
+                            {"sellerKey": "s_real", "sellerName": "Seller Real", "price": 1.0, "shippingPrice": 1.49, "condition": "Near Mint", "language": "English", "languageAbbreviation": "EN"},
+                        ],
+                    },
+                ]
+            }
+        ]
+    }
+
+    with patch.object(lot_provider, "_post_json", return_value=mock_resp):
+        with patch.object(lot_provider, "_query_seller_watchlist_inventory", return_value=[]):
+            vendors, _ = opt._gather_tcgplayer_offers(items, include_tcg_direct=False)
+
+    by_key = {v.seller_key: v for v in vendors}
+    assert by_key["s_none"].base_shipping == 1.31
+    assert by_key["s_real"].base_shipping == 1.49
+
+
+def test_consolidation_mode_avoids_single_card_splits():
+    items = [
+        _make_item(1, "Card 1", tag="Deck", market_price=10.0),
+        _make_item(2, "Card 2", tag="Deck", market_price=10.0),
+        _make_item(3, "Card 3", tag="Deck", market_price=10.0),
+    ]
+    mega = VendorProfile(
+        "tcg:mega",
+        "Mega Consolidator",
+        "tcg_seller",
+        1.31,
+        0.0,
+        offers={0: Offer(0, 10.20), 1: Offer(1, 10.20), 2: Offer(2, 10.20)},
+        mask=0b111,
+    )
+    single_sellers = [
+        VendorProfile("tcg:u0", "OneCard 0", "tcg_seller", 1.31, 0.0, offers={0: Offer(0, 10.00)}, mask=0b001),
+        VendorProfile("tcg:u1", "OneCard 1", "tcg_seller", 1.31, 0.0, offers={1: Offer(1, 10.00)}, mask=0b010),
+        VendorProfile("tcg:u2", "OneCard 2", "tcg_seller", 1.31, 0.0, offers={2: Offer(2, 10.00)}, mask=0b100),
+    ]
+    opt = TagBuyoutOptimizer()
+    with patch.object(opt, "_gather_tcgplayer_offers", return_value=([mega] + single_sellers, {"sellers_discovered": 4, "sellers_deep_checked": 1})):
+        res_bal = opt.optimize(items, "Deck", include_dedicated_sites=False, consolidation_mode="balanced")
+        res_chp = opt.optimize(items, "Deck", include_dedicated_sites=False, consolidation_mode="cheapest")
+
+    # Balanced ($1.50/pkg penalty) keeps 1 package ($30.60) instead of 3 1-card sellers ($30.00)
+    assert res_bal["recommended_plan"]["package_count"] == 1
+    assert res_bal["recommended_plan"]["landed_total"] == 30.60
+    assert res_bal["plans"]["cheapest_unconsolidated"]["package_count"] == 3
+    assert res_bal["plans"]["cheapest_unconsolidated"]["landed_total"] == 30.00
+
+    # Cheapest allows the 3-package $30.00 split, while fewest_packages still finds the 1-package mega seller
+    assert res_chp["recommended_plan"]["package_count"] == 3
+    assert res_chp["recommended_plan"]["landed_total"] == 30.00
+    assert res_chp["plans"]["fewest_packages"]["package_count"] == 1
+    assert res_chp["plans"]["fewest_packages"]["landed_total"] == 30.60
+
+
+def test_min_set_cover_finds_true_fewest_packages():
+    opt = TagBuyoutOptimizer()
+    # 4 cards covered by 2 consolidators (0+1, 2+3), plus 4 cheaper 1-card sellers
+    pool = [
+        VendorProfile("tcg:c1", "Pair A", "tcg_seller", 1.31, 0.0, offers={0: Offer(0, 11.0), 1: Offer(1, 11.0)}, mask=0b0011),
+        VendorProfile("tcg:c2", "Pair B", "tcg_seller", 1.31, 0.0, offers={2: Offer(2, 11.0), 3: Offer(3, 11.0)}, mask=0b1100),
+        VendorProfile("tcg:s0", "Single 0", "tcg_seller", 1.31, 0.0, offers={0: Offer(0, 9.0)}, mask=0b0001),
+        VendorProfile("tcg:s1", "Single 1", "tcg_seller", 1.31, 0.0, offers={1: Offer(1, 9.0)}, mask=0b0010),
+        VendorProfile("tcg:s2", "Single 2", "tcg_seller", 1.31, 0.0, offers={2: Offer(2, 9.0)}, mask=0b0100),
+        VendorProfile("tcg:s3", "Single 3", "tcg_seller", 1.31, 0.0, offers={3: Offer(3, 9.0)}, mask=0b1000),
+    ]
+    solved = opt._solve_pool(pool, 4, package_penalty=0.0)
+    assert solved["fewest_packages"]["package_count"] == 2
+    assert solved["fewest_packages"]["landed_total"] == 44.00
+    assert solved["absolute_cheapest"]["package_count"] == 4
+    assert solved["absolute_cheapest"]["landed_total"] == 36.00

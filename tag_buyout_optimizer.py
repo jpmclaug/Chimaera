@@ -87,6 +87,32 @@ DEFAULT_TCG_DIRECT_SHIPPING: Dict[str, Any] = {
 DEFAULT_TCG_FREE_SHIP_THRESHOLD: float = 5.00
 TCG_DIRECT_VENDOR_ID: str = "tcg_direct"
 
+CONSOLIDATION_PENALTIES: Dict[str, float] = {
+    "balanced": 1.50,   # Default: only add an extra package if it saves > $1.50 landed
+    "tight": 3.50,      # Strong consolidation: only split if saving > $3.50/pkg
+    "fewest": 1000.0,   # Minimize package count first, then lowest landed cost
+    "cheapest": 0.0,    # Pure lowest landed dollar total (no package penalty)
+}
+
+
+def _seller_sales_bonus(sales_str: str) -> float:
+    s = str(sales_str or "").replace(",", "").strip().rstrip("+")
+    try:
+        val = int(float(s))
+    except (TypeError, ValueError):
+        return 0.0
+    if val >= 50000:
+        return 6.0
+    if val >= 25000:
+        return 4.5
+    if val >= 10000:
+        return 3.5
+    if val >= 5000:
+        return 2.0
+    if val >= 1000:
+        return 1.0
+    return 0.0
+
 
 @dataclass
 class Offer:
@@ -512,7 +538,7 @@ class TagBuyoutOptimizer:
         if not include_tcgplayer and not include_tcg_direct:
             return [], {"sellers_discovered": 0, "sellers_deep_checked": 0}
 
-        deadline = time.monotonic() + 22.0
+        deadline = time.monotonic() + 28.0
         version_specs = self.lot_provider._resolve_specific_version_specs(target_items)
 
         slot_by_key: Dict[str, int] = {}
@@ -551,13 +577,20 @@ class TagBuyoutOptimizer:
             term_filter["language"] = ["English"]
 
         seller_meta: Dict[str, Dict[str, Any]] = {}
-        seller_shipping_samples: Dict[str, List[float]] = {}
-        # (vendor_key, slot_idx) -> Offer
+        raw_key_by_norm: Dict[str, str] = {}
+        for saved_k in saved_seller_keys or []:
+            raw_sk = str(saved_k or "").strip()
+            if raw_sk:
+                raw_key_by_norm.setdefault(raw_sk.lower(), raw_sk)
+        seller_sub_thresh_shipping: Dict[str, List[float]] = {}
+        seller_pos_shipping: Dict[str, List[float]] = {}
+        # (vendor_key_lower, slot_idx) -> Offer
         qualifying_offers: Dict[Tuple[str, int], Offer] = {}
         fallback_offers: Dict[Tuple[str, int], Offer] = {}
         direct_qualifying: Dict[int, Offer] = {}
         direct_fallback: Dict[int, Offer] = {}
-        slot_product_ids: Dict[int, List[int]] = {}
+        # Track printings per slot sorted by Python lowest price for Stage A.2
+        slot_printings: Dict[int, Dict[int, Tuple[float, Dict[str, Any]]]] = {}
         slot_matched_sellers: Dict[int, Set[str]] = {i: set() for i in range(len(target_items))}
 
         def _match_product_to_slots(prod: Dict[str, Any]) -> List[int]:
@@ -597,15 +630,16 @@ class TagBuyoutOptimizer:
             except (TypeError, ValueError):
                 prod_mkt_f = None
 
+            prod_low = prod.get("lowestPrice")
+            try:
+                prod_low_f = float(prod_low) if prod_low is not None and float(prod_low) > 0 else None
+            except (TypeError, ValueError):
+                prod_low_f = None
+
             stripped = strip_variant_suffixes(p_name, strip_all_parens=True) or p_name
             clean_name = stripped.split(" // ")[0].strip()
 
             for slot_idx in matched_slots:
-                if p_id_int is not None:
-                    pids_list = slot_product_ids.setdefault(slot_idx, [])
-                    if p_id_int not in pids_list:
-                        pids_list.append(p_id_int)
-
                 item = target_items[slot_idx]
                 sk = _item_slot_key(item)
                 spec = version_specs.get(sk)
@@ -617,10 +651,34 @@ class TagBuyoutOptimizer:
                 )
                 eval_mkt = (prod_mkt_f or getattr(item, "market_price", None)) if is_specific else prod_mkt_f
 
+                if p_id_int is not None:
+                    # Estimate lowest price for sorting printings in Python
+                    eff_low = prod_low_f
+                    if eff_low is None and listings:
+                        pos_p = []
+                        for _l in listings:
+                            try:
+                                _pv = float(_l.get("price") or 0.0)
+                                if _pv > 0:
+                                    pos_p.append(_pv)
+                            except (TypeError, ValueError):
+                                pass
+                        if pos_p:
+                            eff_low = min(pos_p)
+                    if eff_low is not None or listings:
+                        rank_p = eff_low if eff_low is not None else 999999.0
+                        pm = slot_printings.setdefault(slot_idx, {})
+                        prev_p = pm.get(p_id_int)
+                        if prev_p is None or rank_p < prev_p[0]:
+                            pm[p_id_int] = (rank_p, prod)
+
                 for lst in listings:
-                    s_key = str(lst.get("sellerKey") or "").strip().lower()
-                    if not s_key:
+                    raw_s_key = str(lst.get("sellerKey") or "").strip()
+                    if not raw_s_key:
                         continue
+                    s_key = raw_s_key.lower()
+                    raw_key_by_norm[s_key] = raw_s_key
+
                     if english_only:
                         lang = lst.get("language", "English") or "English"
                         lang_abbr = (lst.get("languageAbbreviation") or "EN").upper()
@@ -639,21 +697,35 @@ class TagBuyoutOptimizer:
                     if price <= 0:
                         continue
 
-                    try:
-                        ship = round(max(0.0, float(lst.get("shippingPrice") if lst.get("shippingPrice") is not None else (lst.get("sellerShippingPrice") or 0.0))), 2)
-                    except (TypeError, ValueError):
-                        ship = 0.0
+                    raw_ship_val = lst.get("shippingPrice")
+                    if raw_ship_val is None:
+                        raw_ship_val = lst.get("sellerShippingPrice")
+                    ship_float: Optional[float] = None
+                    if raw_ship_val is not None:
+                        try:
+                            ship_float = round(max(0.0, float(raw_ship_val)), 2)
+                        except (TypeError, ValueError):
+                            ship_float = None
 
                     if s_key not in seller_meta:
                         seller_meta[s_key] = {
                             "sellerKey": s_key,
-                            "sellerName": str(lst.get("sellerName") or f"Seller {s_key}").strip(),
+                            "rawSellerKey": raw_s_key,
+                            "sellerName": str(lst.get("sellerName") or f"Seller {raw_s_key}").strip(),
                             "sellerRating": lst.get("sellerRating"),
                             "sellerSales": str(lst.get("sellerSales") or "").strip(),
                             "directSeller": bool(lst.get("directSeller")),
                             "goldSeller": bool(lst.get("goldSeller")),
                         }
-                    seller_shipping_samples.setdefault(s_key, []).append(ship)
+                    else:
+                        seller_meta[s_key]["rawSellerKey"] = raw_s_key
+
+                    # Avoid $0.00 shipping illusion from missing fields or >=$5 free-ship cards
+                    if ship_float is not None:
+                        if price < tcg_free_ship_threshold:
+                            seller_sub_thresh_shipping.setdefault(s_key, []).append(ship_float)
+                        if ship_float > 0.0:
+                            seller_pos_shipping.setdefault(s_key, []).append(ship_float)
 
                     direct_inv = lst.get("directInventory")
                     is_direct = (
@@ -676,9 +748,9 @@ class TagBuyoutOptimizer:
                         printing=str(lst.get("printing") or "Normal"),
                         product_name=p_name or getattr(item, "name", ""),
                         set_name=s_name,
-                        buy_url=f"https://www.tcgplayer.com/product/{p_id_int}?seller={s_key}&page=1" if p_id_int else f"https://www.tcgplayer.com/search/magic/product?seller={s_key}&q={urllib.parse.quote_plus(clean_name)}&view=grid",
-                        store_search_url=f"https://www.tcgplayer.com/search/magic/product?seller={s_key}&q={urllib.parse.quote_plus(clean_name)}&view=grid",
-                        shipping_price=ship,
+                        buy_url=f"https://www.tcgplayer.com/product/{p_id_int}?seller={raw_s_key}&page=1" if p_id_int else f"https://www.tcgplayer.com/search/magic/product?seller={raw_s_key}&q={urllib.parse.quote_plus(clean_name)}&view=grid",
+                        store_search_url=f"https://www.tcgplayer.com/search/magic/product?seller={raw_s_key}&q={urllib.parse.quote_plus(clean_name)}&view=grid",
+                        shipping_price=ship_float if ship_float is not None else 0.0,
                         is_direct_eligible=is_direct,
                         price_warning=not qualifies,
                         product_id=p_id_int,
@@ -701,65 +773,105 @@ class TagBuyoutOptimizer:
                             d_offer.buy_url = f"https://www.tcgplayer.com/product/{p_id_int}?Direct=true&page=1" if p_id_int else "https://www.tcgplayer.com"
                             d_dict[slot_idx] = d_offer
 
-        # Stage A: Batch search all tag cards
-        def _search_batch(search_term: Dict[str, Any]) -> None:
-            payload = {
-                "algorithm": "sales_dismax",
-                "from": 0,
-                "size": 50,
-                "filters": {"term": search_term, "range": {}, "match": {}},
-                "listingSearch": {
-                    "context": {"cart": {}},
-                    "filters": {
-                        "term": term_filter,
-                        "range": {"quantity": {"gte": 1}},
-                        "exclude": {"channelExclusion": 0},
+        # Stage A: Small-batch / per-card concurrent search so popular cards don't truncate others
+        def _search_batch(search_term: Dict[str, Any], size: int = 25, max_pages: int = 1) -> List[Dict[str, Any]]:
+            found: List[Dict[str, Any]] = []
+            for page_idx in range(max_pages):
+                if time.monotonic() >= deadline - 4.0:
+                    break
+                offset = page_idx * size
+                payload = {
+                    "algorithm": "sales_dismax",
+                    "from": offset,
+                    "size": size,
+                    "filters": {"term": search_term, "range": {}, "match": {}},
+                    "listingSearch": {
+                        "context": {"cart": {}},
+                        "filters": {
+                            "term": term_filter,
+                            "range": {"quantity": {"gte": 1}},
+                            "exclude": {"channelExclusion": 0},
+                        },
                     },
-                },
-                "context": {"cart": {}, "shippingCountry": "US"},
-                "settings": {"useFuzzySearch": False, "didYouMean": {}},
-                "sort": {"field": "price", "order": "asc"},
-            }
-            data = self.lot_provider._post_json(TCG_MP_SEARCH_URL, payload)
-            if not data or not data.get("results"):
-                return
-            for prod in data["results"][0].get("results", []) or []:
-                slots = _match_product_to_slots(prod)
-                if slots:
-                    _ingest_listings(prod, prod.get("listings") or [], slots)
+                    "context": {"cart": {}, "shippingCountry": "US"},
+                    "settings": {"useFuzzySearch": False, "didYouMean": {}},
+                    "sort": {"field": "price", "order": "asc"},
+                }
+                data = self.lot_provider._post_json(TCG_MP_SEARCH_URL, payload)
+                if not data or not data.get("results"):
+                    break
+                res0 = data["results"][0]
+                page_prods = res0.get("results", []) or []
+                found.extend(page_prods)
+                total_res = int(res0.get("totalResults") or 0)
+                if len(page_prods) < size or (offset + len(page_prods)) >= total_res:
+                    break
+            return found
 
-        for i in range(0, len(query_card_names), 25):
-            if time.monotonic() >= deadline:
-                break
-            chunk = query_card_names[i : i + 25]
-            terms: List[str] = []
-            seen_t: Set[str] = set()
-            for nm in chunk:
-                for t in tcg_product_name_variants(nm, include_treatments=True, extra_aliases=UNIVERSES_WITHIN_ALIASES):
-                    if t not in seen_t:
-                        seen_t.add(t)
-                        terms.append(t)
-            if terms:
-                _search_batch({"productLineName": ["magic"], "productTypeName": ["Cards"], "productName": terms})
+        stage_a_tasks: List[Tuple[Dict[str, Any], int, int]] = []
+        if len(query_card_names) <= 35:
+            for nm in query_card_names:
+                terms = list(dict.fromkeys(
+                    tcg_product_name_variants(nm, include_treatments=True, extra_aliases=UNIVERSES_WITHIN_ALIASES)
+                ))
+                if terms:
+                    stage_a_tasks.append(({"productLineName": ["magic"], "productTypeName": ["Cards"], "productName": terms}, 25, 1))
+        else:
+            for i in range(0, len(query_card_names), 3):
+                chunk = query_card_names[i : i + 3]
+                terms = []
+                seen_t: Set[str] = set()
+                for nm in chunk:
+                    for t in tcg_product_name_variants(nm, include_treatments=True, extra_aliases=UNIVERSES_WITHIN_ALIASES):
+                        if t not in seen_t:
+                            seen_t.add(t)
+                            terms.append(t)
+                if terms:
+                    stage_a_tasks.append(({"productLineName": ["magic"], "productTypeName": ["Cards"], "productName": terms}, 50, 2))
 
-        for i in range(0, len(specific_pids), 50):
-            if time.monotonic() >= deadline:
-                break
-            pid_chunk = specific_pids[i : i + 50]
+        for i in range(0, len(specific_pids), 25):
+            pid_chunk = specific_pids[i : i + 25]
             if pid_chunk:
-                _search_batch({"productLineName": ["magic"], "productTypeName": ["Cards"], "productId": pid_chunk})
+                stage_a_tasks.append(({"productLineName": ["magic"], "productTypeName": ["Cards"], "productId": pid_chunk}, 50, 2))
 
-        # Stage A.2: Fetch deeper listings for any slot with < 3 sellers discovered
-        sparse_pids: List[Tuple[int, List[int]]] = []
-        seen_sparse_pids: Set[int] = set()
-        for s_idx in range(len(target_items)):
-            if len(slot_matched_sellers.get(s_idx, set())) < 3:
-                for pid in slot_product_ids.get(s_idx, [])[:2]:
-                    if pid not in seen_sparse_pids:
-                        seen_sparse_pids.add(pid)
-                        sparse_pids.append((pid, [s_idx]))
-        if sparse_pids and time.monotonic() < deadline - 2.0:
+        if stage_a_tasks:
+            with ThreadPoolExecutor(max_workers=6) as executor:
+                futs = [executor.submit(_search_batch, term, sz, mp) for term, sz, mp in stage_a_tasks]
+                for fut in as_completed(futs):
+                    try:
+                        prods = fut.result()
+                    except Exception:
+                        continue
+                    for prod in prods:
+                        slots = _match_product_to_slots(prod)
+                        if slots:
+                            _ingest_listings(prod, prod.get("listings") or [], slots)
+
+        # Stage A.2: Fetch up to 50 live listings per card on cheapest in-stock printing(s)
+        # to surface real mega-store consolidators (not just the top 3 preview listings).
+        slot_order = sorted(
+            range(len(target_items)),
+            key=lambda s_idx: (len(slot_matched_sellers.get(s_idx, set())), -(float(getattr(target_items[s_idx], "market_price", 0.0) or 0.0))),
+        )
+        deep_pid_tasks: List[Tuple[int, Dict[str, Any], List[int]]] = []
+        seen_deep_pids: Dict[int, List[int]] = {}
+        for s_idx in slot_order[:30]:
+            pm = slot_printings.get(s_idx) or {}
+            if not pm:
+                continue
+            sorted_pr = sorted(pm.items(), key=lambda kv: kv[1][0])
+            for pid, (_, prod_obj) in sorted_pr[:2]:
+                if pid in seen_deep_pids:
+                    if s_idx not in seen_deep_pids[pid]:
+                        seen_deep_pids[pid].append(s_idx)
+                else:
+                    seen_deep_pids[pid] = [s_idx]
+                    deep_pid_tasks.append((pid, prod_obj, seen_deep_pids[pid]))
+
+        if deep_pid_tasks and time.monotonic() < deadline - 5.0:
             def _fetch_prod_listings(pid: int) -> Tuple[int, List[Dict[str, Any]]]:
+                if time.monotonic() >= deadline - 4.0:
+                    return pid, []
                 l_payload = {
                     "filters": {
                         "term": term_filter,
@@ -775,50 +887,58 @@ class TagBuyoutOptimizer:
                 res_list = ((pdata or {}).get("results") or [{}])[0].get("results", []) if pdata and pdata.get("results") else []
                 return pid, res_list
 
-            with ThreadPoolExecutor(max_workers=4) as executor:
-                futs = {executor.submit(_fetch_prod_listings, pid): slots for pid, slots in sparse_pids[:15]}
+            with ThreadPoolExecutor(max_workers=6) as executor:
+                futs = {executor.submit(_fetch_prod_listings, pid): (prod_obj, slots) for pid, prod_obj, slots in deep_pid_tasks[:40]}
                 for fut in as_completed(futs):
-                    slots = futs[fut]
+                    prod_obj, slots = futs[fut]
                     try:
                         pid, lsts = fut.result()
                     except Exception:
                         continue
                     if lsts:
-                        _ingest_listings({"productId": pid, "productName": target_items[slots[0]].name}, lsts, slots)
+                        _ingest_listings(prod_obj, lsts, slots)
 
-        # Stage B: Deep inventory cross-check on top consolidator sellers
+        # Stage B: Deep inventory cross-check on top consolidator sellers (exact-case sellerKey!)
         sellers_deep_checked = 0
-        if include_tcgplayer and seller_meta and time.monotonic() < deadline - 2.0:
+        if include_tcgplayer and (seller_meta or saved_seller_keys) and time.monotonic() < deadline - 2.0:
+            saved_norm = {str(k or "").strip().lower() for k in (saved_seller_keys or []) if str(k or "").strip()}
             seller_scores: Dict[str, float] = {}
-            for s_key in seller_meta:
+            all_cand_keys = set(seller_meta.keys()) | saved_norm
+            for s_key in all_cand_keys:
+                s_meta = seller_meta.get(s_key, {})
                 covered_slots = [sl for (sk_pair, sl) in qualifying_offers if sk_pair == s_key]
                 rare_bonus = sum(1.5 for sl in covered_slots if len(slot_matched_sellers.get(sl, set())) <= 4)
-                seller_scores[s_key] = len(covered_slots) * 3.0 + rare_bonus
-            for saved_k in saved_seller_keys or []:
-                sk_low = str(saved_k or "").strip().lower()
-                if sk_low:
-                    seller_scores[sk_low] = seller_scores.get(sk_low, 0.0) + 2.0
+                sales_bonus = _seller_sales_bonus(s_meta.get("sellerSales", ""))
+                direct_bonus = 2.0 if s_meta.get("directSeller") else 0.0
+                saved_bonus = 3.0 if s_key in saved_norm else 0.0
+                seller_scores[s_key] = len(covered_slots) * 5.0 + rare_bonus + sales_bonus + direct_bonus + saved_bonus
 
-            ranked_keys = [
+            ranked_norm_keys = [
                 k for k, _ in sorted(seller_scores.items(), key=lambda kv: kv[1], reverse=True)
             ][: max(1, min(35, int(max_tcg_sellers)))]
 
-            def _deep_scan_seller(s_key: str) -> Tuple[str, List[Dict[str, Any]]]:
+            def _deep_scan_seller(s_key_norm: str) -> Tuple[str, List[Dict[str, Any]]]:
                 if time.monotonic() >= deadline:
-                    return s_key, []
+                    return s_key_norm, []
+                # CRITICAL: TCGplayer sellerKey filter is case-sensitive!
+                raw_sk = (
+                    (seller_meta.get(s_key_norm) or {}).get("rawSellerKey")
+                    or raw_key_by_norm.get(s_key_norm)
+                    or s_key_norm
+                )
                 prods = self.lot_provider._query_seller_watchlist_inventory(
-                    seller_key=s_key,
+                    seller_key=raw_sk,
                     all_card_names=query_card_names,
                     english_only=english_only,
                     specific_product_ids=specific_pids or None,
                 )
-                return s_key, prods or []
+                return s_key_norm, prods or []
 
             with ThreadPoolExecutor(max_workers=5) as executor:
-                futs = [executor.submit(_deep_scan_seller, sk) for sk in ranked_keys]
+                futs = [executor.submit(_deep_scan_seller, sk) for sk in ranked_norm_keys]
                 for fut in as_completed(futs):
                     try:
-                        s_key, prods = fut.result()
+                        s_key_norm, prods = fut.result()
                     except Exception:
                         continue
                     if prods:
@@ -849,24 +969,31 @@ class TagBuyoutOptimizer:
                 if not offers_map:
                     continue
                 s_meta = seller_meta.get(s_key, {})
-                samples = seller_shipping_samples.get(s_key, [])
-                base_ship = min(samples) if samples else 1.31
+                raw_sk = s_meta.get("rawSellerKey") or raw_key_by_norm.get(s_key) or s_key
+                sub_samples = seller_sub_thresh_shipping.get(s_key, [])
+                pos_samples = seller_pos_shipping.get(s_key, [])
+                if sub_samples:
+                    base_ship = min(sub_samples)
+                elif pos_samples:
+                    base_ship = min(pos_samples)
+                else:
+                    base_ship = 1.31  # Standard TCGplayer PWE fallback (avoid false $0.00 illusion)
                 if base_ship >= 15.0:
-                    base_ship = 0.0 if s_meta.get("directSeller") else 4.99
+                    base_ship = 1.31 if s_meta.get("directSeller") else 4.99
                 mask = 0
                 for s_idx in offers_map:
                     mask |= (1 << s_idx)
                 tcg_vendors.append(
                     VendorProfile(
                         vendor_id=f"tcg:{s_key}",
-                        vendor_name=s_meta.get("sellerName") or f"Seller {s_key}",
+                        vendor_name=s_meta.get("sellerName") or f"Seller {raw_sk}",
                         vendor_type="tcg_seller",
                         base_shipping=round(base_ship, 2),
                         free_threshold=0.0,
                         tcg_free_threshold=round(max(0.0, float(tcg_free_ship_threshold)), 2),
-                        store_url=f"https://www.tcgplayer.com/search/magic/product?seller={s_key}&view=grid",
+                        store_url=f"https://www.tcgplayer.com/search/magic/product?seller={raw_sk}&view=grid",
                         mass_entry_url="https://www.tcgplayer.com/massentry",
-                        seller_key=s_key,
+                        seller_key=raw_sk,
                         seller_rating=s_meta.get("sellerRating"),
                         seller_sales=s_meta.get("sellerSales") or "",
                         direct_seller=bool(s_meta.get("directSeller")),
@@ -1055,13 +1182,16 @@ class TagBuyoutOptimizer:
         *,
         max_packages: Optional[int] = None,
         forced_vendor_indices: Optional[List[int]] = None,
+        package_penalty: float = 0.0,
     ) -> Dict[str, Any]:
         """
-        Solves for the lowest landed-cost vendor subset covering as many cards as possible
-        (up to all coverable slots, or max coverage within max_packages).
+        Solves for the lowest effective-cost vendor subset covering as many cards as possible
+        (up to all coverable slots, or max coverage within max_packages), where each extra
+        package beyond the first incurs `package_penalty` to prevent penny-chasing 1-card splits.
+        `best_by_k[k]` always records the strictly lowest real `landed_total` at package count k.
         """
         if not pool or total_slot_count <= 0:
-            return {"best": None, "fewest_packages": None, "best_by_k": {}, "coverable_count": 0}
+            return {"best": None, "absolute_cheapest": None, "fewest_packages": None, "best_by_k": {}, "coverable_count": 0}
 
         pruned_pool = self._prune_dominated_vendors(pool) if not forced_vendor_indices else list(pool)
         n_v = len(pruned_pool)
@@ -1069,11 +1199,15 @@ class TagBuyoutOptimizer:
         for v in pruned_pool:
             all_coverable_mask |= v.mask
         if all_coverable_mask == 0:
-            return {"best": None, "fewest_packages": None, "best_by_k": {}, "coverable_count": 0}
+            return {"best": None, "absolute_cheapest": None, "fewest_packages": None, "best_by_k": {}, "coverable_count": 0}
 
         coverable_slots = [i for i in range(total_slot_count) if (all_coverable_mask >> i) & 1]
         best_by_k: Dict[int, Dict[str, Any]] = {}
         forced = list(forced_vendor_indices or [])
+
+        def _score(res: Dict[str, Any]) -> Tuple[float, int, float]:
+            eff = round(res["landed_total"] + package_penalty * max(0, res["package_count"] - 1), 4)
+            return (eff, res["package_count"], res["landed_total"])
 
         def _record(res: Optional[Dict[str, Any]]) -> None:
             if not res:
@@ -1082,7 +1216,7 @@ class TagBuyoutOptimizer:
             if max_packages is not None and k > max_packages:
                 return
             prev = best_by_k.get(k)
-            if prev is None or res["landed_total"] < prev["landed_total"] - 1e-9:
+            if prev is None or (len(res["assignment"]), -res["landed_total"]) > (len(prev["assignment"]), -prev["landed_total"]):
                 best_by_k[k] = res
 
         # Pass A: Exact 1-vendor and 2-vendor search
@@ -1098,7 +1232,7 @@ class TagBuyoutOptimizer:
                         if (mi | pruned_pool[j].mask) == all_coverable_mask:
                             _record(self._evaluate_subset([i, j], pruned_pool, coverable_slots))
 
-        # Pass B: Multi-start greedy set cover + local search
+        # Pass B: Multi-start greedy set cover + minimum-package set cover + local search
         def _greedy_complete(seed_indices: List[int]) -> Optional[List[int]]:
             chosen = list(dict.fromkeys(seed_indices))
             covered = 0
@@ -1119,7 +1253,7 @@ class TagBuyoutOptimizer:
                     new_slots = [s for s in coverable_slots if (new_mask >> s) & 1]
                     card_sum = sum(pruned_pool[vi].offers[s].price for s in new_slots)
                     ship = pruned_pool[vi].calc_shipping(card_sum)
-                    ratio = (card_sum + ship) / len(new_slots)
+                    ratio = (card_sum + ship + package_penalty) / len(new_slots)
                     if ratio < best_ratio:
                         best_ratio = ratio
                         best_vi = vi
@@ -1128,6 +1262,84 @@ class TagBuyoutOptimizer:
                 chosen.append(best_vi)
                 covered |= pruned_pool[best_vi].mask
             return chosen
+
+        def _min_cover_seed(seed_indices: List[int]) -> List[int]:
+            """Greedy max-coverage set cover to discover true minimum package count."""
+            chosen = list(dict.fromkeys(seed_indices))
+            covered = 0
+            for vi in chosen:
+                covered |= pruned_pool[vi].mask
+
+            while covered != all_coverable_mask:
+                if max_packages is not None and len(chosen) >= max_packages:
+                    break
+                best_vi = None
+                best_key: Optional[Tuple[int, float]] = None
+                for vi in range(n_v):
+                    if vi in chosen:
+                        continue
+                    new_mask = pruned_pool[vi].mask & ~covered
+                    if new_mask == 0:
+                        continue
+                    new_slots = [s for s in coverable_slots if (new_mask >> s) & 1]
+                    card_sum = sum(pruned_pool[vi].offers[s].price for s in new_slots)
+                    ship = pruned_pool[vi].calc_shipping(card_sum)
+                    key = (-len(new_slots), (card_sum + ship) / len(new_slots))
+                    if best_key is None or key < best_key:
+                        best_key = key
+                        best_vi = vi
+                if best_vi is None:
+                    break
+                chosen.append(best_vi)
+                covered |= pruned_pool[best_vi].mask
+            return chosen
+
+        def _reduce_packages(initial_indices: List[int], target_slots: List[int]) -> Optional[Dict[str, Any]]:
+            """Aggressively shrinks package count via DROP and 2-TO-1 MERGE regardless of small price deltas."""
+            cur_vs = list(dict.fromkeys(initial_indices))
+            t_mask = 0
+            for s in target_slots:
+                t_mask |= (1 << s)
+            changed = True
+            while changed and len(cur_vs) > 1:
+                changed = False
+                for vi_drop in list(cur_vs):
+                    if vi_drop in forced:
+                        continue
+                    rem = [vi for vi in cur_vs if vi != vi_drop]
+                    rmask = 0
+                    for vi in rem:
+                        rmask |= pruned_pool[vi].mask
+                    if (rmask & t_mask) == t_mask:
+                        cur_vs = rem
+                        changed = True
+                        break
+                if changed:
+                    continue
+                for a_idx in range(len(cur_vs)):
+                    for b_idx in range(a_idx + 1, len(cur_vs)):
+                        va, vb = cur_vs[a_idx], cur_vs[b_idx]
+                        if va in forced or vb in forced:
+                            continue
+                        rem = [vi for vi in cur_vs if vi not in (va, vb)]
+                        rmask = 0
+                        for vi in rem:
+                            rmask |= pruned_pool[vi].mask
+                        needed_mask = t_mask & ~rmask
+                        for vi_in in range(n_v):
+                            if vi_in in cur_vs:
+                                continue
+                            if (pruned_pool[vi_in].mask & needed_mask) == needed_mask:
+                                cur_vs = rem + [vi_in]
+                                changed = True
+                                break
+                        if changed:
+                            break
+                    if changed:
+                        break
+            res = self._evaluate_subset(cur_vs, pruned_pool, target_slots)
+            _record(res)
+            return res
 
         def _local_refine(initial_indices: List[int], target_slots: List[int]) -> Optional[Dict[str, Any]]:
             cur = self._evaluate_subset(initial_indices, pruned_pool, target_slots)
@@ -1144,8 +1356,9 @@ class TagBuyoutOptimizer:
                 improved = False
                 iters += 1
                 cur_vs = cur["vendor_indices"]
+                cur_score = _score(cur)
 
-                # 1. DROP
+                # 1. DROP (also drops 1-card sellers saving less than package_penalty!)
                 if len(cur_vs) > 1:
                     for vi_drop in cur_vs:
                         if vi_drop in forced:
@@ -1156,11 +1369,12 @@ class TagBuyoutOptimizer:
                             rmask |= pruned_pool[vi].mask
                         if (rmask & t_mask) == t_mask:
                             cand = self._evaluate_subset(rem, pruned_pool, target_slots)
-                            if cand and cand["landed_total"] < cur["landed_total"] - 1e-9:
-                                cur = cand
-                                _record(cur)
-                                improved = True
-                                break
+                            if cand:
+                                _record(cand)
+                                if _score(cand) < cur_score:
+                                    cur = cand
+                                    improved = True
+                                    break
                     if improved:
                         continue
 
@@ -1178,28 +1392,29 @@ class TagBuyoutOptimizer:
                             continue
                         if (pruned_pool[vi_in].mask & needed_mask) == needed_mask:
                             cand = self._evaluate_subset(base_rem + [vi_in], pruned_pool, target_slots)
-                            if cand and cand["landed_total"] < cur["landed_total"] - 1e-9:
-                                cur = cand
-                                _record(cur)
-                                improved = True
-                                break
+                            if cand:
+                                _record(cand)
+                                if _score(cand) < cur_score:
+                                    cur = cand
+                                    improved = True
+                                    break
                     if improved:
                         break
                 if improved:
                     continue
 
-                # 3. ADD (only if under max_packages)
+                # 3. ADD (only if under max_packages AND saves more than package_penalty)
                 if max_packages is None or len(cur_vs) < max_packages:
-                    # Try adding vendors with strong coverage or free-ship potential
                     for vi_add in range(n_v):
                         if vi_add in cur_vs or len(pruned_pool[vi_add].offers) < 2:
                             continue
                         cand = self._evaluate_subset(cur_vs + [vi_add], pruned_pool, target_slots)
-                        if cand and cand["landed_total"] < cur["landed_total"] - 1e-9:
-                            cur = cand
-                            _record(cur)
-                            improved = True
-                            break
+                        if cand:
+                            _record(cand)
+                            if _score(cand) < cur_score:
+                                cur = cand
+                                improved = True
+                                break
                     if improved:
                         continue
 
@@ -1220,11 +1435,12 @@ class TagBuyoutOptimizer:
                                     continue
                                 if (pruned_pool[vi_in].mask & needed_mask) == needed_mask:
                                     cand = self._evaluate_subset(rem + [vi_in], pruned_pool, target_slots)
-                                    if cand and cand["landed_total"] < cur["landed_total"] - 1e-9:
-                                        cur = cand
-                                        _record(cur)
-                                        improved = True
-                                        break
+                                    if cand:
+                                        _record(cand)
+                                        if _score(cand) < cur_score:
+                                            cur = cand
+                                            improved = True
+                                            break
                             if improved:
                                 break
                         if improved:
@@ -1232,10 +1448,20 @@ class TagBuyoutOptimizer:
             return cur
 
         seeds: List[List[int]] = []
-        # Seed 1: Pure greedy
+        # Seed 1: Minimum-package set cover seed (guaranteed tight k discovery)
+        min_cov_s = _min_cover_seed(forced)
+        if min_cov_s:
+            seeds.append(min_cov_s)
+            mc_mask = 0
+            for vi in min_cov_s:
+                mc_mask |= pruned_pool[vi].mask
+            if (mc_mask & all_coverable_mask) == all_coverable_mask:
+                _reduce_packages(min_cov_s, coverable_slots)
+
+        # Seed 2: Penalty-aware weighted greedy
         seeds.append(_greedy_complete(forced) or [])
 
-        # Seed 2: Bottom-up cheapest vendor per card
+        # Seed 3: Bottom-up cheapest vendor per card (skip overly fragmented seeds under consolidation)
         cheapest_vs: List[int] = list(forced)
         for s_idx in coverable_slots:
             best_vi = min(
@@ -1244,10 +1470,10 @@ class TagBuyoutOptimizer:
             )
             if best_vi not in cheapest_vs:
                 cheapest_vs.append(best_vi)
-        if max_packages is None or len(cheapest_vs) <= max_packages:
+        if (max_packages is None or len(cheapest_vs) <= max_packages) and (package_penalty == 0.0 or len(cheapest_vs) <= 8):
             seeds.append(cheapest_vs)
 
-        # Seed 3+: Dedicated sites and top-coverage vendors
+        # Seed 4+: Dedicated sites and top-coverage vendors
         top_cov = sorted(range(n_v), key=lambda vi: (len(pruned_pool[vi].offers), 1 if pruned_pool[vi].vendor_type == "dedicated" else 0), reverse=True)
         for vi in top_cov[:6]:
             if vi not in forced:
@@ -1262,19 +1488,18 @@ class TagBuyoutOptimizer:
             if (seed_mask & all_coverable_mask) == all_coverable_mask:
                 _local_refine(seed, coverable_slots)
             elif max_packages is not None:
-                # Partial max-coverage fallback under strict max_packages cap
                 covered_slots = [s for s in coverable_slots if (seed_mask >> s) & 1]
                 if covered_slots:
                     _local_refine(seed, covered_slots)
 
         if not best_by_k:
-            return {"best": None, "fewest_packages": None, "best_by_k": {}, "coverable_count": len(coverable_slots), "pool": pruned_pool}
+            return {"best": None, "absolute_cheapest": None, "fewest_packages": None, "best_by_k": {}, "coverable_count": len(coverable_slots), "pool": pruned_pool}
 
-        # Maximize covered count first (relevant when max_packages < min set cover), then minimize landed_total
         max_cov = max(len(res["assignment"]) for res in best_by_k.values())
         max_cov_plans = {k: res for k, res in best_by_k.items() if len(res["assignment"]) == max_cov}
 
-        best_plan = min(
+        best_plan = min(max_cov_plans.values(), key=_score)
+        absolute_cheapest = min(
             max_cov_plans.values(),
             key=lambda r: (r["landed_total"], r["package_count"]),
         )
@@ -1283,6 +1508,7 @@ class TagBuyoutOptimizer:
 
         return {
             "best": best_plan,
+            "absolute_cheapest": absolute_cheapest,
             "fewest_packages": fewest_plan,
             "best_by_k": best_by_k,
             "coverable_count": len(coverable_slots),
@@ -1418,8 +1644,9 @@ class TagBuyoutOptimizer:
         allow_mp: bool = False,
         english_only: bool = True,
         price_tolerance_mode: str = "smart_50",
+        consolidation_mode: str = "balanced",
         max_packages: Optional[int] = None,
-        max_tcg_sellers: int = 20,
+        max_tcg_sellers: int = 25,
         saved_seller_keys: Optional[List[str]] = None,
         persist_vendor_callback: Optional[Callable[[Any, str, Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
@@ -1427,6 +1654,11 @@ class TagBuyoutOptimizer:
         tag_clean = (tag or "").strip()
         if not tag_clean:
             return {"success": False, "error": "Please select a Watchlist tag to optimize."}
+
+        c_mode = str(consolidation_mode or "balanced").strip().lower()
+        if c_mode not in CONSOLIDATION_PENALTIES:
+            c_mode = "balanced"
+        package_penalty = CONSOLIDATION_PENALTIES[c_mode]
 
         target_items, skipped_sealed, skipped_owned = self._filter_tag_items(
             watchlist_items,
@@ -1476,13 +1708,31 @@ class TagBuyoutOptimizer:
         n_cards = len(target_items)
 
         # Solve 1: Best Overall
-        overall_solved = self._solve_pool(all_vendors, n_cards, max_packages=max_packages)
+        overall_solved = self._solve_pool(
+            all_vendors,
+            n_cards,
+            max_packages=max_packages,
+            package_penalty=package_penalty,
+        )
         best_overall = self._serialize_plan(
             overall_solved.get("best"),
             overall_solved.get("pool") or all_vendors,
             target_items,
             n_cards,
         )
+        cheapest_unconsolidated = self._serialize_plan(
+            overall_solved.get("absolute_cheapest"),
+            overall_solved.get("pool") or all_vendors,
+            target_items,
+            n_cards,
+        )
+        if (
+            best_overall
+            and cheapest_unconsolidated
+            and cheapest_unconsolidated["package_count"] == best_overall["package_count"]
+            and abs(cheapest_unconsolidated["landed_total"] - best_overall["landed_total"]) < 0.01
+        ):
+            cheapest_unconsolidated = None
         fewest_packages = self._serialize_plan(
             overall_solved.get("fewest_packages"),
             overall_solved.get("pool") or all_vendors,
@@ -1497,7 +1747,12 @@ class TagBuyoutOptimizer:
         # Solve 2: Best TCGplayer-Only
         best_tcgplayer = None
         if tcg_vendors:
-            tcg_solved = self._solve_pool(tcg_vendors, n_cards, max_packages=max_packages)
+            tcg_solved = self._solve_pool(
+                tcg_vendors,
+                n_cards,
+                max_packages=max_packages,
+                package_penalty=package_penalty,
+            )
             best_tcgplayer = self._serialize_plan(
                 tcg_solved.get("best"),
                 tcg_solved.get("pool") or tcg_vendors,
@@ -1545,7 +1800,7 @@ class TagBuyoutOptimizer:
                 sub_max = (max_packages - 1) if (max_packages is not None and max_packages > 1) else None
                 if max_packages == 1:
                     continue
-                fill_solved = self._solve_pool(rem_tcg, n_cards, max_packages=sub_max)
+                fill_solved = self._solve_pool(rem_tcg, n_cards, max_packages=sub_max, package_penalty=package_penalty)
                 if fill_solved.get("best"):
                     fill_res = fill_solved["best"]
                     fill_pool = fill_solved["pool"]
@@ -1625,7 +1880,7 @@ class TagBuyoutOptimizer:
                     if any(s in tv.offers for s in missing_idx_set)
                 ]
                 if rem_tcg:
-                    fill_solved = self._solve_pool(rem_tcg, n_cards)
+                    fill_solved = self._solve_pool(rem_tcg, n_cards, package_penalty=package_penalty)
                     if fill_solved.get("best"):
                         fill_res = fill_solved["best"]
                         fill_pool = fill_solved["pool"]
@@ -1714,11 +1969,14 @@ class TagBuyoutOptimizer:
             "skipped_sealed_count": skipped_sealed,
             "skipped_owned_count": skipped_owned,
             "recommended_plan": best_overall,
+            "consolidation_mode": c_mode,
+            "package_penalty": package_penalty,
             "plans": {
                 "best_overall": best_overall,
                 "best_combo": best_combo,
                 "best_tcgplayer": best_tcgplayer,
                 "fewest_packages": fewest_packages,
+                "cheapest_unconsolidated": cheapest_unconsolidated,
             },
             "dedicated_sites": dedicated_sites,
             "baseline": baseline,
