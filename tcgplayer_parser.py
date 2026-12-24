@@ -1877,7 +1877,7 @@ class TCGPlayerEmailFetcher:
             "packages": packages_out,
         }
 
-    def fetch_recent_orders(self, days_back: int = 30, max_emails: int = 20) -> Dict[str, Any]:
+    def fetch_recent_orders(self, days_back: int = 7, max_emails: int = 20) -> Dict[str, Any]:
         """
         Connects to Gmail IMAP, performs two-phase header pre-filtering to skip promos/noise,
         parses Order Confirmation and Shipping Notification emails, reconciles duplicates
@@ -1886,7 +1886,7 @@ class TCGPlayerEmailFetcher:
         if not self.email_address or not self.app_password:
             raise ValueError("Gmail address and 16-character Google App Password are required.")
 
-        days_back = max(1, min(365, int(days_back or 30)))
+        days_back = max(1, min(365, int(days_back or 7)))
         max_emails = max(1, min(50, int(max_emails or 20)))
 
         since_dt = datetime.now(timezone.utc) - timedelta(days=days_back)

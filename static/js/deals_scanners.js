@@ -3,6 +3,12 @@
 // =========================================================================
 let currentLotFinderMode = "lots";
 let currentSellerLots = [];
+let currentNearMissLots = [];
+let currentLotScanResponse = null;
+let lotSellerViewTabs = {}; // sellerRef -> "qualifying" | "above" | "all"
+let lotSelectedAboveCards = {}; // sellerRef -> Set<cardKey>
+let lotGlobalViewMode = "qualifying"; // "qualifying" | "above" | "all"
+let lotAboveSortMode = "closest"; // "closest" | "price"
 let selectedAnchorCards = []; // [{ id: number, name: string, setCode: string }]
 let anchorMatchMode = "all"; // "all" | "any"
 
@@ -281,14 +287,28 @@ async function runTcgplayerLotScan() {
         }
 
         currentSellerLots = data.sellers || [];
+        currentNearMissLots = data.near_miss_sellers || [];
+        currentLotScanResponse = data;
+        lotSellerViewTabs = {};
+        lotSelectedAboveCards = {};
+        lotGlobalViewMode = "qualifying";
+        lotAboveSortMode = "closest";
         renderSellerLotResults(data);
 
+        const nearMissCount = currentNearMissLots.length;
+        const aboveTotal = currentSellerLots.reduce((acc, s) => acc + Number(s.aboveToleranceCount || 0), 0);
         if (statusText) {
-            statusText.textContent = `Scan complete: Found ${data.total_sellers_found} qualifying sellers across ${data.scanned_cards_count} monitored cards (${data.duration_seconds}s).`;
+            const extraBits = [];
+            if (aboveTotal > 0) extraBits.push(`${aboveTotal} over-threshold watchlist matches`);
+            if (nearMissCount > 0) extraBits.push(`${nearMissCount} near-miss store(s)`);
+            const suffix = extraBits.length ? ` · ${extraBits.join(", ")}` : "";
+            statusText.textContent = `Scan complete: Found ${data.total_sellers_found} qualifying sellers across ${data.scanned_cards_count} monitored cards${suffix} (${data.duration_seconds}s).`;
         }
 
         if (data.total_sellers_found > 0) {
             showToast(`Found ${data.total_sellers_found} seller lots holding ${minCards}+ watchlist cards!`, "success");
+        } else if (nearMissCount > 0) {
+            showToast(`0 stores reached ${minCards}+ at strict threshold, but ${nearMissCount} near-miss store(s) stocked ${minCards}+ watchlist cards above threshold.`, "info");
         } else {
             showToast(`No sellers found matching ${minCards}+ cards with current filters. Try relaxing price tolerance or min cards.`, "info");
         }
@@ -303,13 +323,628 @@ async function runTcgplayerLotScan() {
     }
 }
 
+function _getLotSellerByRef(sellerRef) {
+    if (typeof sellerRef === "number") {
+        return currentSellerLots[sellerRef] || null;
+    }
+    const str = String(sellerRef || "");
+    if (str.startsWith("near-")) {
+        const idx = parseInt(str.slice(5), 10);
+        return isNaN(idx) ? null : (currentNearMissLots[idx] || null);
+    }
+    if (str.startsWith("qual-")) {
+        const idx = parseInt(str.slice(5), 10);
+        return isNaN(idx) ? null : (currentSellerLots[idx] || null);
+    }
+    const num = parseInt(str, 10);
+    return isNaN(num) ? null : (currentSellerLots[num] || null);
+}
+
+function _lotCardKey(card) {
+    return `${card.slotKey || card.id || card.name || "c"}_${card.productId || card.condition || "0"}`;
+}
+
+function _sortAboveToleranceCards(cards) {
+    const arr = (cards || []).slice();
+    if (lotAboveSortMode === "price") {
+        arr.sort((a, b) => {
+            const aAnc = a.isAnchor ? 0 : 1;
+            const bAnc = b.isAnchor ? 0 : 1;
+            if (aAnc !== bAnc) return aAnc - bAnc;
+            return Number(a.price || 0) - Number(b.price || 0);
+        });
+    } else {
+        arr.sort((a, b) => {
+            const aAnc = a.isAnchor ? 0 : 1;
+            const bAnc = b.isAnchor ? 0 : 1;
+            if (aAnc !== bAnc) return aAnc - bAnc;
+            const aPct = a.overThresholdPct != null ? Number(a.overThresholdPct) : (a.deltaPct != null ? Number(a.deltaPct) : 999999);
+            const bPct = b.overThresholdPct != null ? Number(b.overThresholdPct) : (b.deltaPct != null ? Number(b.deltaPct) : 999999);
+            if (aPct !== bPct) return aPct - bPct;
+            const aAmt = a.overThresholdAmt != null ? Number(a.overThresholdAmt) : Number(a.price || 0);
+            const bAmt = b.overThresholdAmt != null ? Number(b.overThresholdAmt) : Number(b.price || 0);
+            if (aAmt !== bAmt) return aAmt - bAmt;
+            return Number(a.price || 0) - Number(b.price || 0);
+        });
+    }
+    return arr;
+}
+
+function _formatSignedPct(val) {
+    if (val === null || val === undefined || isNaN(Number(val))) return "";
+    const num = Number(val);
+    return `${num > 0 ? "+" : ""}${num}%`;
+}
+
+function setLotGlobalViewMode(mode) {
+    lotGlobalViewMode = (mode === "above" || mode === "all") ? mode : "qualifying";
+    currentSellerLots.forEach((s, idx) => {
+        const ref = `qual-${idx}`;
+        if (lotGlobalViewMode === "qualifying") {
+            lotSellerViewTabs[ref] = "qualifying";
+        } else if (Number(s.aboveToleranceCount || 0) > 0) {
+            lotSellerViewTabs[ref] = lotGlobalViewMode;
+        } else {
+            lotSellerViewTabs[ref] = "qualifying";
+        }
+    });
+    if (currentLotScanResponse) {
+        renderSellerLotResults(currentLotScanResponse);
+    }
+}
+
+function setLotAboveSortMode(mode) {
+    lotAboveSortMode = mode === "price" ? "price" : "closest";
+    if (currentLotScanResponse) {
+        renderSellerLotResults(currentLotScanResponse);
+    }
+}
+
+function setLotSellerViewTab(sellerRef, tab, scrollToTable) {
+    lotSellerViewTabs[sellerRef] = tab;
+    if (currentLotScanResponse) {
+        renderSellerLotResults(currentLotScanResponse);
+    }
+    if (scrollToTable) {
+        const el = document.getElementById(`seller-lot-tabs-${sellerRef}`);
+        if (el && typeof el.scrollIntoView === "function") {
+            el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+    }
+}
+
+function toggleLotAboveCardSelection(sellerRef, cardKey, checked) {
+    if (!lotSelectedAboveCards[sellerRef]) {
+        lotSelectedAboveCards[sellerRef] = new Set();
+    }
+    if (checked) lotSelectedAboveCards[sellerRef].add(cardKey);
+    else lotSelectedAboveCards[sellerRef].delete(cardKey);
+    if (currentLotScanResponse) {
+        renderSellerLotResults(currentLotScanResponse);
+    }
+}
+
+function clearLotAboveCardSelection(sellerRef) {
+    if (lotSelectedAboveCards[sellerRef]) {
+        lotSelectedAboveCards[sellerRef].clear();
+    }
+    if (currentLotScanResponse) {
+        renderSellerLotResults(currentLotScanResponse);
+    }
+}
+
+function _getSelectedAboveCardsForSeller(sellerRef, seller) {
+    const set = lotSelectedAboveCards[sellerRef];
+    if (!set || !set.size) return [];
+    return (seller.aboveToleranceCards || []).filter((c) => set.has(_lotCardKey(c)));
+}
+
+function _renderLotCardTableRow(seller, sellerRef, card, idx, isAbove) {
+    const binderBadge = card.inBinder ? `
+        <span class="bg-[#10B981]/20 text-[#10B981] border border-[#10B981]/40 text-[9px] px-1 py-0.2 uppercase font-bold" title="In Binder (${card.binderCount})">
+            💼 IN BINDER (${card.binderCount})
+        </span>
+    ` : "";
+
+    const tagBadge = card.tag ? `<span class="bg-[#9333EA]/20 text-[#C084FC] border border-[#9333EA]/40 text-[9px] px-1 py-0.2 uppercase font-bold">🏷️ ${escapeHtml(card.tag)}</span>` : "";
+    const anchorBadge = card.isAnchor ? `<span class="bg-[#00CED1]/20 text-[#00CED1] border border-[#00CED1]/50 text-[9px] px-1 py-0.2 uppercase font-bold">🎯 ANCHOR</span>` : "";
+    const exactPrintBadge = card.isSpecificVersion
+        ? `<span class="bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/40 text-[9px] px-1 py-0.2 uppercase font-bold" title="Exact Printing Matched">${escapeHtml((card.setCode || "").toUpperCase())}${card.collectorNumber ? ` #${escapeHtml(card.collectorNumber)}` : ""}</span>`
+        : "";
+    const displayTitle = (card.isSpecificVersion && card.productName) ? card.productName : card.name;
+
+    const baseMktText = card.baseMarketPrice ? `$${Number(card.baseMarketPrice).toFixed(2)}` : "--";
+    const deltaPctNum = (card.deltaPct !== null && card.deltaPct !== undefined) ? Number(card.deltaPct) : null;
+    const deltaBadge = deltaPctNum !== null ? (
+        deltaPctNum <= 0
+            ? `<span class="text-[#10B981] text-[10px] font-bold">${_formatSignedPct(deltaPctNum)}</span>`
+            : `<span class="text-[#F59E0B] text-[10px] font-bold">${_formatSignedPct(deltaPctNum)}</span>`
+    ) : "";
+
+    const fancyNotice = card.isFancyTreatment && card.marketPrice ? `
+        <span class="text-[9px] text-[#F59E0B] block" title="Special treatment (Edition Market: $${Number(card.marketPrice).toFixed(2)})">
+            ★ Premium Edition (Base: ${baseMktText})
+        </span>
+    ` : "";
+
+    const imgHtml = card.imageUri ? `
+        <img src="${toScryfallThumb(card.imageUri)}" alt="${escapeHtml(displayTitle)}" loading="lazy" decoding="async" class="w-8 h-11 object-cover border border-[#263245] bg-[#10141D] flex-shrink-0 cursor-pointer"
+            onclick="openCardImageOverlay(this)" data-card-image="${card.imageUri}" data-card-name="${escapeHtml(displayTitle)}">
+    ` : `<div class="w-8 h-11 border border-[#263245] bg-[#10141D] flex items-center justify-center text-[8px] text-[#64748B] flex-shrink-0">NO ART</div>`;
+
+    if (!isAbove) {
+        const targetInfo = card.targetPrice ? ` &middot; Tgt: $${Number(card.targetPrice).toFixed(2)}` : "";
+        return `
+            <tr class="border-b border-[#263245]/60 hover:bg-[#161C28] transition font-mono text-xs">
+                <td class="p-2 w-10">${imgHtml}</td>
+                <td class="p-2 min-w-0">
+                    <div class="font-bold text-white truncate" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</div>
+                    <div class="text-[10px] text-[#94A3B8] truncate flex flex-wrap items-center gap-1 mt-0.5">
+                        <span>${escapeHtml(card.setName || "Magic: The Gathering")}</span>
+                        <span class="text-[#00CED1]">&bull; ${escapeHtml(card.condition)}</span>
+                        <span>&bull; ${escapeHtml(card.printing)}</span>
+                        <span class="bg-[#00CED1]/15 text-[#00CED1] border border-[#00CED1]/30 text-[9px] px-1 py-0.2 uppercase font-bold" title="${escapeHtml(card.language || 'English')}">
+                            ${escapeHtml(card.languageAbbreviation || "EN")}
+                        </span>
+                        ${exactPrintBadge}
+                        ${anchorBadge}
+                        ${tagBadge}
+                        ${binderBadge}
+                    </div>
+                    ${fancyNotice}
+                </td>
+                <td class="p-2 text-right whitespace-nowrap">
+                    <div class="font-bold text-[#00CED1] text-sm">$${Number(card.price).toFixed(2)}</div>
+                    <div class="text-[10px] text-[#64748B]" title="Compared to cheapest baseline regular version across printings">
+                        Base Mkt: ${baseMktText} ${deltaBadge}${targetInfo}
+                    </div>
+                </td>
+                <td class="p-2 text-right whitespace-nowrap">
+                    <div class="flex items-center justify-end space-x-1.5">
+                        <a href="${card.storeSearchUrl || card.tcgplayerUrl}" target="_blank" rel="noopener"
+                            class="btn-bridge inline-block px-2 py-1 text-[10px] text-[#00CED1] hover:text-white uppercase font-bold"
+                            title="Search for this card in ${escapeHtml(seller.sellerName)}'s store">
+                            🔍 In Store
+                        </a>
+                        <a href="${card.tcgplayerUrl}" target="_blank" rel="noopener"
+                            class="btn-crimson inline-block px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider">
+                            Buy &rarr;
+                        </a>
+                    </div>
+                </td>
+            </tr>
+        `;
+    }
+
+    // Above-threshold watchlist match row
+    const cKey = _lotCardKey(card);
+    const isSelected = Boolean(lotSelectedAboveCards[sellerRef] && lotSelectedAboveCards[sellerRef].has(cKey));
+    const overBits = [];
+    if (card.overThresholdAmt !== null && card.overThresholdAmt !== undefined) {
+        const pctStr = (card.overThresholdPct !== null && card.overThresholdPct !== undefined)
+            ? ` (+${Number(card.overThresholdPct).toFixed(1)}%)`
+            : "";
+        overBits.push(`+$${Number(card.overThresholdAmt).toFixed(2)} over limit${pctStr}`);
+    } else if (deltaPctNum !== null) {
+        overBits.push(`${_formatSignedPct(deltaPctNum)} vs market`);
+    }
+    const overPill = overBits.length
+        ? `<span class="bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/50 text-[9px] px-1.5 py-0.2 uppercase font-bold">${escapeHtml(overBits[0])}</span>`
+        : "";
+    const reasonPill = card.priceLabel
+        ? `<span class="bg-[#334155]/70 text-[#CBD5E1] text-[9px] px-1 py-0.2 uppercase">${escapeHtml(card.priceLabel)}</span>`
+        : "";
+
+    const refParts = [];
+    if (card.thresholdPrice) refParts.push(`Limit: $${Number(card.thresholdPrice).toFixed(2)}`);
+    if (card.targetPrice) refParts.push(`Tgt: $${Number(card.targetPrice).toFixed(2)}`);
+    refParts.push(`Base Mkt: ${baseMktText}`);
+
+    return `
+        <tr class="border-b border-[#263245]/60 bg-[#F59E0B]/5 hover:bg-[#F59E0B]/10 transition font-mono text-xs">
+            <td class="p-2 w-10">
+                <div class="flex items-center gap-1.5">
+                    <input type="checkbox" ${isSelected ? "checked" : ""}
+                        onchange="toggleLotAboveCardSelection('${escapeHtml(sellerRef)}', '${escapeHtml(cKey)}', this.checked)"
+                        title="Include this above-threshold card when copying or opening Mass Entry for this store"
+                        class="form-checkbox text-[#F59E0B] rounded-none bg-[#161C28] border-[#F59E0B]/60 cursor-pointer flex-shrink-0">
+                    ${imgHtml}
+                </div>
+            </td>
+            <td class="p-2 min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="font-bold text-white truncate" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</span>
+                    ${overPill}
+                    ${reasonPill}
+                </div>
+                <div class="text-[10px] text-[#94A3B8] truncate flex flex-wrap items-center gap-1 mt-0.5">
+                    <span>${escapeHtml(card.setName || "Magic: The Gathering")}</span>
+                    <span class="text-[#F59E0B]">&bull; ${escapeHtml(card.condition)}</span>
+                    <span>&bull; ${escapeHtml(card.printing || "Normal")}</span>
+                    <span class="bg-[#00CED1]/15 text-[#00CED1] border border-[#00CED1]/30 text-[9px] px-1 py-0.2 uppercase font-bold" title="${escapeHtml(card.language || 'English')}">
+                        ${escapeHtml(card.languageAbbreviation || "EN")}
+                    </span>
+                    ${exactPrintBadge}
+                    ${anchorBadge}
+                    ${tagBadge}
+                    ${binderBadge}
+                </div>
+                ${fancyNotice}
+            </td>
+            <td class="p-2 text-right whitespace-nowrap">
+                <div class="font-bold text-[#F59E0B] text-sm">$${Number(card.price).toFixed(2)}</div>
+                <div class="text-[10px] text-[#94A3B8]">
+                    ${refParts.join(" &middot; ")} ${deltaBadge}
+                </div>
+            </td>
+            <td class="p-2 text-right whitespace-nowrap">
+                <div class="flex items-center justify-end space-x-1.5">
+                    <a href="${card.storeSearchUrl || card.tcgplayerUrl}" target="_blank" rel="noopener"
+                        class="btn-bridge inline-block px-2 py-1 text-[10px] text-[#00CED1] hover:text-white uppercase font-bold"
+                        title="Search for this card in ${escapeHtml(seller.sellerName)}'s store">
+                        🔍 In Store
+                    </a>
+                    <a href="${card.tcgplayerUrl}" target="_blank" rel="noopener"
+                        class="btn-bridge inline-block px-2.5 py-1 text-[10px] text-[#F59E0B] border-[#F59E0B]/50 hover:bg-[#F59E0B] hover:text-[#10141D] font-bold uppercase tracking-wider">
+                        Buy &rarr;
+                    </a>
+                </div>
+            </td>
+        </tr>
+    `;
+}
+
+function _renderSingleLotSellerCard(seller, idx, isNearMiss) {
+    const sellerRef = isNearMiss ? `near-${idx}` : `qual-${idx}`;
+    const aboveCards = _sortAboveToleranceCards(seller.aboveToleranceCards || []);
+    const aboveCount = Number(seller.aboveToleranceCount || aboveCards.length || 0);
+    const qualCards = seller.cards || [];
+    const qualCount = Number(seller.qualifyingCount || qualCards.length || 0);
+    const totalMatched = qualCount + aboveCount;
+
+    const defaultTab = isNearMiss ? (qualCount > 0 ? "all" : "above") : "qualifying";
+    const activeTab = lotSellerViewTabs[sellerRef] || defaultTab;
+    const selectedAbove = _getSelectedAboveCardsForSeller(sellerRef, seller);
+    const selectedAboveSum = selectedAbove.reduce((acc, c) => acc + Number(c.price || 0), 0);
+
+    const directBadge = seller.directSeller ? `<span class="bg-[#00CED1]/20 text-[#00CED1] border border-[#00CED1]/40 text-[10px] px-2 py-0.5 font-bold uppercase tracking-wider">TCG Direct</span>` : "";
+    const goldBadge = seller.goldSeller ? `<span class="bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/40 text-[10px] px-2 py-0.5 font-bold uppercase tracking-wider">★ Gold Star</span>` : "";
+    const anchorHeaderBadge = (seller.totalAnchorCount && seller.totalAnchorCount > 1)
+        ? `<span class="bg-[#00CED1]/15 text-[#00CED1] border border-[#00CED1]/40 text-[10px] px-2 py-0.5 font-bold uppercase tracking-wider">🎯 ${seller.matchedAnchorCount}/${seller.totalAnchorCount} Anchors</span>`
+        : "";
+    const nearMissTag = isNearMiss
+        ? `<span class="bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/60 text-[10px] px-2 py-0.5 font-bold uppercase tracking-wider">⚡ Near Miss</span>`
+        : "";
+
+    let bundleSection = "";
+    if (seller.bundleInfo) {
+        const b = seller.bundleInfo;
+        const bLabel = b.bundleType === "min_threshold" ? "Free Shipping Goal" : "Target Budget Cap";
+        bundleSection = `
+            <div class="mt-3 p-3 bg-[#10B981]/10 border border-[#10B981]/40 font-mono text-xs">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[#10B981] font-bold">
+                    <span>🎯 OPTIMAL BUNDLE RECOMMENDATION (${bLabel}):</span>
+                    <span>${b.count} Cards &bull; Bundle Total: $${seller.subtotal.toFixed(2)} (Cap: $${b.targetAmount.toFixed(2)})</span>
+                </div>
+            </div>
+        `;
+    }
+
+    const nearMissReasonBanner = isNearMiss && seller.missReason ? `
+        <div class="p-2.5 bg-[#F59E0B]/10 border border-[#F59E0B]/40 text-[11px] font-mono text-[#FCD34D] flex flex-wrap items-center justify-between gap-2">
+            <span>⚠ <strong>Why not in qualifying lots:</strong> ${escapeHtml(seller.missReason)} (${qualCount} at threshold + ${aboveCount} over threshold = ${totalMatched} total watchlist cards in stock)</span>
+        </div>
+    ` : "";
+
+    const countBadge = seller.bundleInfo ? `
+        <span class="bg-[#10B981] text-[#10141D] text-xs px-2.5 py-1.5 font-bold uppercase tracking-wider flex items-center space-x-1.5 flex-shrink-0" title="Target Bundle: ${qualCount} cards totaling $${seller.subtotal.toFixed(2)}">
+            <span>🎯 ${qualCount} Bundle Cards ($${seller.subtotal.toFixed(2)})</span>
+        </span>
+    ` : `
+        <span class="${isNearMiss ? "bg-[#334155] text-white" : "bg-[#00CED1] text-[#10141D]"} text-xs px-2.5 py-1.5 font-bold uppercase tracking-wider flex items-center space-x-1.5 flex-shrink-0">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M5 13l4 4L19 7"></path>
+            </svg>
+            <span>${qualCount} At Threshold</span>
+        </span>
+    `;
+
+    const aboveHeaderPill = aboveCount > 0 ? `
+        <button type="button" onclick="setLotSellerViewTab('${sellerRef}', '${activeTab === "above" ? "qualifying" : "above"}', true)"
+            class="text-xs px-2.5 py-1.5 font-bold uppercase tracking-wider flex items-center space-x-1 flex-shrink-0 transition border ${activeTab === "above" || activeTab === "all" ? "bg-[#F59E0B] text-[#10141D] border-[#F59E0B]" : "bg-[#F59E0B]/15 text-[#F59E0B] border-[#F59E0B]/60 hover:bg-[#F59E0B] hover:text-[#10141D]"}"
+            title="Click to inspect ${aboveCount} extra watchlist card(s) stocked at ${escapeHtml(seller.sellerName)} above your price threshold">
+            <span>⚠ +${aboveCount} Over Threshold</span>
+        </button>
+    ` : "";
+
+    // Build table rows according to activeTab
+    let cardsTableRows = "";
+    if (activeTab === "qualifying") {
+        cardsTableRows = qualCards.map((c, i) => _renderLotCardTableRow(seller, sellerRef, c, i, false)).join("");
+    } else if (activeTab === "above") {
+        cardsTableRows = aboveCards.map((c, i) => _renderLotCardTableRow(seller, sellerRef, c, i, true)).join("");
+    } else {
+        // "all" tab: qualifying cards first, then clear amber divider, then above-threshold cards
+        const qualRows = qualCards.map((c, i) => _renderLotCardTableRow(seller, sellerRef, c, i, false)).join("");
+        const dividerRow = aboveCards.length > 0 ? `
+            <tr class="bg-[#F59E0B]/15 border-y border-[#F59E0B]/50 font-mono text-[10px] uppercase font-bold text-[#F59E0B]">
+                <td colspan="4" class="px-3 py-1.5">
+                    ⚠ Matched From Watchlist — Above Selected Price Threshold (${aboveCards.length} card${aboveCards.length === 1 ? "" : "s"}, sorted by ${lotAboveSortMode === "price" ? "lowest price" : "closest to limit"} · check boxes to include in Mass Entry)
+                </td>
+            </tr>
+        ` : "";
+        const aboveRows = aboveCards.map((c, i) => _renderLotCardTableRow(seller, sellerRef, c, i, true)).join("");
+        cardsTableRows = qualRows + dividerRow + aboveRows;
+    }
+
+    if (!cardsTableRows) {
+        cardsTableRows = `
+            <tr class="font-mono text-xs text-[#94A3B8]">
+                <td colspan="4" class="p-4 text-center">No cards in this view.</td>
+            </tr>
+        `;
+    }
+
+    // Per-store tabs bar (shown whenever store has above-threshold matches)
+    let tabsBarHtml = "";
+    if (aboveCount > 0) {
+        const tabCls = (isActive, accentBg) => isActive
+            ? `px-3 py-1.5 text-[11px] font-bold uppercase transition ${accentBg}`
+            : `px-3 py-1.5 text-[11px] font-bold uppercase transition text-[#94A3B8] hover:text-white hover:bg-[#161C28]`;
+        const sortControl = (activeTab === "above" || activeTab === "all") ? `
+            <div class="flex items-center gap-1.5 text-[10px] ml-auto">
+                <span class="text-[#64748B] uppercase">Over-Limit Sort:</span>
+                <button type="button" onclick="setLotAboveSortMode('closest')" class="px-2 py-0.5 border ${lotAboveSortMode === "closest" ? "border-[#F59E0B] bg-[#F59E0B]/20 text-[#F59E0B] font-bold" : "border-[#263245] text-[#94A3B8] hover:text-white"}">Closest</button>
+                <button type="button" onclick="setLotAboveSortMode('price')" class="px-2 py-0.5 border ${lotAboveSortMode === "price" ? "border-[#F59E0B] bg-[#F59E0B]/20 text-[#F59E0B] font-bold" : "border-[#263245] text-[#94A3B8] hover:text-white"}">Lowest $</button>
+            </div>
+        ` : "";
+        tabsBarHtml = `
+            <div id="seller-lot-tabs-${sellerRef}" class="flex flex-wrap items-center gap-1.5 bg-[#10141D] border border-[#263245] p-1 font-mono">
+                <button type="button" onclick="setLotSellerViewTab('${sellerRef}', 'qualifying', false)"
+                    class="${tabCls(activeTab === "qualifying", "bg-[#00CED1] text-[#10141D]")}">
+                    ✓ At Threshold (${qualCount})
+                </button>
+                <button type="button" onclick="setLotSellerViewTab('${sellerRef}', 'above', false)"
+                    class="${tabCls(activeTab === "above", "bg-[#F59E0B] text-[#10141D]")}">
+                    ⚠ Over Threshold (${aboveCount})
+                </button>
+                <button type="button" onclick="setLotSellerViewTab('${sellerRef}', 'all', false)"
+                    class="${tabCls(activeTab === "all", "bg-[#222B3D] text-white border border-[#3D4F6B]")}">
+                    📦 All Watchlist (${totalMatched})
+                </button>
+                ${sortControl}
+            </div>
+        `;
+    }
+
+    // Selected above-threshold cards action bar
+    let selectedAboveBar = "";
+    if (selectedAbove.length > 0) {
+        const combinedCount = qualCount + selectedAbove.length;
+        const combinedSub = Number(seller.subtotal || 0) + selectedAboveSum;
+        selectedAboveBar = `
+            <div class="p-2.5 bg-[#F59E0B]/15 border border-[#F59E0B]/60 font-mono text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div class="text-[#FCD34D]">
+                    <strong>+${selectedAbove.length} over-threshold card${selectedAbove.length === 1 ? "" : "s"} selected</strong> (+$${selectedAboveSum.toFixed(2)}) &rarr; Combined: <strong class="text-white">${combinedCount} cards ($${combinedSub.toFixed(2)})</strong>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <button type="button" onclick="openTcgMassEntry('${sellerRef}')" class="btn-bridge px-2.5 py-1 text-[11px] bg-[#10B981] text-[#10141D] font-bold uppercase">
+                        🛒 Mass Entry (${combinedCount})
+                    </button>
+                    <button type="button" onclick="copySellerLotList('${sellerRef}')" class="btn-bridge px-2.5 py-1 text-[11px] text-white uppercase">
+                        📋 Copy (${combinedCount})
+                    </button>
+                    <button type="button" onclick="clearLotAboveCardSelection('${sellerRef}')" class="btn-bridge px-2 py-1 text-[11px] text-[#94A3B8] hover:text-white uppercase">
+                        Clear
+                    </button>
+                </div>
+            </div>
+        `;
+    }
+
+    // Prominent preview callout beneath table when viewing only "qualifying" and store has above-threshold matches
+    let aboveCalloutHtml = "";
+    if (aboveCount > 0 && activeTab === "qualifying") {
+        const previewPills = aboveCards.slice(0, 4).map((c) => {
+            const cTitle = (c.isSpecificVersion && c.productName) ? c.productName : c.name;
+            const gapStr = (c.overThresholdAmt !== null && c.overThresholdAmt !== undefined)
+                ? `+$${Number(c.overThresholdAmt).toFixed(2)}`
+                : (c.deltaPct !== null && c.deltaPct !== undefined ? _formatSignedPct(c.deltaPct) : `$${Number(c.price).toFixed(2)}`);
+            return `<span class="inline-flex items-center gap-1 px-2 py-0.5 bg-[#10141D] border border-[#F59E0B]/40 text-[11px] text-[#F1F5F9]"><span class="truncate max-w-[160px]">${escapeHtml(cTitle)}</span><span class="text-[#F59E0B] font-bold">${escapeHtml(gapStr)}</span></span>`;
+        }).join("");
+        const moreLabel = aboveCount > 4 ? `<span class="text-[10px] text-[#94A3B8]">+${aboveCount - 4} more</span>` : "";
+        aboveCalloutHtml = `
+            <div class="p-3 bg-[#F59E0B]/10 border border-[#F59E0B]/45 font-mono space-y-2">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div class="text-xs text-[#FCD34D]">
+                        <strong class="text-[#F59E0B] uppercase">⚠ ${aboveCount} More Watchlist Card${aboveCount === 1 ? "" : "s"} In Stock Above Threshold</strong>
+                        <span class="text-[#94A3B8] ml-1">(closest to limit first)</span>
+                    </div>
+                    <div class="flex items-center gap-1.5 flex-shrink-0">
+                        <button type="button" onclick="setLotSellerViewTab('${sellerRef}', 'above', true)"
+                            class="btn-bridge px-2.5 py-1 text-[11px] bg-[#F59E0B] text-[#10141D] font-bold uppercase hover:bg-[#F59E0B]/90">
+                            View ${aboveCount} Over-Threshold &rarr;
+                        </button>
+                        <button type="button" onclick="setLotSellerViewTab('${sellerRef}', 'all', true)"
+                            class="btn-bridge px-2.5 py-1 text-[11px] text-white uppercase">
+                            Show All ${totalMatched}
+                        </button>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    ${previewPills}
+                    ${moreLabel}
+                </div>
+            </div>
+        `;
+    }
+
+    let otherInStockHtml = "";
+    if (seller.otherInStockCount > 0) {
+        otherInStockHtml = `
+            <div class="mt-3 pt-3 border-t border-[#263245]/60 text-xs font-mono">
+                <details class="cursor-pointer group">
+                    <summary class="text-[#00CED1] hover:text-white flex items-center justify-between text-[11px] font-bold uppercase">
+                        <span>+ ${seller.otherInStockCount} More In-Stock Watchlist Cards from this Store (Total Stocked: ${seller.allStockedCount} cards, $${seller.allStockedSubtotal ? seller.allStockedSubtotal.toFixed(2) : '--'})</span>
+                        <span class="text-[#64748B] text-[10px] group-open:rotate-180 transition-transform">&darr;</span>
+                    </summary>
+                    <div class="mt-2 space-y-1.5 pl-2 border-l border-[#00CED1]/40">
+                        ${(seller.otherInStockCards || []).map(c => {
+                            const cTitle = (c.isSpecificVersion && c.productName) ? c.productName : c.name;
+                            const cPrintTag = c.isSpecificVersion && c.setCode
+                                ? ` [${escapeHtml(c.setCode)}${c.collectorNumber ? ` #${escapeHtml(c.collectorNumber)}` : ""}]`
+                                : "";
+                            return `
+                            <div class="flex items-center justify-between text-[11px] text-[#94A3B8]">
+                                <span class="truncate">${escapeHtml(cTitle)}${cPrintTag} (${escapeHtml(c.condition)}, ${escapeHtml(c.printing)})</span>
+                                <div class="flex items-center space-x-2 whitespace-nowrap">
+                                    <span class="text-white font-bold">$${Number(c.price).toFixed(2)}</span>
+                                    <span class="text-[#64748B] text-[10px]">(Base Mkt: $${c.baseMarketPrice ? Number(c.baseMarketPrice).toFixed(2) : '--'})</span>
+                                    <a href="${c.storeSearchUrl || c.tcgplayerUrl}" target="_blank" rel="noopener" class="text-[#00CED1] hover:underline text-[10px]">[In Store]</a>
+                                    <a href="${c.tcgplayerUrl}" target="_blank" rel="noopener" class="text-[#FF3358] hover:underline text-[10px]">[Buy]</a>
+                                </div>
+                            </div>
+                            `;
+                        }).join("")}
+                        ${seller.allCardsSearchUrl ? `
+                            <div class="pt-2">
+                                <a href="${seller.allCardsSearchUrl}" target="_blank" rel="noopener" class="text-xs text-[#00CED1] hover:underline font-bold">
+                                    🔍 Search All ${seller.allStockedCount} In-Stock Cards in ${escapeHtml(seller.sellerName)}'s Store &rarr;
+                                </a>
+                            </div>
+                        ` : ""}
+                    </div>
+                </details>
+            </div>
+        `;
+    }
+
+    const borderCls = isNearMiss
+        ? "border-2 border-[#F59E0B]/50 hover:border-[#F59E0B]"
+        : "border-2 border-[#263245] hover:border-[#00CED1]";
+    const rankLabel = isNearMiss
+        ? `<span class="text-xs font-mono font-bold text-[#F59E0B] uppercase tracking-wider">NEAR-MISS #${idx + 1}</span>`
+        : `<span class="text-xs font-mono font-bold text-[#00CED1] uppercase tracking-wider">#${idx + 1} TCGPLAYER STORE</span>`;
+
+    const massEntryCount = qualCount + selectedAbove.length;
+
+    return `
+        <div class="bg-[#1B2230] ${borderCls} transition p-4 sm:p-5 font-mono space-y-3.5" id="seller-lot-${sellerRef}">
+            <!-- Seller Card Header -->
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#263245] pb-3">
+                <div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        ${rankLabel}
+                        ${nearMissTag}
+                        ${directBadge}
+                        ${goldBadge}
+                        ${anchorHeaderBadge}
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2 mt-0.5">
+                        <h4 class="text-base sm:text-lg font-heading font-black text-white uppercase tracking-wider">
+                            ${escapeHtml(seller.sellerName)}
+                        </h4>
+                        ${typeof renderTcgSellerKeyBadge === "function" ? renderTcgSellerKeyBadge(seller.sellerKey, seller.sellerName) : ""}
+                    </div>
+                    <div class="text-xs text-[#94A3B8] mt-0.5 flex flex-wrap items-center gap-2">
+                        <span>★ ${seller.sellerRating}% Rating</span>
+                        <span>&bull;</span>
+                        <span>${seller.sellerSales} Sales</span>
+                        <span>&bull;</span>
+                        <a href="${seller.storeUrl}" target="_blank" rel="noopener" class="text-[#00CED1] hover:underline flex items-center space-x-1 font-bold">
+                            <span>🏪 Open Storefront &rarr;</span>
+                        </a>
+                    </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1.5 sm:justify-end">
+                    ${countBadge}
+                    ${aboveHeaderPill}
+                    <button type="button" onclick="scoutSellerFromLotFinder('${sellerRef}')"
+                        class="btn-bridge text-xs px-2.5 py-1.5 bg-[#10B981]/20 text-[#10B981] hover:bg-[#10B981] hover:text-[#10141D] border border-[#10B981]/50 flex items-center space-x-1 font-bold uppercase tracking-wider transition"
+                        title="Run Seller Scout on ${escapeHtml(seller.sellerName)} without copying the URL">
+                        <span>🎯 Scout Store</span>
+                    </button>
+                    <button onclick="openTcgMassEntry('${sellerRef}')" class="btn-bridge text-xs px-3 py-1.5 bg-[#10B981]/20 text-[#10B981] hover:bg-[#10B981] hover:text-[#10141D] flex items-center space-x-1.5 font-bold uppercase tracking-wider transition border border-[#10B981]/40"
+                        title="Copy ${massEntryCount} card(s) to clipboard and open TCGplayer Mass Entry tool to cart them together">
+                        <span>🛒 Cart Lot (${massEntryCount})</span>
+                    </button>
+                    <a href="${seller.storeUrl}" target="_blank" rel="noopener"
+                        class="btn-bridge text-xs px-2.5 py-1.5 text-[#00CED1] hover:text-white flex items-center space-x-1 font-bold"
+                        title="Browse ${escapeHtml(seller.sellerName)}'s live catalog on TCGplayer">
+                        <span>🏪 Storefront</span>
+                    </a>
+                    <button onclick="copySellerLotList('${sellerRef}')" class="btn-bridge text-xs px-2.5 py-1.5 text-[#94A3B8] hover:text-white" title="Copy Card List to Clipboard">
+                        📋 Copy List
+                    </button>
+                </div>
+            </div>
+
+            ${nearMissReasonBanner}
+
+            <!-- Financial Telemetry Breakdown -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-[#10141D] p-3 border border-[#263245] text-xs">
+                <div>
+                    <div class="text-[#94A3B8] text-[10px] uppercase">${seller.bundleInfo ? 'Bundle Subtotal' : 'At-Threshold Subtotal'}</div>
+                    <div class="text-sm sm:text-base font-bold text-white mt-0.5">$${Number(seller.subtotal || 0).toFixed(2)}</div>
+                </div>
+                <div>
+                    <div class="text-[#94A3B8] text-[10px] uppercase">Est. Shipping</div>
+                    <div class="text-sm sm:text-base font-bold ${seller.estShipping === 0 ? 'text-[#10B981]' : 'text-white'} mt-0.5">
+                        ${seller.estShipping === 0 ? 'FREE / DIRECT' : '$' + Number(seller.estShipping || 0).toFixed(2)}
+                    </div>
+                </div>
+                <div>
+                    <div class="text-[#94A3B8] text-[10px] uppercase">${seller.bundleInfo ? 'Bundle Landed Total' : 'Landed Total'}</div>
+                    <div class="text-sm sm:text-base font-bold text-[#00CED1] mt-0.5">$${Number(seller.landedTotal || 0).toFixed(2)}</div>
+                </div>
+                <div>
+                    <div class="text-[#94A3B8] text-[10px] uppercase" title="Savings compared to cheapest baseline regular version market price">Net Savings vs Base</div>
+                    <div class="text-sm sm:text-base font-bold ${seller.netSavings > 0 ? 'text-[#10B981]' : 'text-[#94A3B8]'} mt-0.5">
+                        ${seller.netSavings > 0 ? '+$' + Number(seller.netSavings).toFixed(2) + ' (' + seller.savingsPct + '%)' : '$0.00'}
+                    </div>
+                </div>
+            </div>
+
+            ${bundleSection}
+            ${tabsBarHtml}
+            ${selectedAboveBar}
+
+            <!-- Cards Table -->
+            <div class="border border-[#263245] bg-[#10141D] overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                    <thead>
+                        <tr class="border-b border-[#263245] bg-[#161C28] text-[10px] text-[#94A3B8] uppercase font-bold tracking-wider">
+                            <th class="p-2 w-10">Art</th>
+                            <th class="p-2">Card &amp; Printing</th>
+                            <th class="p-2 text-right">Price &amp; Threshold</th>
+                            <th class="p-2 text-right">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${cardsTableRows}
+                    </tbody>
+                </table>
+            </div>
+
+            ${aboveCalloutHtml}
+            ${otherInStockHtml}
+        </div>
+    `;
+}
+
 function renderSellerLotResults(data) {
     const kpiRow = document.getElementById("lot-telemetry-kpis");
+    const toolbar = document.getElementById("lot-results-toolbar");
     const container = document.getElementById("lot-results-container");
     if (!container) return;
 
     const sellers = data.sellers || [];
+    const nearMissSellers = data.near_miss_sellers || [];
     const minCards = data.min_cards || 5;
+    const totalAboveOnQualifying = sellers.reduce((acc, s) => acc + Number(s.aboveToleranceCount || 0), 0);
+    const totalAboveOnNearMiss = nearMissSellers.reduce((acc, s) => acc + Number(s.aboveToleranceCount || 0), 0);
+    const totalAboveAll = totalAboveOnQualifying + totalAboveOnNearMiss;
 
     // Update KPI summary cards
     if (kpiRow) {
@@ -317,6 +952,8 @@ function renderSellerLotResults(data) {
         const countEl = document.getElementById("kpi-lot-sellers-count");
         const minLabel = document.getElementById("kpi-lot-min-label");
         const maxCardsEl = document.getElementById("kpi-lot-max-cards");
+        const aboveCountEl = document.getElementById("kpi-lot-above-count");
+        const aboveSubEl = document.getElementById("kpi-lot-above-sub");
         const maxSavingsEl = document.getElementById("kpi-lot-max-savings");
         const durationEl = document.getElementById("kpi-lot-duration");
         const scannedCardsEl = document.getElementById("kpi-lot-scanned-cards");
@@ -327,6 +964,16 @@ function renderSellerLotResults(data) {
             const maxCards = sellers.length > 0 ? Math.max(...sellers.map(s => s.qualifyingCount)) : 0;
             maxCardsEl.textContent = maxCards;
         }
+        if (aboveCountEl) aboveCountEl.textContent = totalAboveAll;
+        if (aboveSubEl) {
+            if (nearMissSellers.length > 0 && sellers.length > 0) {
+                aboveSubEl.textContent = `${totalAboveOnQualifying} in lots · ${nearMissSellers.length} near-miss`;
+            } else if (nearMissSellers.length > 0) {
+                aboveSubEl.textContent = `across ${nearMissSellers.length} near-miss store(s)`;
+            } else {
+                aboveSubEl.textContent = "extra watchlist items in stock";
+            }
+        }
         if (maxSavingsEl) {
             const maxSav = sellers.length > 0 ? Math.max(...sellers.map(s => s.netSavings)) : 0;
             maxSavingsEl.textContent = `$${maxSav.toFixed(2)}`;
@@ -335,323 +982,100 @@ function renderSellerLotResults(data) {
         if (scannedCardsEl) scannedCardsEl.textContent = data.scanned_cards_count || 0;
     }
 
+    // Update global toolbar for switching all stores' above-threshold visibility in 1 click
+    if (toolbar) {
+        if (sellers.length > 0 && totalAboveOnQualifying > 0) {
+            const btnCls = (active, activeColor) => active
+                ? `px-2.5 py-1 text-[11px] font-bold uppercase transition ${activeColor}`
+                : `px-2.5 py-1 text-[11px] font-bold uppercase transition text-[#94A3B8] hover:text-white`;
+            toolbar.classList.remove("hidden");
+            toolbar.innerHTML = `
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-[10px] uppercase font-bold text-[#94A3B8]">Store Cards View:</span>
+                    <div class="inline-flex border border-[#263245] bg-[#10141D] p-0.5">
+                        <button type="button" onclick="setLotGlobalViewMode('qualifying')" class="${btnCls(lotGlobalViewMode === "qualifying", "bg-[#00CED1] text-[#10141D]")}">
+                            ✓ At Threshold
+                        </button>
+                        <button type="button" onclick="setLotGlobalViewMode('above')" class="${btnCls(lotGlobalViewMode === "above", "bg-[#F59E0B] text-[#10141D]")}">
+                            ⚠ Over Threshold (${totalAboveOnQualifying})
+                        </button>
+                        <button type="button" onclick="setLotGlobalViewMode('all')" class="${btnCls(lotGlobalViewMode === "all", "bg-[#222B3D] text-white")}">
+                            📦 All Matched
+                        </button>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span class="text-[10px] uppercase font-bold text-[#94A3B8]">Over-Limit Sort:</span>
+                    <button type="button" onclick="setLotAboveSortMode('closest')" class="px-2 py-1 border ${lotAboveSortMode === "closest" ? "border-[#F59E0B] bg-[#F59E0B]/20 text-[#F59E0B] font-bold" : "border-[#263245] text-[#94A3B8] hover:text-white"}">
+                        Closest to Limit
+                    </button>
+                    <button type="button" onclick="setLotAboveSortMode('price')" class="px-2 py-1 border ${lotAboveSortMode === "price" ? "border-[#F59E0B] bg-[#F59E0B]/20 text-[#F59E0B] font-bold" : "border-[#263245] text-[#94A3B8] hover:text-white"}">
+                        Lowest Price
+                    </button>
+                </div>
+            `;
+        } else {
+            toolbar.classList.add("hidden");
+            toolbar.innerHTML = "";
+        }
+    }
+
     if (sellers.length === 0) {
-        container.innerHTML = `
-            <div class="bg-[#1B2230] border border-[#263245] p-8 sm:p-10 text-center font-mono">
+        let emptyHtml = `
+            <div class="bg-[#1B2230] border border-[#263245] p-6 sm:p-8 text-center font-mono">
                 <div class="text-xs text-[#F59E0B] uppercase font-bold tracking-widest">// NO SELLERS REACHED THRESHOLD</div>
                 <h4 class="text-base font-heading font-black text-white uppercase tracking-wider mt-1">
                     0 Sellers Matched ${minCards}+ Cards at Selected Tolerance
                 </h4>
                 <p class="text-xs text-[#94A3B8] max-w-lg mx-auto font-sans mt-2 leading-relaxed">
                     No single TCGplayer store held ${minCards} or more cards at or below your chosen price tolerance.
-                    Try lowering the <strong>Min Cards at Seller</strong> to 3+ or setting <strong>Decent Price Rule</strong> to Flexible (+20%).
+                    Try lowering <strong>Min Cards at Seller</strong> or relaxing <strong>Decent Price Rule</strong>${nearMissSellers.length > 0 ? ", or inspect the near-miss stores below that stocked your watchlist cards above threshold." : "."}
                 </p>
             </div>
         `;
+        if (nearMissSellers.length > 0) {
+            emptyHtml += `
+                <div class="space-y-4 mt-4">
+                    <div class="bg-[#F59E0B]/10 border border-[#F59E0B]/50 px-4 py-2.5 font-mono flex flex-wrap items-center justify-between gap-2">
+                        <span class="text-xs font-bold text-[#F59E0B] uppercase">⚡ Near-Miss Stores (${nearMissSellers.length}) — Matched ${minCards}+ Watchlist Cards Including Over-Threshold Items</span>
+                        <span class="text-[11px] text-[#94A3B8]">Sorted by closest to threshold</span>
+                    </div>
+                    ${nearMissSellers.map((s, idx) => _renderSingleLotSellerCard(s, idx, true)).join("")}
+                </div>
+            `;
+        }
+        container.innerHTML = emptyHtml;
         return;
     }
 
     let html = `<div class="space-y-4">`;
-
     sellers.forEach((seller, idx) => {
-        const directBadge = seller.directSeller ? `<span class="bg-[#00CED1]/20 text-[#00CED1] border border-[#00CED1]/40 text-[10px] px-2 py-0.5 font-bold uppercase tracking-wider">TCG Direct</span>` : "";
-        const goldBadge = seller.goldSeller ? `<span class="bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/40 text-[10px] px-2 py-0.5 font-bold uppercase tracking-wider">★ Gold Star</span>` : "";
-        const anchorHeaderBadge = (seller.totalAnchorCount && seller.totalAnchorCount > 1)
-            ? `<span class="bg-[#00CED1]/15 text-[#00CED1] border border-[#00CED1]/40 text-[10px] px-2 py-0.5 font-bold uppercase tracking-wider">🎯 ${seller.matchedAnchorCount}/${seller.totalAnchorCount} Anchors</span>`
-            : "";
-        
-        let bundleSection = "";
-        if (seller.bundleInfo) {
-            const b = seller.bundleInfo;
-            const bLabel = b.bundleType === "min_threshold" ? "Free Shipping Goal" : "Target Budget Cap";
-            bundleSection = `
-                <div class="mt-3 p-3 bg-[#10B981]/10 border border-[#10B981]/40 font-mono text-xs">
-                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[#10B981] font-bold">
-                        <span>🎯 OPTIMAL BUNDLE RECOMMENDATION (${bLabel}):</span>
-                        <span>${b.count} Cards &bull; Bundle Total: $${seller.subtotal.toFixed(2)} (Cap: $${b.targetAmount.toFixed(2)})</span>
-                    </div>
-                </div>
-            `;
-        }
+        html += _renderSingleLotSellerCard(seller, idx, false);
+    });
+    html += `</div>`;
 
-        const countBadge = seller.bundleInfo ? `
-            <span class="bg-[#10B981] text-[#10141D] text-xs px-2.5 py-1.5 font-bold uppercase tracking-wider flex items-center space-x-1.5 flex-shrink-0" title="Target Bundle: ${seller.qualifyingCount} cards totaling $${seller.subtotal.toFixed(2)}">
-                <span>🎯 ${seller.qualifyingCount} Bundle Cards ($${seller.subtotal.toFixed(2)})</span>
-            </span>
-        ` : `
-            <span class="bg-[#00CED1] text-[#10141D] text-xs px-2.5 py-1.5 font-bold uppercase tracking-wider flex items-center space-x-1.5 flex-shrink-0">
-                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M5 13l4 4L19 7"></path>
-                </svg>
-                <span>${seller.qualifyingCount} Watchlist Cards</span>
-            </span>
-        `;
-
-        let cardsTableRows = "";
-        (seller.cards || []).forEach(card => {
-            const binderBadge = card.inBinder ? `
-                <span class="bg-[#10B981]/20 text-[#10B981] border border-[#10B981]/40 text-[9px] px-1 py-0.2 uppercase font-bold" title="In Binder (${card.binderCount})">
-                    💼 IN BINDER (${card.binderCount})
-                </span>
-            ` : "";
-
-            const tagBadge = card.tag ? `<span class="bg-[#9333EA]/20 text-[#C084FC] border border-[#9333EA]/40 text-[9px] px-1 py-0.2 uppercase font-bold">🏷️ ${escapeHtml(card.tag)}</span>` : "";
-            const anchorBadge = card.isAnchor ? `<span class="bg-[#00CED1]/20 text-[#00CED1] border border-[#00CED1]/50 text-[9px] px-1 py-0.2 uppercase font-bold">🎯 ANCHOR</span>` : "";
-            const exactPrintBadge = card.isSpecificVersion
-                ? `<span class="bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/40 text-[9px] px-1 py-0.2 uppercase font-bold" title="Exact Printing Matched">${escapeHtml((card.setCode || "").toUpperCase())}${card.collectorNumber ? ` #${escapeHtml(card.collectorNumber)}` : ""}</span>`
-                : "";
-            const displayTitle = (card.isSpecificVersion && card.productName) ? card.productName : card.name;
-
-            const baseMktText = card.baseMarketPrice ? `$${card.baseMarketPrice.toFixed(2)}` : "--";
-            const deltaBadge = card.deltaPct !== null ? (
-                card.deltaPct <= 0 
-                ? `<span class="text-[#10B981] text-[10px] font-bold">${card.deltaPct}%</span>`
-                : `<span class="text-[#F59E0B] text-[10px] font-bold">+${card.deltaPct}%</span>`
-            ) : "";
-
-            const fancyNotice = card.isFancyTreatment && card.marketPrice ? `
-                <span class="text-[9px] text-[#F59E0B] block" title="Special treatment (Edition Market: $${card.marketPrice.toFixed(2)})">
-                    ★ Premium Edition (Base: ${baseMktText})
-                </span>
-            ` : "";
-
-            const imgHtml = card.imageUri ? `
-                <img src="${toScryfallThumb(card.imageUri)}" alt="${escapeHtml(displayTitle)}" loading="lazy" decoding="async" class="w-8 h-11 object-cover border border-[#263245] bg-[#10141D] flex-shrink-0 cursor-pointer"
-                    onclick="openCardImageOverlay(this)" data-card-image="${card.imageUri}" data-card-name="${escapeHtml(displayTitle)}">
-            ` : `<div class="w-8 h-11 border border-[#263245] bg-[#10141D] flex items-center justify-center text-[8px] text-[#64748B] flex-shrink-0">NO ART</div>`;
-
-            cardsTableRows += `
-                <tr class="border-b border-[#263245]/60 hover:bg-[#161C28] transition font-mono text-xs">
-                    <td class="p-2 w-10">${imgHtml}</td>
-                    <td class="p-2 min-w-0">
-                        <div class="font-bold text-white truncate" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</div>
-                        <div class="text-[10px] text-[#94A3B8] truncate flex flex-wrap items-center gap-1 mt-0.5">
-                            <span>${escapeHtml(card.setName || "Magic: The Gathering")}</span>
-                            <span class="text-[#00CED1]">&bull; ${escapeHtml(card.condition)}</span>
-                            <span>&bull; ${escapeHtml(card.printing)}</span>
-                            <span class="bg-[#00CED1]/15 text-[#00CED1] border border-[#00CED1]/30 text-[9px] px-1 py-0.2 uppercase font-bold" title="${escapeHtml(card.language || 'English')}">
-                                ${escapeHtml(card.languageAbbreviation || "EN")}
-                            </span>
-                            ${exactPrintBadge}
-                            ${anchorBadge}
-                            ${tagBadge}
-                            ${binderBadge}
-                        </div>
-                        ${fancyNotice}
-                    </td>
-                    <td class="p-2 text-right whitespace-nowrap">
-                        <div class="font-bold text-[#00CED1] text-sm">$${card.price.toFixed(2)}</div>
-                        <div class="text-[10px] text-[#64748B]" title="Compared to cheapest baseline regular version across printings">
-                            Base Mkt: ${baseMktText} ${deltaBadge}
-                        </div>
-                    </td>
-                    <td class="p-2 text-right whitespace-nowrap">
-                        <div class="flex items-center justify-end space-x-1.5">
-                            <a href="${card.storeSearchUrl || card.tcgplayerUrl}" target="_blank" rel="noopener"
-                                class="btn-bridge inline-block px-2 py-1 text-[10px] text-[#00CED1] hover:text-white uppercase font-bold"
-                                title="Search for this card in ${seller.sellerName}'s store">
-                                🔍 In Store
-                            </a>
-                            <a href="${card.tcgplayerUrl}" target="_blank" rel="noopener"
-                                class="btn-crimson inline-block px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider">
-                                Buy &rarr;
-                            </a>
-                        </div>
-                    </td>
-                </tr>
-            `;
-        });
-
-        let otherInStockHtml = "";
-        if (seller.otherInStockCount > 0) {
-            otherInStockHtml = `
-                <div class="mt-3 pt-3 border-t border-[#263245]/60 text-xs font-mono">
-                    <details class="cursor-pointer group">
-                        <summary class="text-[#00CED1] hover:text-white flex items-center justify-between text-[11px] font-bold uppercase">
-                            <span>+ ${seller.otherInStockCount} More In-Stock Watchlist Cards from this Store (Total Stocked: ${seller.allStockedCount} cards, $${seller.allStockedSubtotal ? seller.allStockedSubtotal.toFixed(2) : '--'})</span>
-                            <span class="text-[#64748B] text-[10px] group-open:rotate-180 transition-transform">&darr;</span>
-                        </summary>
-                        <div class="mt-2 space-y-1.5 pl-2 border-l border-[#00CED1]/40">
-                            ${(seller.otherInStockCards || []).map(c => {
-                                const cTitle = (c.isSpecificVersion && c.productName) ? c.productName : c.name;
-                                const cPrintTag = c.isSpecificVersion && c.setCode
-                                    ? ` [${escapeHtml(c.setCode)}${c.collectorNumber ? ` #${escapeHtml(c.collectorNumber)}` : ""}]`
-                                    : "";
-                                return `
-                                <div class="flex items-center justify-between text-[11px] text-[#94A3B8]">
-                                    <span class="truncate">${escapeHtml(cTitle)}${cPrintTag} (${escapeHtml(c.condition)}, ${escapeHtml(c.printing)})</span>
-                                    <div class="flex items-center space-x-2 whitespace-nowrap">
-                                        <span class="text-white font-bold">$${c.price.toFixed(2)}</span>
-                                        <span class="text-[#64748B] text-[10px]">(Base Mkt: $${c.baseMarketPrice ? c.baseMarketPrice.toFixed(2) : '--'})</span>
-                                        <a href="${c.storeSearchUrl || c.tcgplayerUrl}" target="_blank" rel="noopener" class="text-[#00CED1] hover:underline text-[10px]">[In Store]</a>
-                                        <a href="${c.tcgplayerUrl}" target="_blank" rel="noopener" class="text-[#FF3358] hover:underline text-[10px]">[Buy]</a>
-                                    </div>
-                                </div>
-                                `;
-                            }).join("")}
-                            ${seller.allCardsSearchUrl ? `
-                                <div class="pt-2">
-                                    <a href="${seller.allCardsSearchUrl}" target="_blank" rel="noopener" class="text-xs text-[#00CED1] hover:underline font-bold">
-                                        🔍 Search All ${seller.allStockedCount} In-Stock Cards in ${seller.sellerName}'s Store &rarr;
-                                    </a>
-                                </div>
-                            ` : ""}
-                        </div>
-                    </details>
-                </div>
-            `;
-        }
-
-        let aboveToleranceHtml = "";
-        if (seller.aboveToleranceCount > 0) {
-            const aboveCards = seller.aboveToleranceCards || [];
-            aboveToleranceHtml = `
-                <div class="mt-3 pt-3 border-t border-[#263245]/60 text-xs font-mono">
-                    <details class="cursor-pointer group">
-                        <summary class="text-[#94A3B8] hover:text-white flex items-center justify-between text-[11px] uppercase">
-                            <span>+ ${seller.aboveToleranceCount} Other In-Stock Watchlist Cards (Above Selected Tolerance) &mdash; Showing All ${aboveCards.length}</span>
-                            <span class="text-[#64748B] text-[10px] group-open:rotate-180 transition-transform">&darr;</span>
-                        </summary>
-                        <div class="mt-2 space-y-1.5 pl-2 border-l border-[#263245] max-h-80 overflow-y-auto pr-1">
-                            ${aboveCards.map(c => {
-                                const deltaStr = c.deltaPct !== null && c.deltaPct !== undefined
-                                    ? ` <span class="text-[#F59E0B] text-[10px]">(+${c.deltaPct}%)</span>`
-                                    : "";
-                                const anchorPill = c.isAnchor ? `<span class="text-[#00CED1] text-[9px] font-bold mr-1">[ANCHOR]</span>` : "";
-                                const cTitle = (c.isSpecificVersion && c.productName) ? c.productName : c.name;
-                                const cPrintTag = c.isSpecificVersion && c.setCode
-                                    ? ` [${escapeHtml(c.setCode)}${c.collectorNumber ? ` #${escapeHtml(c.collectorNumber)}` : ""}]`
-                                    : "";
-                                return `
-                                <div class="flex items-center justify-between gap-2 text-[11px] text-[#94A3B8]">
-                                    <span class="truncate">${anchorPill}${escapeHtml(cTitle)}${cPrintTag} (${escapeHtml(c.condition)}, ${escapeHtml(c.printing || "Normal")})</span>
-                                    <div class="flex items-center space-x-2 whitespace-nowrap">
-                                        <span class="text-[#F59E0B] font-bold">$${c.price.toFixed(2)}</span>
-                                        <span class="text-[#64748B] text-[10px]">(Base Mkt: $${c.baseMarketPrice ? c.baseMarketPrice.toFixed(2) : '--'}${deltaStr})</span>
-                                        <a href="${c.storeSearchUrl || c.tcgplayerUrl}" target="_blank" rel="noopener" class="text-[#00CED1] hover:underline text-[10px]">[In Store]</a>
-                                        <a href="${c.tcgplayerUrl}" target="_blank" rel="noopener" class="text-[#FF3358] hover:underline text-[10px]">[Buy]</a>
-                                    </div>
-                                </div>
-                                `;
-                            }).join("")}
-                        </div>
-                    </details>
-                </div>
-            `;
-        }
-
+    if (nearMissSellers.length > 0) {
         html += `
-            <div class="bg-[#1B2230] border-2 border-[#263245] hover:border-[#00CED1] transition p-4 sm:p-5 font-mono space-y-3.5" id="seller-lot-${idx}">
-                <!-- Seller Card Header -->
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#263245] pb-3">
-                    <div>
-                        <div class="flex items-center space-x-2">
-                            <span class="text-xs font-mono font-bold text-[#00CED1] uppercase tracking-wider">#${idx + 1} TCGPLAYER STORE</span>
-                            ${directBadge}
-                            ${goldBadge}
-                            ${anchorHeaderBadge}
-                        </div>
-                        <div class="flex flex-wrap items-center gap-2 mt-0.5">
-                            <h4 class="text-base sm:text-lg font-heading font-black text-white uppercase tracking-wider">
-                                ${escapeHtml(seller.sellerName)}
-                            </h4>
-                            ${typeof renderTcgSellerKeyBadge === "function" ? renderTcgSellerKeyBadge(seller.sellerKey, seller.sellerName) : ""}
-                        </div>
-                        <div class="text-xs text-[#94A3B8] mt-0.5 flex flex-wrap items-center gap-2">
-                            <span>★ ${seller.sellerRating}% Rating</span>
-                            <span>&bull;</span>
-                            <span>${seller.sellerSales} Sales</span>
-                            <span>&bull;</span>
-                            <a href="${seller.storeUrl}" target="_blank" rel="noopener" class="text-[#00CED1] hover:underline flex items-center space-x-1 font-bold">
-                                <span>🏪 Open Storefront &rarr;</span>
-                            </a>
-                        </div>
+            <div class="mt-5 border border-[#F59E0B]/40 bg-[#1B2230] p-3 sm:p-4 font-mono">
+                <details class="group">
+                    <summary class="cursor-pointer flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-[#F59E0B] uppercase">
+                        <span>⚡ ${nearMissSellers.length} Additional Near-Miss Store${nearMissSellers.length === 1 ? "" : "s"} Matched ${minCards}+ Watchlist Cards (Some Above Price Threshold)</span>
+                        <span class="text-[11px] text-[#94A3B8] group-open:hidden">▼ Expand Near-Miss Stores</span>
+                        <span class="text-[11px] text-[#94A3B8] hidden group-open:inline">▲ Hide Near-Miss Stores</span>
+                    </summary>
+                    <div class="mt-3 space-y-4">
+                        ${nearMissSellers.map((s, idx) => _renderSingleLotSellerCard(s, idx, true)).join("")}
                     </div>
-
-                    <div class="flex flex-wrap items-center gap-1.5 sm:justify-end">
-                        ${countBadge}
-                        <button type="button" onclick="scoutSellerFromLotFinder(${idx})"
-                            class="btn-bridge text-xs px-2.5 py-1.5 bg-[#10B981]/20 text-[#10B981] hover:bg-[#10B981] hover:text-[#10141D] border border-[#10B981]/50 flex items-center space-x-1 font-bold uppercase tracking-wider transition"
-                            title="Run Seller Scout on ${escapeHtml(seller.sellerName)} without copying the URL">
-                            <span>🎯 Scout Store</span>
-                        </button>
-                        <button onclick="openTcgMassEntry(${idx})" class="btn-bridge text-xs px-3 py-1.5 bg-[#10B981]/20 text-[#10B981] hover:bg-[#10B981] hover:text-[#10141D] flex items-center space-x-1.5 font-bold uppercase tracking-wider transition border border-[#10B981]/40"
-                            title="Copy all ${seller.qualifyingCount} cards to clipboard and open TCGplayer Mass Entry tool to cart them together">
-                            <span>🛒 Cart Lot (Mass Entry)</span>
-                        </button>
-                        <a href="${seller.storeUrl}" target="_blank" rel="noopener"
-                            class="btn-bridge text-xs px-2.5 py-1.5 text-[#00CED1] hover:text-white flex items-center space-x-1 font-bold"
-                            title="Browse ${seller.sellerName}'s live catalog on TCGplayer">
-                            <span>🏪 Storefront</span>
-                        </a>
-                        <button onclick="copySellerLotList(${idx})" class="btn-bridge text-xs px-2.5 py-1.5 text-[#94A3B8] hover:text-white" title="Copy Card List to Clipboard">
-                            📋 Copy List
-                        </button>
-                    </div>
-                </div>
-
-                <!-- Financial Telemetry Breakdown -->
-                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-[#10141D] p-3 border border-[#263245] text-xs">
-                    <div>
-                        <div class="text-[#94A3B8] text-[10px] uppercase">${seller.bundleInfo ? 'Bundle Subtotal' : 'Cards Subtotal'}</div>
-                        <div class="text-sm sm:text-base font-bold text-white mt-0.5">$${seller.subtotal.toFixed(2)}</div>
-                    </div>
-                    <div>
-                        <div class="text-[#94A3B8] text-[10px] uppercase">Est. Shipping</div>
-                        <div class="text-sm sm:text-base font-bold ${seller.estShipping === 0 ? 'text-[#10B981]' : 'text-white'} mt-0.5">
-                            ${seller.estShipping === 0 ? 'FREE / DIRECT' : '$' + seller.estShipping.toFixed(2)}
-                        </div>
-                    </div>
-                    <div>
-                        <div class="text-[#94A3B8] text-[10px] uppercase">${seller.bundleInfo ? 'Bundle Landed Total' : 'Landed Total'}</div>
-                        <div class="text-sm sm:text-base font-bold text-[#00CED1] mt-0.5">$${seller.landedTotal.toFixed(2)}</div>
-                    </div>
-                    <div>
-                        <div class="text-[#94A3B8] text-[10px] uppercase" title="Savings compared to cheapest baseline regular version market price">Net Savings vs Base</div>
-                        <div class="text-sm sm:text-base font-bold ${seller.netSavings > 0 ? 'text-[#10B981]' : 'text-[#94A3B8]'} mt-0.5">
-                            ${seller.netSavings > 0 ? '+$' + seller.netSavings.toFixed(2) + ' (' + seller.savingsPct + '%)' : '$0.00'}
-                        </div>
-                    </div>
-                </div>
-
-                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11px] bg-[#10141D] px-3 py-1.5 border border-[#263245] text-[#94A3B8] font-mono">
-                    <div class="flex items-center space-x-1.5">
-                        <span class="text-[#00CED1] font-bold">💡 How to Buy:</span>
-                        <span>Use <strong class="text-[#10B981]">🛒 Cart Lot (Mass Entry)</strong> to paste all cards into your cart at once, or use <strong class="text-[#00CED1]">🔍 In Store</strong> next to any card below to view listings in this shop.</span>
-                    </div>
-                </div>
-
-                ${bundleSection}
-
-                <!-- Cards Table -->
-                <div class="border border-[#263245] bg-[#10141D] overflow-x-auto">
-                    <table class="w-full text-left border-collapse">
-                        <thead>
-                            <tr class="border-b border-[#263245] bg-[#161C28] text-[10px] text-[#94A3B8] uppercase font-bold tracking-wider">
-                                <th class="p-2 w-10">Art</th>
-                                <th class="p-2">Card &amp; Printing</th>
-                                <th class="p-2 text-right">Price</th>
-                                <th class="p-2 text-right">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            ${cardsTableRows}
-                        </tbody>
-                    </table>
-                </div>
-
-                ${otherInStockHtml}
-                ${aboveToleranceHtml}
+                </details>
             </div>
         `;
-    });
+    }
 
-    html += `</div>`;
     container.innerHTML = html;
 }
 
-function scoutSellerFromLotFinder(sellerIndex) {
-    const seller = currentSellerLots[sellerIndex];
+function scoutSellerFromLotFinder(sellerRef) {
+    const seller = _getLotSellerByRef(sellerRef);
     if (!seller || !seller.sellerKey) {
         showToast("Seller key unavailable for this lot.", "warning");
         return;
@@ -668,40 +1092,57 @@ function scoutSellerFromLotFinder(sellerIndex) {
     }
 }
 
-function copySellerLotList(sellerIndex) {
-    const seller = currentSellerLots[sellerIndex];
+function copySellerLotList(sellerRef) {
+    const seller = _getLotSellerByRef(sellerRef);
     if (!seller) return;
+
+    const refStr = typeof sellerRef === "number" ? `qual-${sellerRef}` : String(sellerRef);
+    const extraAbove = _getSelectedAboveCardsForSeller(refStr, seller);
+    const allCards = [...(seller.cards || []), ...extraAbove];
+    const sub = allCards.reduce((acc, c) => acc + Number(c.price || 0), 0);
 
     const keyTag = seller.sellerKey ? ` [${seller.sellerKey}]` : "";
     let text = `TCGplayer Seller Lot: ${seller.sellerName}${keyTag}\n`;
-    text += `Cards In Stock: ${seller.qualifyingCount} | Subtotal: $${seller.subtotal.toFixed(2)} | Est. Shipping: $${seller.estShipping.toFixed(2)}\n`;
+    text += `Cards In Stock: ${allCards.length} | Subtotal: $${sub.toFixed(2)} | Est. Shipping: $${Number(seller.estShipping || 0).toFixed(2)}\n`;
     text += `--------------------------------------------------\n`;
 
-    (seller.cards || []).forEach(c => {
-        text += `1x ${c.name} (${c.condition}, ${c.printing}) - $${c.price.toFixed(2)}\n`;
+    allCards.forEach(c => {
+        text += `1x ${c.name} (${c.condition}, ${c.printing}) - $${Number(c.price).toFixed(2)}\n`;
     });
 
     navigator.clipboard.writeText(text).then(() => {
-        showToast(`Copied ${seller.qualifyingCount} cards from ${seller.sellerName} to clipboard!`, "success");
+        showToast(`Copied ${allCards.length} cards from ${seller.sellerName} to clipboard!`, "success");
     }).catch(err => {
         console.error("Clipboard copy error:", err);
         showToast("Failed to copy card list.", "error");
     });
 }
 
-function openTcgMassEntry(sellerIndex) {
-    const seller = currentSellerLots[sellerIndex];
+function openTcgMassEntry(sellerRef) {
+    const seller = _getLotSellerByRef(sellerRef);
     if (!seller) return;
 
+    const refStr = typeof sellerRef === "number" ? `qual-${sellerRef}` : String(sellerRef);
+    const extraAbove = _getSelectedAboveCardsForSeller(refStr, seller);
+    const allCards = [...(seller.cards || []), ...extraAbove];
+    if (!allCards.length) {
+        showToast("Select at least one card to send to Mass Entry.", "warning");
+        return;
+    }
+
     let lines = [];
-    (seller.cards || []).forEach(c => {
+    const seen = new Set();
+    allCards.forEach(c => {
         const cname = c.cleanName || c.name.split(" // ")[0].trim();
+        const low = cname.toLowerCase();
+        if (seen.has(low)) return;
+        seen.add(low);
         lines.push(`1 ${cname}`);
     });
     const text = lines.join("\n");
 
     navigator.clipboard.writeText(text).then(() => {
-        showToast(`Copied ${seller.qualifyingCount} cards in Mass Entry format! Opening TCGplayer Mass Entry...`, "success");
+        showToast(`Copied ${lines.length} cards in Mass Entry format! Opening TCGplayer Mass Entry...`, "success");
         window.open("https://www.tcgplayer.com/massentry", "_blank", "noopener,noreferrer");
     }).catch(err => {
         console.error("Clipboard error:", err);

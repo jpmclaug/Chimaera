@@ -1561,7 +1561,7 @@ async function scanTcgOrdersFromGmail() {
     const resultsContainer = document.getElementById("tcg-results-container");
     const previewBox = document.getElementById("tcg-gmail-preview-box");
     const telemetryBox = document.getElementById("tcg-gmail-telemetry");
-    const daysBack = daysSelect ? parseInt(daysSelect.value, 10) || 30 : 30;
+    const daysBack = daysSelect ? parseInt(daysSelect.value, 10) || 7 : 7;
 
     if (btn) btn.disabled = true;
     if (progressBox) progressBox.classList.remove("hidden");

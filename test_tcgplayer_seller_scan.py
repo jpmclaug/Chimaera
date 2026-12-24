@@ -919,3 +919,110 @@ def test_flask_mcp_and_ui_for_staples_creature_type_and_lot_handoff(app_client):
         assert mcp_payload["summary"]["creatureTypePicksCount"] == 1
         assert mcp_payload["commanderStaples"][0]["cleanName"] == "Arcane Signet"
         assert mcp_payload["creatureTypePicks"][0]["cleanName"] == "Scourge of Valkas"
+
+
+def test_seller_scout_owned_filtering_all_buckets_combined_carts_and_ui(scanner, app_client):
+    watchlist = [
+        _DummyWatchlistItem(1, "Rhystic Study", target_price=40.0, market_price=45.0),
+        _DummyWatchlistItem(2, "Mystic Remora", target_price=10.0, market_price=12.0),
+        _DummyWatchlistItem(3, "Foundations Play Booster Box", target_price=115.0, market_price=125.0, tcgplayer_product_id=8001),
+    ]
+    watchlist[0].in_binder = True
+    watchlist[0].binder_count = 1
+    owned_map = {
+        "rhystic study": 1,
+        "sol ring": 3,
+    }
+    card_products = [
+        _make_tcg_product(11, "Rhystic Study", market_price=45.0, price=38.0),
+        _make_tcg_product(12, "Mystic Remora", market_price=12.0, price=9.50),
+        _make_tcg_product(13, "Sol Ring", market_price=1.50, price=1.20),
+        _make_tcg_product(14, "Arcane Signet", market_price=0.80, price=0.60),
+    ]
+
+    def fake_post(url, payload, timeout=12.0):
+        term = payload["filters"]["term"]
+        if term.get("productName"):
+            wanted = set(term["productName"])
+            hits = [p for p in card_products if p["productName"] in wanted]
+            return {"results": [{"totalResults": len(hits), "results": hits}]}
+        if term.get("productTypeName") == ["Cards"]:
+            return {"results": [{"totalResults": len(card_products), "results": card_products}]}
+        return {"results": [{"totalResults": 0, "results": []}]}
+
+    # 1. Default exclude_owned=True keeps owned Watchlist & Staples with inBinder=True and reports ownedInResultsCount
+    with patch.object(scanner, "_post", side_effect=fake_post):
+        res_default = scanner.scan_seller_value(
+            {"sellerKey": "43d828c6", "sellerName": "Test LGS"},
+            watchlist_items=watchlist,
+            owned_map=owned_map,
+            options={
+                "include_watchlist": True,
+                "include_deck_upgrades": False,
+                "include_commander_staples": True,
+                "include_value": False,
+                "include_sealed": False,
+                "exclude_owned": True,
+                "use_cache": False,
+            },
+        )
+    assert res_default["summary"]["ownedInResultsCount"] == 2
+    assert {c["cleanName"] for c in res_default["watchlistHits"]} == {"Rhystic Study", "Mystic Remora"}
+    assert "Sol Ring" in {c["cleanName"] for c in res_default["commanderStaples"]}
+
+    # 2. Strict exclude_owned_all=True strips owned Watchlist & Staples server-side too
+    with patch.object(scanner, "_post", side_effect=fake_post):
+        res_strict = scanner.scan_seller_value(
+            {"sellerKey": "43d828c6", "sellerName": "Test LGS"},
+            watchlist_items=watchlist,
+            owned_map=owned_map,
+            options={
+                "include_watchlist": True,
+                "include_deck_upgrades": False,
+                "include_commander_staples": True,
+                "include_value": False,
+                "include_sealed": False,
+                "exclude_owned": True,
+                "exclude_owned_all": True,
+                "use_cache": False,
+            },
+        )
+    assert res_strict["summary"]["ownedInResultsCount"] == 0
+    assert [c["cleanName"] for c in res_strict["watchlistHits"]] == ["Mystic Remora"]
+    assert [c["cleanName"] for c in res_strict["commanderStaples"]] == ["Arcane Signet"]
+    assert res_strict["summary"]["ownedExcludedCount"] == 2
+
+    # 3. Combined Carts exclude_owned=True skips owned watchlist singles
+    sealed_listings = [{"sellerKey": "43d828c6", "sellerName": "Test LGS", "price": 109.0, "shippingPrice": 0.0}]
+    sealed_prod = _make_tcg_product(
+        8001, "Foundations Play Booster Box", market_price=125.0, price=109.0,
+        condition="Unopened", product_type="Booster Box", sealed=True,
+    )
+    with patch.object(scanner.sealed_provider, "get_product_live_listings", return_value=sealed_listings), \
+         patch.object(scanner.lot_provider, "_discover_sellers_for_watchlist", return_value=[]), \
+         patch.object(scanner.lot_provider, "_query_seller_watchlist_inventory", return_value=card_products[:2]), \
+         patch.object(scanner, "_post", return_value={"results": [{"totalResults": 1, "results": [sealed_prod]}]}):
+        comb = scanner.find_combined_carts(watchlist, options={"exclude_owned": True})
+    assert comb["ownedSinglesExcludedCount"] == 1
+    assert comb["excludeOwned"] is True
+    assert comb["totalCartsFound"] == 1
+    assert [c["name"] for c in comb["carts"][0]["singleItems"]] == ["Mystic Remora"]
+
+    # 4. SSR & JS controls for instant owned filtering
+    client, _, _, _, _ = app_client
+    html = client.get("/deals").get_data(as_text=True)
+    assert 'id="scout-results-filter-bar"' in html
+    assert 'id="btn-scout-filter-unowned"' in html
+    assert 'id="btn-scout-filter-all"' in html
+    assert 'id="combined-exclude-owned"' in html
+    assert 'id="combined-results-filter-bar"' in html
+    parser = _DivBalanceParser("deals-seller-scout-container")
+    parser.feed(html)
+    assert parser.found and parser.closed_cleanly
+
+    with open("static/js/seller_scout.js", "r", encoding="utf-8") as fh:
+        scout_js = fh.read()
+    assert "setScoutHideOwned" in scout_js
+    assert "onScoutExcludeOwnedFormChange" in scout_js
+    assert "setCombinedHideOwned" in scout_js
+

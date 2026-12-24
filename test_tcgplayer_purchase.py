@@ -1122,6 +1122,7 @@ class TestTCGPlayerPurchaseReconciliation(unittest.TestCase):
         self.assertEqual(page_res.status_code, 200)
         self.assertIn(b"TCGplayer Orders &amp; Shipments", page_res.data)
         self.assertIn(b"orders.js", page_res.data)
+        self.assertIn(b'<option value="7" selected>Last 7 Days</option>', page_res.data)
 
         # Verify /api/watchlist/tcgplayer-email/settings accepts both app_password and legacy password
         s_res = self.client.post(
@@ -1131,6 +1132,17 @@ class TestTCGPlayerPurchaseReconciliation(unittest.TestCase):
         )
         self.assertEqual(s_res.status_code, 200)
         self.assertTrue(s_res.get_json()["configured"])
+
+        # Verify Gmail email fetch defaults to 7 days when days_back is omitted
+        from unittest.mock import patch
+        with patch("tcgplayer_parser.TCGPlayerEmailFetcher.fetch_recent_orders", return_value={"orders": [], "manifest_text": "", "total_cards_quantity": 0}) as mock_fetch:
+            fetch_res = self.client.post(
+                "/api/watchlist/tcgplayer-email/fetch",
+                data=json.dumps({}),
+                content_type="application/json",
+            )
+            self.assertEqual(fetch_res.status_code, 200)
+            self.assertEqual(mock_fetch.call_args.kwargs["days_back"], 7)
 
 
 if __name__ == "__main__":

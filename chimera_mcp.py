@@ -927,8 +927,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 },
                 "days_back": {
                     "type": "integer",
-                    "description": "Number of days back to search Gmail when action='fetch_gmail' (default 30).",
-                    "default": 30,
+                    "description": "Number of days back to search Gmail when action='fetch_gmail' (default 7).",
+                    "default": 7,
                 },
             },
             "required": [],
@@ -1013,8 +1013,13 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 },
                 "exclude_owned": {
                     "type": "boolean",
-                    "description": "Exclude already-owned cards from deck upgrades and pure value picks (default true).",
+                    "description": "Exclude already-owned cards from deck upgrades, creature type, and pure value picks (default true).",
                     "default": True,
+                },
+                "exclude_owned_all": {
+                    "type": "boolean",
+                    "description": "Strictly exclude already-owned cards from ALL buckets including Watchlist Hits and Commander Staples (default false).",
+                    "default": False,
                 },
                 "save_seller": {
                     "type": "boolean",
@@ -1068,6 +1073,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Optional watchlist tag filter (default 'all').",
                     "default": "all",
+                },
+                "exclude_owned": {
+                    "type": "boolean",
+                    "description": "Exclude watchlist singles already owned in the user's binder/inventory (default false).",
+                    "default": False,
                 },
                 "max_sellers": {
                     "type": "integer",
@@ -4159,7 +4169,7 @@ def _execute_manage_tcgplayer_orders(user: User, args: dict[str, Any]) -> dict[s
         app_pw = (SystemSetting.get_val(f"gmail_imap_app_password_{user.id}") or SystemSetting.get_val("gmail_imap_app_password") or "").strip()
         if not email_addr or not app_pw:
             return {"error": "Gmail IMAP credentials are not configured in Settings."}
-        days_back = int(args.get("days_back") or 30)
+        days_back = int(args.get("days_back") or 7)
         fetcher = TCGPlayerEmailFetcher(email_address=email_addr, app_password=app_pw)
         fetch_res = fetcher.fetch_recent_orders(days_back=days_back)
         all_items = fetch_res.get("items") or []
@@ -4374,6 +4384,7 @@ def _execute_scan_tcgplayer_seller(user: User, args: dict[str, Any]) -> dict[str
         "include_commander_staples": bool(args.get("include_commander_staples", False)),
         "creature_type": str(args.get("creature_type") or "").strip()[:40],
         "exclude_owned": bool(args.get("exclude_owned", True)),
+        "exclude_owned_all": bool(args.get("exclude_owned_all", False)),
         "allow_mp": bool(args.get("allow_mp", False)),
         "english_only": bool(args.get("english_only", True)),
         "force_refresh": bool(args.get("force_refresh", False)),
@@ -4462,6 +4473,7 @@ def _execute_find_tcgplayer_combined_carts(user: User, args: dict[str, Any]) -> 
         "tag_filter": str(args.get("tag_filter", "all") or "all").strip(),
         "allow_mp": bool(args.get("allow_mp", False)),
         "english_only": bool(args.get("english_only", True)),
+        "exclude_owned": bool(args.get("exclude_owned", False)),
         "max_sellers": _i(args.get("max_sellers", 20), 20, 1, 40),
     }
 

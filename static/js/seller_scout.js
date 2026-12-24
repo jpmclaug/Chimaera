@@ -8,6 +8,9 @@ let currentSellerScanResult = null;
 let currentCombinedCartsResult = null;
 let scoutItemRegistry = {}; // itemKey -> item object
 let selectedScoutKeys = new Set();
+let scoutHideOwnedInResults = true;
+let scoutResultsSearchQuery = "";
+let combinedHideOwnedInResults = true;
 const scoutBucketCollapsed = {
     watchlist: false,
     deck_upgrade: false,
@@ -311,11 +314,17 @@ async function runSellerValueScan(forceRefresh) {
         }
 
         currentSellerScanResult = data;
+        scoutHideOwnedInResults = Boolean(document.getElementById("scout-exclude-owned")?.checked);
+        scoutResultsSearchQuery = "";
+        const resSearchEl = document.getElementById("scout-results-search");
+        if (resSearchEl) resSearchEl.value = "";
+        const resClearEl = document.getElementById("btn-scout-results-search-clear");
+        if (resClearEl) resClearEl.classList.add("hidden");
         if (Array.isArray(data.savedSellers)) {
             savedTcgSellers = data.savedSellers;
             renderSavedSellerChips();
         }
-        renderSellerValueResults(data);
+        renderSellerValueResults(data, false);
 
         const sum = data.summary || {};
         const dur = data.storeStats ? data.storeStats.durationSeconds : 0;
@@ -381,7 +390,149 @@ function _buildReasonBadgesHtml(item) {
     return badges.join(" ");
 }
 
-function renderSellerValueResults(data) {
+function _isScoutItemOwned(item) {
+    if (!item || item.isSealed) return false;
+    return Boolean(item.inBinder || Number(item.ownedCount || 0) > 0 || Number(item.binderCount || 0) > 0);
+}
+
+function _isScoutItemVisible(item) {
+    if (!item) return false;
+    if (scoutHideOwnedInResults && _isScoutItemOwned(item)) return false;
+    if (scoutResultsSearchQuery) {
+        const q = scoutResultsSearchQuery;
+        const hay = `${item.productName || ""} ${item.cleanName || ""} ${item.setName || ""} ${item.setCode || ""} ${item.fullType || ""} ${item.stapleCategory || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+    }
+    return true;
+}
+
+function _updateScoutOwnedFilterUi(data, hiddenOwnedInResults, totalOwnedInResults) {
+    const filterBar = document.getElementById("scout-results-filter-bar");
+    const btnUnowned = document.getElementById("btn-scout-filter-unowned");
+    const btnAll = document.getElementById("btn-scout-filter-all");
+    const summaryEl = document.getElementById("scout-owned-filter-summary");
+    const rescanBtn = document.getElementById("btn-scout-rescan-with-owned");
+    const kpiState = document.getElementById("kpi-scout-owned-state");
+    const kpiSkipped = document.getElementById("kpi-scout-owned-skipped");
+    const formCb = document.getElementById("scout-exclude-owned");
+
+    const sum = (data && data.summary) || {};
+    const opts = (data && data.options) || {};
+    const serverExcluded = Number(sum.ownedExcludedCount || 0);
+
+    if (filterBar) filterBar.classList.toggle("hidden", !data);
+
+    const activeCls = "px-2.5 py-1 text-[11px] font-bold uppercase transition bg-[#10B981] text-[#10141D]";
+    const inactiveCls = "px-2.5 py-1 text-[11px] font-bold uppercase transition text-[#94A3B8] hover:text-white";
+    if (btnUnowned) {
+        btnUnowned.className = scoutHideOwnedInResults ? activeCls : inactiveCls;
+        btnUnowned.textContent = totalOwnedInResults > 0
+            ? `💼 Hide Owned (${totalOwnedInResults})`
+            : "💼 Hide Owned";
+    }
+    if (btnAll) {
+        btnAll.className = !scoutHideOwnedInResults ? activeCls : inactiveCls;
+    }
+    if (formCb && formCb.checked !== scoutHideOwnedInResults) {
+        formCb.checked = scoutHideOwnedInResults;
+    }
+
+    if (kpiState) {
+        kpiState.textContent = scoutHideOwnedInResults ? "ON" : "OFF";
+        kpiState.className = scoutHideOwnedInResults
+            ? "text-[9px] text-[#10B981] font-bold"
+            : "text-[9px] text-[#F59E0B] font-bold";
+    }
+    if (kpiSkipped) {
+        if (scoutHideOwnedInResults) {
+            const totalFiltered = serverExcluded + hiddenOwnedInResults;
+            if (hiddenOwnedInResults > 0 && serverExcluded > 0) {
+                kpiSkipped.textContent = `${totalFiltered} filtered (${serverExcluded} scan + ${hiddenOwnedInResults} view)`;
+            } else if (hiddenOwnedInResults > 0) {
+                kpiSkipped.textContent = `${hiddenOwnedInResults} owned hidden`;
+            } else {
+                kpiSkipped.textContent = `${serverExcluded} owned excluded`;
+            }
+        } else {
+            kpiSkipped.textContent = serverExcluded > 0
+                ? `Showing view (${serverExcluded} scan-excluded)`
+                : `Showing all (${totalOwnedInResults} owned)`;
+        }
+    }
+
+    if (summaryEl) {
+        if (scoutHideOwnedInResults) {
+            const parts = [];
+            if (hiddenOwnedInResults > 0) parts.push(`Hiding ${hiddenOwnedInResults} owned in results`);
+            if (serverExcluded > 0) parts.push(`${serverExcluded} excluded during scan`);
+            summaryEl.textContent = parts.length ? parts.join(" · ") : "Showing unowned picks only";
+        } else {
+            const parts = [];
+            if (totalOwnedInResults > 0) parts.push(`Showing ${totalOwnedInResults} owned item(s) with OWN badge`);
+            else parts.push("Showing all items");
+            if (opts.exclude_owned && serverExcluded > 0) {
+                parts.push(`${serverExcluded} excluded during scan`);
+            }
+            summaryEl.textContent = parts.join(" · ");
+        }
+    }
+
+    if (rescanBtn) {
+        const showRescan = !scoutHideOwnedInResults && Boolean(opts.exclude_owned) && serverExcluded > 0;
+        rescanBtn.classList.toggle("hidden", !showRescan);
+        if (showRescan) {
+            rescanBtn.textContent = `↻ Load ${serverExcluded} Scan-Excluded Owned`;
+        }
+    }
+}
+
+function setScoutHideOwned(hideOwned) {
+    scoutHideOwnedInResults = Boolean(hideOwned);
+    const formCb = document.getElementById("scout-exclude-owned");
+    if (formCb) formCb.checked = scoutHideOwnedInResults;
+    if (scoutHideOwnedInResults) {
+        Array.from(selectedScoutKeys).forEach((k) => {
+            if (_isScoutItemOwned(scoutItemRegistry[k])) {
+                selectedScoutKeys.delete(k);
+            }
+        });
+    }
+    if (currentSellerScanResult) {
+        renderSellerValueResults(currentSellerScanResult, true);
+    }
+}
+
+function toggleScoutHideOwned() {
+    setScoutHideOwned(!scoutHideOwnedInResults);
+}
+
+function onScoutExcludeOwnedFormChange(checked) {
+    setScoutHideOwned(Boolean(checked));
+}
+
+function rescanScoutIncludingOwned() {
+    const formCb = document.getElementById("scout-exclude-owned");
+    if (formCb) formCb.checked = false;
+    scoutHideOwnedInResults = false;
+    runSellerValueScan(false);
+}
+
+function onScoutResultsSearchInput(val) {
+    scoutResultsSearchQuery = String(val || "").trim().toLowerCase();
+    const clearBtn = document.getElementById("btn-scout-results-search-clear");
+    if (clearBtn) clearBtn.classList.toggle("hidden", !scoutResultsSearchQuery);
+    if (currentSellerScanResult) {
+        renderSellerValueResults(currentSellerScanResult, true);
+    }
+}
+
+function clearScoutResultsSearch() {
+    const el = document.getElementById("scout-results-search");
+    if (el) el.value = "";
+    onScoutResultsSearchInput("");
+}
+
+function renderSellerValueResults(data, preserveSelection) {
     const kpiBar = document.getElementById("scout-value-kpis");
     const banner = document.getElementById("scout-value-store-banner");
     const warningsBox = document.getElementById("scout-value-warnings");
@@ -393,13 +544,87 @@ function renderSellerValueResults(data) {
     const seller = data.seller || {};
 
     const opts = data.options || {};
+    const activeCreatureType = opts.creature_type || "";
+    const buckets = [
+        { key: "watchlist", title: "Watchlist Hits", accent: "#00CED1", items: data.watchlistHits || [], emptyMsg: "No watchlist singles matched at this seller." },
+        { key: "deck_upgrade", title: "Commander Deck Upgrades", accent: "#8B5CF6", items: data.deckUpgrades || [], emptyMsg: "No unowned Commander deck upgrades matched at this seller." },
+        { key: "creature_type", title: activeCreatureType ? `Creature Type: ${activeCreatureType}` : "Creature Type Picks", accent: "#FB923C", items: data.creatureTypePicks || [], emptyMsg: "No matching creatures found at this seller." },
+        { key: "commander_staple", title: "Commander Staples", accent: "#38BDF8", items: data.commanderStaples || [], emptyMsg: "No Commander staples matched at this seller." },
+        { key: "value", title: "Pure Value Picks (Below Market)", accent: "#10B981", items: data.valuePicks || [], emptyMsg: "No cards met your discount & condition filters." },
+        { key: "sealed", title: "Sealed Deals & Watched Boxes", accent: "#F59E0B", items: data.sealedPicks || [], emptyMsg: "No below-market or watched sealed products found at this seller." },
+    ];
+
+    // Build item registry and (on fresh scan) default selection respecting owned filter
+    scoutItemRegistry = {};
+    if (!preserveSelection) {
+        selectedScoutKeys = new Set();
+    }
+
+    const bucketView = buckets.map((b) => {
+        let ownedInBucket = 0;
+        let hiddenByOwned = 0;
+        const visibleItems = [];
+        b.items.forEach((item, idx) => {
+            const itemKey = `${b.key}_${item.productId}_${item.listingId || idx}`;
+            item._scoutKey = itemKey;
+            scoutItemRegistry[itemKey] = item;
+            const isOwned = _isScoutItemOwned(item);
+            if (isOwned) ownedInBucket += 1;
+            if (scoutHideOwnedInResults && isOwned) {
+                hiddenByOwned += 1;
+                selectedScoutKeys.delete(itemKey);
+                return;
+            }
+            if (_isScoutItemVisible(item)) {
+                visibleItems.push(item);
+            }
+        });
+        return {
+            ...b,
+            ownedInBucket,
+            hiddenByOwned,
+            visibleItems,
+        };
+    });
+
+    if (!preserveSelection) {
+        const visByKey = Object.fromEntries(bucketView.map((b) => [b.key, b.visibleItems]));
+        const hasTrackedDefaults = (visByKey.watchlist && visByKey.watchlist.length)
+            || (visByKey.deck_upgrade && visByKey.deck_upgrade.length);
+        const hasTargetedDefaults = (visByKey.creature_type && visByKey.creature_type.length)
+            || (visByKey.commander_staple && visByKey.commander_staple.length);
+        let targetedAutoIdx = 0;
+        let valueAutoIdx = 0;
+
+        bucketView.forEach((b) => {
+            b.visibleItems.forEach((item) => {
+                const itemKey = item._scoutKey;
+                if (b.key === "watchlist" || b.key === "deck_upgrade") {
+                    selectedScoutKeys.add(itemKey);
+                } else if (!hasTrackedDefaults && (b.key === "creature_type" || b.key === "commander_staple") && targetedAutoIdx < 10) {
+                    selectedScoutKeys.add(itemKey);
+                    targetedAutoIdx += 1;
+                } else if (b.key === "sealed" && item.isWatchedSealed) {
+                    selectedScoutKeys.add(itemKey);
+                } else if (!hasTrackedDefaults && !hasTargetedDefaults && b.key === "value" && valueAutoIdx < 10) {
+                    selectedScoutKeys.add(itemKey);
+                    valueAutoIdx += 1;
+                }
+            });
+        });
+    }
+
+    const totalOwnedInResults = bucketView.reduce((acc, b) => acc + b.ownedInBucket, 0);
+    const totalHiddenByOwned = bucketView.reduce((acc, b) => acc + b.hiddenByOwned, 0);
+    const totalVisible = bucketView.reduce((acc, b) => acc + b.visibleItems.length, 0);
+    const visCountByKey = Object.fromEntries(bucketView.map((b) => [b.key, b.visibleItems.length]));
+
     if (kpiBar) {
         kpiBar.classList.remove("hidden");
-        document.getElementById("kpi-scout-watchlist").textContent = String(sum.watchlistCount || 0);
-        document.getElementById("kpi-scout-decks").textContent = String(sum.deckUpgradesCount || 0);
-        document.getElementById("kpi-scout-value").textContent = String(sum.valuePicksCount || 0);
-        document.getElementById("kpi-scout-sealed").textContent = String(sum.sealedPicksCount || 0);
-        document.getElementById("kpi-scout-owned-skipped").textContent = `${sum.ownedExcludedCount || 0} owned excluded`;
+        document.getElementById("kpi-scout-watchlist").textContent = String(visCountByKey.watchlist || 0);
+        document.getElementById("kpi-scout-decks").textContent = String(visCountByKey.deck_upgrade || 0);
+        document.getElementById("kpi-scout-value").textContent = String(visCountByKey.value || 0);
+        document.getElementById("kpi-scout-sealed").textContent = String(visCountByKey.sealed || 0);
         document.getElementById("kpi-scout-duration").textContent = `${stats.durationSeconds || 0}s`;
 
         const staplesCard = document.getElementById("kpi-scout-staples-card");
@@ -407,7 +632,7 @@ function renderSellerValueResults(data) {
         if (staplesCard && staplesEl) {
             const showStaples = Boolean(opts.include_commander_staples || (sum.commanderStaplesCount || 0) > 0);
             staplesCard.classList.toggle("hidden", !showStaples);
-            staplesEl.textContent = String(sum.commanderStaplesCount || 0);
+            staplesEl.textContent = String(visCountByKey.commander_staple || 0);
         }
 
         const creatureCard = document.getElementById("kpi-scout-creature-card");
@@ -418,9 +643,11 @@ function renderSellerValueResults(data) {
             const showCreature = Boolean(ctype || (sum.creatureTypePicksCount || 0) > 0);
             creatureCard.classList.toggle("hidden", !showCreature);
             creatureLabel.textContent = ctype ? `${ctype} Picks` : "Creature Type";
-            creatureEl.textContent = String(sum.creatureTypePicksCount || 0);
+            creatureEl.textContent = String(visCountByKey.creature_type || 0);
         }
     }
+
+    _updateScoutOwnedFilterUi(data, totalHiddenByOwned, totalOwnedInResults);
 
     if (banner) {
         banner.classList.remove("hidden");
@@ -475,63 +702,74 @@ function renderSellerValueResults(data) {
         }
     }
 
-    // Build item registry and default selection
-    scoutItemRegistry = {};
-    selectedScoutKeys = new Set();
-
-    const activeCreatureType = opts.creature_type || "";
-    const buckets = [
-        { key: "watchlist", title: "Watchlist Hits", accent: "#00CED1", items: data.watchlistHits || [], emptyMsg: "No watchlist singles matched at this seller." },
-        { key: "deck_upgrade", title: "Commander Deck Upgrades", accent: "#8B5CF6", items: data.deckUpgrades || [], emptyMsg: "No unowned Commander deck upgrades matched at this seller." },
-        { key: "creature_type", title: activeCreatureType ? `Creature Type: ${activeCreatureType}` : "Creature Type Picks", accent: "#FB923C", items: data.creatureTypePicks || [], emptyMsg: "No matching creatures found at this seller." },
-        { key: "commander_staple", title: "Commander Staples", accent: "#38BDF8", items: data.commanderStaples || [], emptyMsg: "No Commander staples matched at this seller." },
-        { key: "value", title: "Pure Value Picks (Below Market)", accent: "#10B981", items: data.valuePicks || [], emptyMsg: "No cards met your discount & condition filters." },
-        { key: "sealed", title: "Sealed Deals & Watched Boxes", accent: "#F59E0B", items: data.sealedPicks || [], emptyMsg: "No below-market or watched sealed products found at this seller." },
-    ];
-
-    const hasTrackedDefaults = (data.watchlistHits && data.watchlistHits.length)
-        || (data.deckUpgrades && data.deckUpgrades.length);
-    const hasTargetedDefaults = (data.creatureTypePicks && data.creatureTypePicks.length)
-        || (data.commanderStaples && data.commanderStaples.length);
-    let targetedAutoIdx = 0;
-    let valueAutoIdx = 0;
-
-    buckets.forEach((b) => {
-        b.items.forEach((item, idx) => {
-            const itemKey = `${b.key}_${item.productId}_${item.listingId || idx}`;
-            item._scoutKey = itemKey;
-            scoutItemRegistry[itemKey] = item;
-            if (b.key === "watchlist" || b.key === "deck_upgrade") {
-                selectedScoutKeys.add(itemKey);
-            } else if (!hasTrackedDefaults && (b.key === "creature_type" || b.key === "commander_staple") && targetedAutoIdx < 10) {
-                selectedScoutKeys.add(itemKey);
-                targetedAutoIdx += 1;
-            } else if (b.key === "sealed" && item.isWatchedSealed) {
-                selectedScoutKeys.add(itemKey);
-            } else if (!hasTrackedDefaults && !hasTargetedDefaults && b.key === "value" && valueAutoIdx < 10) {
-                selectedScoutKeys.add(itemKey);
-                valueAutoIdx += 1;
-            }
-        });
-    });
-
     if (!(sum.totalRecommendations > 0)) {
+        const serverExcluded = Number(sum.ownedExcludedCount || 0);
+        const ownedActionHtml = serverExcluded > 0
+            ? `<div class="mt-3"><button type="button" onclick="rescanScoutIncludingOwned()" class="btn-bridge px-3 py-1.5 text-xs text-[#10B981] border-[#10B981]/50 hover:bg-[#10B981] hover:text-[#10141D] font-bold uppercase">Show ${serverExcluded} Owned Match(es)</button></div>`
+            : "";
         container.innerHTML = `
             <div class="bg-[#1B2230] border border-[#263245] p-8 text-center font-mono">
                 <div class="text-xs text-[#F59E0B] uppercase font-bold">// NO MATCHING DEALS AT CURRENT FILTERS</div>
                 <p class="text-xs text-[#94A3B8] font-sans mt-2">
-                    Try lowering Min Discount % (e.g. 5%), lowering Min Market Price, or including Lightly/Moderately Played conditions.
+                    ${serverExcluded > 0 ? `${serverExcluded} matching item(s) at this store are already in your binder and were excluded.` : "Try lowering Min Discount % (e.g. 5%), lowering Min Market Price, or including Lightly/Moderately Played conditions."}
                 </p>
+                ${ownedActionHtml}
             </div>
         `;
         recalculateScoutCartBar();
         return;
     }
 
-    container.innerHTML = buckets.map((b) => {
+    if (totalVisible === 0) {
+        const showOwnedBtn = totalHiddenByOwned > 0
+            ? `<button type="button" onclick="setScoutHideOwned(false)" class="btn-bridge px-3 py-1.5 text-xs text-[#10B981] border-[#10B981]/50 hover:bg-[#10B981] hover:text-[#10141D] font-bold uppercase">Show ${totalHiddenByOwned} Owned Item(s)</button>`
+            : "";
+        const clearSearchBtn = scoutResultsSearchQuery
+            ? `<button type="button" onclick="clearScoutResultsSearch()" class="btn-bridge px-3 py-1.5 text-xs text-[#00CED1] uppercase font-bold">Clear Search</button>`
+            : "";
+        container.innerHTML = `
+            <div class="bg-[#1B2230] border border-[#263245] p-8 text-center font-mono space-y-3">
+                <div class="text-xs text-[#10B981] uppercase font-bold">// ALL MATCHING PICKS FILTERED OUT</div>
+                <p class="text-xs text-[#94A3B8] font-sans">
+                    ${totalHiddenByOwned > 0 ? `${totalHiddenByOwned} item(s) matched at this store are already in your binder and hidden by the Owned filter.` : "No picks match your current search filter."}
+                </p>
+                <div class="flex flex-wrap items-center justify-center gap-2">
+                    ${showOwnedBtn}
+                    ${clearSearchBtn}
+                </div>
+            </div>
+        `;
+        recalculateScoutCartBar();
+        return;
+    }
+
+    container.innerHTML = bucketView.map((b) => {
         if (!b.items.length) return "";
+        if (!b.visibleItems.length) {
+            if (b.hiddenByOwned > 0 && !scoutResultsSearchQuery) {
+                return `
+                    <div class="bg-[#1B2230] border border-[#263245] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 font-mono text-xs">
+                        <div class="flex items-center space-x-2">
+                            <span class="w-2 h-2 inline-block opacity-50" style="background-color: ${b.accent};"></span>
+                            <span class="font-bold uppercase tracking-wider text-[#94A3B8]">${_scoutEsc(b.title)}</span>
+                            <span class="text-[11px] px-1.5 py-0.2 bg-[#10141D] border border-[#263245] text-[#64748B]">0 unowned</span>
+                            <span class="text-[10px] px-1.5 py-0.2 bg-[#334155]/60 text-[#CBD5E1] uppercase">${b.hiddenByOwned} owned hidden</span>
+                        </div>
+                        <button type="button" onclick="setScoutHideOwned(false)" class="text-[11px] text-[#10B981] hover:underline font-bold uppercase">
+                            Show Owned
+                        </button>
+                    </div>
+                `;
+            }
+            return "";
+        }
+
         const collapsed = Boolean(scoutBucketCollapsed[b.key]);
-        const rowsHtml = b.items.map((item) => {
+        const hiddenOwnedBadge = b.hiddenByOwned > 0
+            ? `<span class="text-[10px] px-1.5 py-0.2 bg-[#334155]/70 text-[#CBD5E1] border border-[#475569] uppercase">${b.hiddenByOwned} owned hidden</span>`
+            : "";
+
+        const rowsHtml = b.visibleItems.map((item) => {
             const k = _scoutEsc(item._scoutKey);
             const checked = selectedScoutKeys.has(item._scoutKey) ? "checked" : "";
             const subLine = item.isSealed
@@ -575,10 +813,11 @@ function renderSellerValueResults(data) {
             <div class="bg-[#1B2230] border border-[#263245]">
                 <button type="button" onclick="toggleScoutBucket('${b.key}')"
                     class="w-full px-4 py-2.5 flex items-center justify-between border-b border-[#263245] hover:bg-[#161C28] transition font-mono">
-                    <div class="flex items-center space-x-2">
+                    <div class="flex flex-wrap items-center gap-2">
                         <span class="w-2 h-2 inline-block" style="background-color: ${b.accent};"></span>
                         <span class="text-xs font-bold uppercase tracking-wider text-white">${_scoutEsc(b.title)}</span>
-                        <span class="text-[11px] px-1.5 py-0.2 bg-[#10141D] border border-[#263245] text-[#94A3B8]">${b.items.length}</span>
+                        <span class="text-[11px] px-1.5 py-0.2 bg-[#10141D] border border-[#263245] text-[#94A3B8]">${b.visibleItems.length}</span>
+                        ${hiddenOwnedBadge}
                     </div>
                     <span id="scout-bucket-chevron-${b.key}" class="text-xs text-[#94A3B8]">${collapsed ? "▼ Show" : "▲ Collapse"}</span>
                 </button>
@@ -609,25 +848,28 @@ function toggleScoutItemSelection(itemKey, isChecked) {
 function selectScoutPreset(preset) {
     if (!currentSellerScanResult) return;
     selectedScoutKeys.clear();
+    const visibleOnly = (arr) => (arr || []).filter((it) => _isScoutItemVisible(it));
     if (preset === "recommended") {
-        (currentSellerScanResult.watchlistHits || []).forEach((it) => selectedScoutKeys.add(it._scoutKey));
-        (currentSellerScanResult.deckUpgrades || []).forEach((it) => selectedScoutKeys.add(it._scoutKey));
-        (currentSellerScanResult.sealedPicks || []).filter((it) => it.isWatchedSealed).forEach((it) => selectedScoutKeys.add(it._scoutKey));
+        visibleOnly(currentSellerScanResult.watchlistHits).forEach((it) => selectedScoutKeys.add(it._scoutKey));
+        visibleOnly(currentSellerScanResult.deckUpgrades).forEach((it) => selectedScoutKeys.add(it._scoutKey));
+        visibleOnly(currentSellerScanResult.sealedPicks).filter((it) => it.isWatchedSealed).forEach((it) => selectedScoutKeys.add(it._scoutKey));
         if (!selectedScoutKeys.size) {
             const targeted = [
-                ...(currentSellerScanResult.creatureTypePicks || []),
-                ...(currentSellerScanResult.commanderStaples || []),
+                ...visibleOnly(currentSellerScanResult.creatureTypePicks),
+                ...visibleOnly(currentSellerScanResult.commanderStaples),
             ];
             if (targeted.length) {
                 targeted.slice(0, 10).forEach((it) => selectedScoutKeys.add(it._scoutKey));
             } else {
-                (currentSellerScanResult.valuePicks || []).slice(0, 10).forEach((it) => selectedScoutKeys.add(it._scoutKey));
+                visibleOnly(currentSellerScanResult.valuePicks).slice(0, 10).forEach((it) => selectedScoutKeys.add(it._scoutKey));
             }
         }
     } else if (preset === "top10_value") {
-        (currentSellerScanResult.valuePicks || []).slice(0, 10).forEach((it) => selectedScoutKeys.add(it._scoutKey));
+        visibleOnly(currentSellerScanResult.valuePicks).slice(0, 10).forEach((it) => selectedScoutKeys.add(it._scoutKey));
     } else if (preset === "all") {
-        Object.keys(scoutItemRegistry).forEach((k) => selectedScoutKeys.add(k));
+        Object.keys(scoutItemRegistry).forEach((k) => {
+            if (_isScoutItemVisible(scoutItemRegistry[k])) selectedScoutKeys.add(k);
+        });
     }
     renderSyncCheckboxes();
     recalculateScoutCartBar();
@@ -744,6 +986,7 @@ async function runCombinedCartsScan() {
         tag_filter: document.getElementById("combined-tag-filter")?.value || "all",
         english_only: Boolean(document.getElementById("combined-english-only")?.checked),
         allow_mp: Boolean(document.getElementById("combined-allow-mp")?.checked),
+        exclude_owned: Boolean(document.getElementById("combined-exclude-owned")?.checked),
     };
 
     try {
@@ -759,6 +1002,7 @@ async function runCombinedCartsScan() {
             return;
         }
         currentCombinedCartsResult = data;
+        combinedHideOwnedInResults = Boolean(document.getElementById("combined-exclude-owned")?.checked);
         renderCombinedCartsResults(data);
         if (statusText) {
             statusText.textContent = `Scanned ${data.candidateSellersScanned || 0} candidate sellers in ${data.durationSeconds || 0}s — found ${data.totalCartsFound || 0} combined carts.`;
@@ -774,12 +1018,55 @@ async function runCombinedCartsScan() {
     }
 }
 
+function setCombinedHideOwned(hideOwned) {
+    combinedHideOwnedInResults = Boolean(hideOwned);
+    const cb = document.getElementById("combined-exclude-owned");
+    if (cb) cb.checked = combinedHideOwnedInResults;
+    if (currentCombinedCartsResult) {
+        renderCombinedCartsResults(currentCombinedCartsResult);
+    }
+}
+
+function onCombinedExcludeOwnedFormChange(checked) {
+    setCombinedHideOwned(Boolean(checked));
+}
+
 function renderCombinedCartsResults(data) {
     const kpiBar = document.getElementById("combined-kpis");
+    const filterBar = document.getElementById("combined-results-filter-bar");
     const container = document.getElementById("combined-results-container");
     if (!container) return;
 
     const carts = data.carts || [];
+    const totalOwnedInCarts = carts.reduce(
+        (acc, cart) => acc + (cart.singleItems || []).filter((c) => _isScoutItemOwned(c)).length,
+        0
+    );
+    const scanExcludedOwned = Number(data.ownedSinglesExcludedCount || 0);
+
+    if (filterBar) {
+        filterBar.classList.toggle("hidden", !carts.length && scanExcludedOwned === 0);
+        const btnUnowned = document.getElementById("btn-combined-filter-unowned");
+        const btnAll = document.getElementById("btn-combined-filter-all");
+        const sumEl = document.getElementById("combined-owned-filter-summary");
+        const activeCls = "px-2.5 py-1 text-[11px] font-bold uppercase transition bg-[#10B981] text-[#10141D]";
+        const inactiveCls = "px-2.5 py-1 text-[11px] font-bold uppercase transition text-[#94A3B8] hover:text-white";
+        if (btnUnowned) btnUnowned.className = combinedHideOwnedInResults ? activeCls : inactiveCls;
+        if (btnAll) btnAll.className = !combinedHideOwnedInResults ? activeCls : inactiveCls;
+        if (sumEl) {
+            if (combinedHideOwnedInResults) {
+                const parts = [];
+                if (totalOwnedInCarts > 0) parts.push(`Hiding ${totalOwnedInCarts} owned in carts`);
+                if (scanExcludedOwned > 0) parts.push(`${scanExcludedOwned} owned excluded during scan`);
+                sumEl.textContent = parts.length ? parts.join(" · ") : "Showing unowned singles only";
+            } else {
+                sumEl.textContent = scanExcludedOwned > 0
+                    ? `Showing returned singles (${scanExcludedOwned} excluded during scan — re-scan to include)`
+                    : `Showing all singles (${totalOwnedInCarts} owned badged)`;
+            }
+        }
+    }
+
     if (kpiBar) {
         kpiBar.classList.remove("hidden");
         document.getElementById("kpi-combined-carts-count").textContent = String(carts.length);
@@ -819,19 +1106,38 @@ function renderCombinedCartsResults(data) {
             </tr>
         `).join("");
 
-        const singleRows = (cart.singleItems || []).map((c) => `
-            <tr class="border-t border-[#263245]/60">
-                <td class="py-1.5 pr-2">
-                    <a href="${_scoutEsc(c.tcgplayerUrl)}" target="_blank" rel="noopener noreferrer" class="text-white hover:text-[#00CED1] font-bold">
-                        ${_scoutEsc(c.name)}
-                    </a>
-                    <span class="text-[10px] text-[#64748B] ml-1">${_scoutEsc(c.setName || "")} · ${_scoutEsc(c.condition || "NM")}</span>
-                </td>
-                <td class="py-1.5 px-2 text-right font-mono text-[#10B981] font-bold">${_scoutUsd(c.price)}</td>
-                <td class="py-1.5 px-2 text-right font-mono text-[#94A3B8]">${_scoutUsd(c.marketPrice)}</td>
-                <td class="py-1.5 pl-2 text-right font-mono text-[#94A3B8]">${c.deltaPct != null ? `${Number(c.deltaPct) > 0 ? "+" : ""}${Number(c.deltaPct).toFixed(1)}%` : _scoutEsc(c.priceLabel || "")}</td>
-            </tr>
-        `).join("");
+        const allCartSingles = cart.singleItems || [];
+        const visibleSingles = combinedHideOwnedInResults
+            ? allCartSingles.filter((c) => !_isScoutItemOwned(c))
+            : allCartSingles;
+        const hiddenSinglesCount = allCartSingles.length - visibleSingles.length;
+        const visibleSinglesSub = visibleSingles.reduce((acc, c) => acc + Number(c.price || 0), 0);
+
+        const singleRows = visibleSingles.length
+            ? visibleSingles.map((c) => {
+                const ownBadge = _isScoutItemOwned(c)
+                    ? `<span class="ml-1 px-1 py-0.2 text-[9px] font-bold bg-[#334155] text-[#F1F5F9] uppercase">OWN &times;${Number(c.binderCount || c.ownedCount || 1)}</span>`
+                    : "";
+                return `
+                    <tr class="border-t border-[#263245]/60">
+                        <td class="py-1.5 pr-2">
+                            <a href="${_scoutEsc(c.tcgplayerUrl)}" target="_blank" rel="noopener noreferrer" class="text-white hover:text-[#00CED1] font-bold">
+                                ${_scoutEsc(c.name)}
+                            </a>
+                            ${ownBadge}
+                            <span class="text-[10px] text-[#64748B] ml-1">${_scoutEsc(c.setName || "")} · ${_scoutEsc(c.condition || "NM")}</span>
+                        </td>
+                        <td class="py-1.5 px-2 text-right font-mono text-[#10B981] font-bold">${_scoutUsd(c.price)}</td>
+                        <td class="py-1.5 px-2 text-right font-mono text-[#94A3B8]">${_scoutUsd(c.marketPrice)}</td>
+                        <td class="py-1.5 pl-2 text-right font-mono text-[#94A3B8]">${c.deltaPct != null ? `${Number(c.deltaPct) > 0 ? "+" : ""}${Number(c.deltaPct).toFixed(1)}%` : _scoutEsc(c.priceLabel || "")}</td>
+                    </tr>
+                `;
+            }).join("")
+            : `<tr class="border-t border-[#263245]/60"><td colspan="4" class="py-3 text-center text-[#94A3B8] font-mono text-[11px]">All ${hiddenSinglesCount} matched single(s) are already owned. <button type="button" onclick="setCombinedHideOwned(false)" class="text-[#10B981] underline ml-1">Show</button></td></tr>`;
+
+        const hiddenSinglesPill = hiddenSinglesCount > 0
+            ? `<span class="ml-1.5 px-1.5 py-0.2 text-[9px] bg-[#334155] text-[#CBD5E1] uppercase">${hiddenSinglesCount} owned hidden</span>`
+            : "";
 
         return `
             <div class="bg-[#1B2230] border border-[#263245] p-4 space-y-3">
@@ -843,7 +1149,7 @@ function renderCombinedCartsResults(data) {
                             ${directTag}${goldTag}
                         </div>
                         <div class="text-xs font-mono text-[#94A3B8] mt-0.5">
-                            ${cart.sealedCount} Sealed + ${cart.singlesCount} Singles · Landed <strong class="text-white">${_scoutUsd(cart.landedTotal)}</strong> (Ship ${cart.estShipping > 0 ? _scoutUsd(cart.estShipping) : "FREE"}, Saved ${_scoutUsd(cart.shippingSaved)} ship)
+                            ${cart.sealedCount} Sealed + ${visibleSingles.length} Singles · Landed <strong class="text-white">${_scoutUsd(cart.landedTotal)}</strong> (Ship ${cart.estShipping > 0 ? _scoutUsd(cart.estShipping) : "FREE"}, Saved ${_scoutUsd(cart.shippingSaved)} ship)
                         </div>
                     </div>
                     <div class="flex flex-wrap items-center gap-2">
@@ -867,7 +1173,10 @@ function renderCombinedCartsResults(data) {
                         </table>
                     </div>
                     <div class="bg-[#10141D] border border-[#263245] p-2.5 overflow-x-auto">
-                        <div class="text-[10px] font-mono font-bold text-[#00CED1] uppercase mb-1.5">🃏 Watchlist Singles (${cart.singlesCount} · ${_scoutUsd(cart.singlesSubtotal)})</div>
+                        <div class="text-[10px] font-mono font-bold text-[#00CED1] uppercase mb-1.5 flex items-center flex-wrap">
+                            <span>🃏 Watchlist Singles (${visibleSingles.length} · ${_scoutUsd(visibleSinglesSub)})</span>
+                            ${hiddenSinglesPill}
+                        </div>
                         <table class="w-full text-left border-collapse">
                             <thead><tr class="text-[10px] font-mono text-[#64748B]"><th>Card</th><th class="text-right px-2">Price</th><th class="text-right px-2">Market</th><th class="text-right">Delta</th></tr></thead>
                             <tbody>${singleRows}</tbody>
@@ -882,12 +1191,25 @@ function renderCombinedCartsResults(data) {
 function copyCombinedCartMassEntry(cartIndex) {
     const carts = (currentCombinedCartsResult && currentCombinedCartsResult.carts) || [];
     const cart = carts[cartIndex];
-    if (!cart || !cart.massEntryText) {
-        _scoutToast("No singles in this cart to copy.", "warning");
+    if (!cart) return;
+    const singles = (cart.singleItems || []).filter((c) => !combinedHideOwnedInResults || !_isScoutItemOwned(c));
+    const lines = [];
+    const seen = new Set();
+    singles.forEach((c) => {
+        const cname = (c.cleanName || c.name || "").split(" // ")[0].trim();
+        if (!cname) return;
+        const low = cname.toLowerCase();
+        if (seen.has(low)) return;
+        seen.add(low);
+        lines.push(`1 ${cname}`);
+    });
+    const text = lines.join("\n") || (!combinedHideOwnedInResults ? cart.massEntryText : "");
+    if (!text) {
+        _scoutToast("No visible singles in this cart to copy.", "warning");
         return;
     }
-    navigator.clipboard.writeText(cart.massEntryText).then(() => {
-        _scoutToast(`Copied ${cart.singlesCount} singles for ${cart.sellerName} Mass Entry!`, "success");
+    navigator.clipboard.writeText(text).then(() => {
+        _scoutToast(`Copied ${lines.length || cart.singlesCount} singles for ${cart.sellerName} Mass Entry!`, "success");
     }).catch(() => {
         _scoutToast("Failed to copy Mass Entry list.", "error");
     });

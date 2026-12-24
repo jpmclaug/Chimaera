@@ -651,7 +651,7 @@
         </div>
 
         <!-- Telemetry KPI Summary Cards (Hidden initially until scan runs) -->
-        <div id="lot-telemetry-kpis" class="hidden grid grid-cols-2 md:grid-cols-4 gap-3 font-mono">
+        <div id="lot-telemetry-kpis" class="hidden grid grid-cols-2 md:grid-cols-5 gap-3 font-mono">
             <div class="bg-[#1B2230] border border-[#263245] p-3">
                 <div class="text-[10px] text-[#94A3B8] uppercase">Qualifying Sellers</div>
                 <div class="text-xl font-bold text-[#00CED1]" id="kpi-lot-sellers-count">0</div>
@@ -662,17 +662,25 @@
                 <div class="text-xl font-bold text-[#10B981]" id="kpi-lot-max-cards">0</div>
                 <div class="text-[10px] text-[#64748B] mt-0.5">highest consolidation</div>
             </div>
+            <div class="bg-[#1B2230] border border-[#F59E0B]/40 p-3">
+                <div class="text-[10px] text-[#F59E0B] uppercase">Over-Threshold Matches</div>
+                <div class="text-xl font-bold text-[#F59E0B]" id="kpi-lot-above-count">0</div>
+                <div class="text-[10px] text-[#64748B] mt-0.5" id="kpi-lot-above-sub">extra watchlist items in stock</div>
+            </div>
             <div class="bg-[#1B2230] border border-[#263245] p-3">
                 <div class="text-[10px] text-[#94A3B8] uppercase">Max Bundle Savings</div>
                 <div class="text-xl font-bold text-[#FF3358]" id="kpi-lot-max-savings">$0.00</div>
                 <div class="text-[10px] text-[#64748B] mt-0.5">vs TCG Market baseline</div>
             </div>
-            <div class="bg-[#1B2230] border border-[#263245] p-3">
+            <div class="bg-[#1B2230] border border-[#263245] p-3 col-span-2 md:col-span-1">
                 <div class="text-[10px] text-[#94A3B8] uppercase">Scan Telemetry</div>
                 <div class="text-xl font-bold text-white" id="kpi-lot-duration">0.0s</div>
                 <div class="text-[10px] text-[#64748B] mt-0.5"><span id="kpi-lot-scanned-cards">0</span> cards cross-checked</div>
             </div>
         </div>
+
+        <!-- Lot Results Quick View Bar (Global Above-Threshold Switcher) -->
+        <div id="lot-results-toolbar" class="hidden bg-[#1B2230] border border-[#263245] p-2.5 sm:p-3 font-mono flex flex-col md:flex-row md:items-center justify-between gap-2.5"></div>
 
         <!-- Results Display Container -->
         <div id="lot-results-container" class="space-y-4">
@@ -1338,9 +1346,10 @@
                         <input type="checkbox" id="scout-inc-sealed" checked class="form-checkbox text-[#F59E0B] rounded-none bg-[#161C28] border-[#263245]">
                         <span>Sealed Below Market / Watched</span>
                     </label>
-                    <label class="inline-flex items-center space-x-1.5 text-white font-bold cursor-pointer ml-auto">
-                        <input type="checkbox" id="scout-exclude-owned" checked class="form-checkbox text-[#10B981] rounded-none bg-[#161C28] border-[#263245]">
-                        <span>Exclude Already Owned</span>
+                    <label class="inline-flex items-center space-x-1.5 text-[#10B981] font-bold cursor-pointer ml-auto px-2.5 py-1 bg-[#10B981]/10 border border-[#10B981]/50 hover:border-[#10B981] transition"
+                        title="Hide cards you already own in your binder/collection across all Seller Scout buckets (toggles live results immediately too)">
+                        <input type="checkbox" id="scout-exclude-owned" checked onchange="onScoutExcludeOwnedFormChange(this.checked)" class="form-checkbox text-[#10B981] rounded-none bg-[#161C28] border-[#263245]">
+                        <span>💼 Hide Already Owned</span>
                     </label>
                 </div>
 
@@ -1382,13 +1391,50 @@
                     <div class="text-[10px] text-[#94A3B8] uppercase">Sealed Deals</div>
                     <div class="text-xl font-bold text-[#F59E0B]" id="kpi-scout-sealed">0</div>
                 </div>
-                <div class="bg-[#1B2230] border border-[#263245] p-3">
-                    <div class="text-[10px] text-[#94A3B8] uppercase">Owned Filter</div>
+                <button type="button" id="kpi-scout-owned-card" onclick="toggleScoutHideOwned()"
+                    class="bg-[#1B2230] border border-[#263245] hover:border-[#10B981] p-3 text-left transition cursor-pointer"
+                    title="Click to toggle hiding already-owned items in results">
+                    <div class="text-[10px] text-[#94A3B8] uppercase flex items-center justify-between gap-1">
+                        <span>Owned Filter</span>
+                        <span id="kpi-scout-owned-state" class="text-[9px] text-[#10B981] font-bold">ON</span>
+                    </div>
                     <div class="text-xs font-bold text-white mt-1.5" id="kpi-scout-owned-skipped">0 owned excluded</div>
-                </div>
+                </button>
                 <div class="bg-[#1B2230] border border-[#263245] p-3">
                     <div class="text-[10px] text-[#94A3B8] uppercase">Scan Time</div>
                     <div class="text-xl font-bold text-white" id="kpi-scout-duration">0.0s</div>
+                </div>
+            </div>
+
+            <!-- Live Results Ownership & Quick Filter Bar -->
+            <div id="scout-results-filter-bar" class="hidden bg-[#1B2230] border border-[#263245] p-2.5 sm:p-3 font-mono flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-[10px] uppercase font-bold text-[#94A3B8]">Owned Filter:</span>
+                    <div class="inline-flex border border-[#263245] bg-[#10141D] p-0.5">
+                        <button type="button" id="btn-scout-filter-unowned" onclick="setScoutHideOwned(true)"
+                            class="px-2.5 py-1 text-[11px] font-bold uppercase transition bg-[#10B981] text-[#10141D]">
+                            💼 Hide Owned
+                        </button>
+                        <button type="button" id="btn-scout-filter-all" onclick="setScoutHideOwned(false)"
+                            class="px-2.5 py-1 text-[11px] font-bold uppercase transition text-[#94A3B8] hover:text-white">
+                            Show All
+                        </button>
+                    </div>
+                    <span id="scout-owned-filter-summary" class="text-[11px] text-[#94A3B8]"></span>
+                    <button type="button" id="btn-scout-rescan-with-owned" onclick="rescanScoutIncludingOwned()"
+                        class="hidden btn-bridge px-2 py-1 text-[10px] text-[#00CED1] border-[#00CED1]/40 hover:border-[#00CED1] uppercase font-bold"
+                        title="Re-run using cached store inventory to include owned Deck Upgrades, Creature Type, and Value Picks that were excluded during the scan">
+                        ↻ Load Scan-Excluded Owned
+                    </button>
+                </div>
+                <div class="flex items-center gap-1.5 w-full md:w-64">
+                    <input type="text" id="scout-results-search" oninput="onScoutResultsSearchInput(this.value)"
+                        placeholder="Filter picks by name or set..."
+                        autocorrect="off" autocapitalize="off" spellcheck="false"
+                        class="flex-1 min-w-0 bg-[#10141D] border border-[#263245] px-2.5 py-1.5 text-xs text-white placeholder-[#64748B] focus:border-[#10B981]">
+                    <button type="button" id="btn-scout-results-search-clear" onclick="clearScoutResultsSearch()"
+                        class="hidden px-2 py-1.5 bg-[#10141D] border border-[#263245] text-xs text-[#94A3B8] hover:text-white"
+                        title="Clear filter">&times;</button>
                 </div>
             </div>
 
@@ -1487,6 +1533,11 @@
                             <input type="checkbox" id="combined-allow-mp" class="form-checkbox text-[#10B981] rounded-none bg-[#161C28] border-[#263245]">
                             <span>Allow MP</span>
                         </label>
+                        <label class="inline-flex items-center space-x-1.5 text-[#10B981] font-bold cursor-pointer px-2 py-0.5 bg-[#10B981]/10 border border-[#10B981]/40"
+                            title="Skip watchlist singles already owned in your binder/inventory">
+                            <input type="checkbox" id="combined-exclude-owned" checked onchange="onCombinedExcludeOwnedFormChange(this.checked)" class="form-checkbox text-[#10B981] rounded-none bg-[#161C28] border-[#263245]">
+                            <span>💼 Hide Owned Singles</span>
+                        </label>
                         <span id="combined-status-text" class="text-[#64748B]">Ready to match sellers holding both sealed products and watchlist singles.</span>
                     </div>
 
@@ -1517,6 +1568,23 @@
                 <div class="bg-[#1B2230] border border-[#263245] p-3">
                     <div class="text-[10px] text-[#94A3B8] uppercase">Scan Duration</div>
                     <div class="text-xl font-bold text-white" id="kpi-combined-duration">0.0s</div>
+                </div>
+            </div>
+
+            <div id="combined-results-filter-bar" class="hidden bg-[#1B2230] border border-[#263245] p-2.5 font-mono flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-[10px] uppercase font-bold text-[#94A3B8]">Owned Singles:</span>
+                    <div class="inline-flex border border-[#263245] bg-[#10141D] p-0.5">
+                        <button type="button" id="btn-combined-filter-unowned" onclick="setCombinedHideOwned(true)"
+                            class="px-2.5 py-1 text-[11px] font-bold uppercase transition bg-[#10B981] text-[#10141D]">
+                            💼 Hide Owned
+                        </button>
+                        <button type="button" id="btn-combined-filter-all" onclick="setCombinedHideOwned(false)"
+                            class="px-2.5 py-1 text-[11px] font-bold uppercase transition text-[#94A3B8] hover:text-white">
+                            Show All
+                        </button>
+                    </div>
+                    <span id="combined-owned-filter-summary" class="text-[11px] text-[#94A3B8]"></span>
                 </div>
             </div>
 

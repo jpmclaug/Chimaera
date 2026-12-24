@@ -398,6 +398,40 @@ class TCGplayerLotProvider:
                 time.sleep(0.5)
         return None
 
+    @staticmethod
+    def _compute_threshold_price(
+        market_price: Optional[float],
+        target_price: Optional[float],
+        tolerance_mode: str = "decent_10",
+        baseline_cheapest_market: Optional[float] = None,
+    ) -> Optional[float]:
+        """Returns the maximum listing price that would qualify under tolerance_mode."""
+        effective_market = market_price
+        if baseline_cheapest_market and baseline_cheapest_market > 0:
+            if effective_market and effective_market > 0:
+                if effective_market > baseline_cheapest_market * 1.5:
+                    effective_market = baseline_cheapest_market
+            else:
+                effective_market = baseline_cheapest_market
+
+        t_cap = round(float(target_price), 2) if (target_price and target_price > 0) else None
+        if tolerance_mode == "target_only":
+            return t_cap
+
+        m_cap = None
+        if effective_market and effective_market > 0:
+            if tolerance_mode == "great_minus_10":
+                m_cap = round(effective_market * 0.90, 2)
+            elif tolerance_mode == "market_0":
+                m_cap = round(effective_market, 2)
+            elif tolerance_mode == "flex_20":
+                m_cap = round(effective_market * 1.20, 2)
+            else:
+                m_cap = round(effective_market * 1.10, 2)
+
+        caps = [c for c in (t_cap, m_cap) if c is not None and c > 0]
+        return max(caps) if caps else None
+
     def evaluate_listing_decent_price(
         self,
         listing_price: float,
@@ -1270,8 +1304,17 @@ class TCGplayerLotProvider:
 
         # Step 2: Concurrently query all watchlist cards for candidate sellers
         qualifying_sellers = []
+        near_miss_sellers = []
 
-        def process_seller(seller_info: dict) -> Optional[dict]:
+        def _above_sort_key(c: Dict[str, Any]) -> Tuple[int, float, float, float]:
+            over_pct = c.get("overThresholdPct")
+            delta_pct = c.get("deltaPct")
+            over_amt = c.get("overThresholdAmt")
+            pct_rank = over_pct if over_pct is not None else (delta_pct if delta_pct is not None else 999999.0)
+            amt_rank = over_amt if over_amt is not None else c["price"]
+            return (0 if c.get("isAnchor") else 1, pct_rank, amt_rank, c["price"])
+
+        def process_seller(seller_info: dict) -> Optional[Tuple[str, dict]]:
             s_key = seller_info.get("sellerKey")
             if not s_key:
                 return None
@@ -1401,6 +1444,22 @@ class TCGplayerLotProvider:
                             tolerance_mode=price_tolerance_mode,
                             baseline_cheapest_market=eval_baseline,
                         )
+                        threshold_price = self._compute_threshold_price(
+                            market_price=eval_market,
+                            target_price=t_price,
+                            tolerance_mode=price_tolerance_mode,
+                            baseline_cheapest_market=eval_baseline,
+                        )
+                        over_threshold_amt = (
+                            round(price - threshold_price, 2)
+                            if (not qualifies and threshold_price is not None and price > threshold_price)
+                            else None
+                        )
+                        over_threshold_pct = (
+                            round(((price - threshold_price) / threshold_price) * 100.0, 1)
+                            if (not qualifies and threshold_price is not None and threshold_price > 0 and price > threshold_price)
+                            else None
+                        )
 
                         # Identify if this specific printing is an expensive special treatment
                         is_fancy = False if is_specific else bool(
@@ -1428,6 +1487,9 @@ class TCGplayerLotProvider:
                             "baseMarketPrice": entry_base_market,
                             "isFancyTreatment": is_fancy,
                             "targetPrice": t_price,
+                            "thresholdPrice": threshold_price,
+                            "overThresholdAmt": over_threshold_amt,
+                            "overThresholdPct": over_threshold_pct,
                             "condition": cond,
                             "language": lang,
                             "languageAbbreviation": lang_abbr,
@@ -1459,6 +1521,103 @@ class TCGplayerLotProvider:
                 elif candidate_above_tolerance:
                     above_tolerance_cards.append(min(candidate_above_tolerance, key=lambda c: c["price"]))
 
+            # Sort qualifying cards (anchors first, price asc) and above-tolerance cards (anchors first, closest to threshold)
+            qualifying_cards.sort(key=lambda c: (0 if c.get("isAnchor") else 1, c["price"]))
+            above_tolerance_cards.sort(key=_above_sort_key)
+
+            def _build_seller_payload(
+                disp_cards: List[Dict[str, Any]],
+                other_cards: List[Dict[str, Any]],
+                b_info: Optional[Dict[str, Any]],
+                m_anchor_count: int,
+                is_near_miss: bool = False,
+                miss_reason: Optional[str] = None,
+            ) -> Dict[str, Any]:
+                sub = sum(c["price"] for c in disp_cards)
+                tot_mkt = sum(c["baseMarketPrice"] for c in disp_cards if c.get("baseMarketPrice"))
+                net_sav = round(tot_mkt - sub, 2) if tot_mkt > 0 else 0.0
+                sav_pct = round((net_sav / tot_mkt) * 100.0, 1) if tot_mkt > 0 and net_sav > 0 else 0.0
+
+                est_ship = min(shipping_estimates) if shipping_estimates else 0.0
+                if est_ship >= 15.0:
+                    est_ship = 0.0 if seller_info.get("directSeller") else 4.99
+
+                st_url = f"https://www.tcgplayer.com/search/magic/product?seller={s_key}&view=grid"
+                search_cards = disp_cards if disp_cards else above_tolerance_cards
+                s_params = [("seller", s_key), ("view", "grid")]
+                for c in search_cards:
+                    clean_cname = c.get("cleanName") or c["name"].split(" // ")[0].strip()
+                    s_params.append(("productName", clean_cname))
+                multi_url = "https://www.tcgplayer.com/search/magic/product?" + urllib.parse.urlencode(s_params)
+
+                all_s_url = None
+                if other_cards:
+                    a_params = [("seller", s_key), ("view", "grid")]
+                    for c in qualifying_cards:
+                        clean_cname = c.get("cleanName") or c["name"].split(" // ")[0].strip()
+                        a_params.append(("productName", clean_cname))
+                    all_s_url = "https://www.tcgplayer.com/search/magic/product?" + urllib.parse.urlencode(a_params)
+
+                above_sub = round(sum(c["price"] for c in above_tolerance_cards), 2)
+                payload_out = {
+                    "sellerKey": s_key,
+                    "sellerName": seller_info.get("sellerName", "TCGplayer Seller"),
+                    "sellerRating": seller_info.get("sellerRating", 100.0),
+                    "sellerSales": seller_info.get("sellerSales", "1000+"),
+                    "directSeller": seller_info.get("directSeller", False),
+                    "goldSeller": seller_info.get("goldSeller", False),
+                    "storeUrl": st_url,
+                    "multiCardSearchUrl": multi_url,
+                    "allCardsSearchUrl": all_s_url,
+                    "qualifyingCount": len(disp_cards),
+                    "subtotal": round(sub, 2),
+                    "estShipping": round(est_ship, 2),
+                    "landedTotal": round(sub + est_ship, 2),
+                    "totalMarket": round(tot_mkt, 2),
+                    "netSavings": net_sav,
+                    "savingsPct": sav_pct,
+                    "cards": disp_cards,
+                    "otherInStockCount": len(other_cards),
+                    "otherInStockCards": other_cards,
+                    "allStockedCount": len(qualifying_cards),
+                    "allStockedSubtotal": round(sum(c["price"] for c in qualifying_cards), 2),
+                    "aboveToleranceCount": len(above_tolerance_cards),
+                    "aboveToleranceSubtotal": above_sub,
+                    "aboveToleranceCards": above_tolerance_cards,
+                    "totalWatchlistMatchedCount": len(qualifying_cards) + len(above_tolerance_cards),
+                    "matchedAnchorCount": m_anchor_count,
+                    "totalAnchorCount": len(anchor_items) if mode == "anchor_card" else 0,
+                    "bundleInfo": b_info,
+                }
+                if is_near_miss:
+                    payload_out["isNearMiss"] = True
+                    payload_out["missReason"] = miss_reason or "Matched watchlist cards above selected price threshold"
+                return payload_out
+
+            def _try_near_miss(reason_text: str) -> Optional[Tuple[str, dict]]:
+                total_matched = len(qualifying_cards) + len(above_tolerance_cards)
+                if not above_tolerance_cards or total_matched < min_cards:
+                    return None
+                if mode == "anchor_card" and anchor_slot_keys:
+                    all_slots = {c.get("slotKey") for c in (qualifying_cards + above_tolerance_cards) if c.get("slotKey")}
+                    matched_any = anchor_slot_keys & all_slots
+                    if anchor_match_mode == "all":
+                        if not anchor_slot_keys.issubset(all_slots):
+                            return None
+                    elif not matched_any:
+                        return None
+                    nm_anchor_cnt = len(matched_any)
+                else:
+                    nm_anchor_cnt = 0
+                return ("near_miss", _build_seller_payload(
+                    qualifying_cards,
+                    [],
+                    None,
+                    nm_anchor_cnt,
+                    is_near_miss=True,
+                    miss_reason=reason_text,
+                ))
+
             # If anchor card mode, verify anchor cards are present in qualifying cards
             matched_anchor_count = 0
             if mode == "anchor_card" and anchor_slot_keys:
@@ -1467,18 +1626,16 @@ class TCGplayerLotProvider:
                 matched_anchor_count = len(matched_anchors)
                 if anchor_match_mode == "all":
                     if not anchor_slot_keys.issubset(qualifying_slots):
-                        return None
+                        return _try_near_miss("Anchor card(s) stocked above selected price threshold")
                 else:
                     if matched_anchor_count == 0:
-                        return None
+                        return _try_near_miss("Anchor card(s) stocked above selected price threshold")
 
             # Check min_cards threshold
             if len(qualifying_cards) < min_cards:
-                return None
-
-            # Sort qualifying and above-tolerance cards: anchors first, then price ascending
-            qualifying_cards.sort(key=lambda c: (0 if c.get("isAnchor") else 1, c["price"]))
-            above_tolerance_cards.sort(key=lambda c: (0 if c.get("isAnchor") else 1, c["price"]))
+                return _try_near_miss(
+                    f"{len(qualifying_cards)}/{min_cards} at threshold + {len(above_tolerance_cards)} over threshold"
+                )
 
             bundle_info = None
             display_cards = qualifying_cards
@@ -1501,13 +1658,13 @@ class TCGplayerLotProvider:
                 # Validation: Does the optimized bundle satisfy the user's constraints?
                 if len(b_cards) < min_cards:
                     # Seller cannot supply the requested min_cards within the target budget/threshold
-                    return None
+                    return _try_near_miss("Could not fit min cards within target bundle budget")
 
                 if bundle_amount_type == "max_budget" and b_total > target_bundle_amount:
-                    return None
+                    return _try_near_miss("Bundle total exceeds max budget cap")
 
                 if bundle_amount_type == "min_threshold" and b_total < target_bundle_amount:
-                    return None
+                    return _try_near_miss("Qualifying cards below minimum spend goal")
 
                 bundle_info = {
                     "cards": b_cards,
@@ -1522,61 +1679,13 @@ class TCGplayerLotProvider:
                 b_keys = {(c.get("slotKey"), c.get("productId")) for c in b_cards}
                 other_in_stock_cards = [c for c in qualifying_cards if (c.get("slotKey"), c.get("productId")) not in b_keys]
 
-            # Compute financial totals against baseline market price for the displayed bundle/lot
-            subtotal = sum(c["price"] for c in display_cards)
-            total_market = sum(c["baseMarketPrice"] for c in display_cards if c.get("baseMarketPrice"))
-            net_savings = round(total_market - subtotal, 2) if total_market > 0 else 0.0
-            savings_pct = round((net_savings / total_market) * 100.0, 1) if total_market > 0 and net_savings > 0 else 0.0
-
-            # Estimate shipping (use minimum observed shipping for this seller or 0.0 if direct/free)
-            est_shipping = min(shipping_estimates) if shipping_estimates else 0.0
-            if est_shipping >= 15.0:  # Cap outlier default values
-                est_shipping = 0.0 if seller_info.get("directSeller") else 4.99
-
-            # Generate direct TCGplayer store URL and multi-card lot search URL
-            store_url = f"https://www.tcgplayer.com/search/magic/product?seller={s_key}&view=grid"
-            search_params = [("seller", s_key), ("view", "grid")]
-            for c in display_cards:
-                clean_cname = c.get("cleanName") or c["name"].split(" // ")[0].strip()
-                search_params.append(("productName", clean_cname))
-            multi_card_search_url = "https://www.tcgplayer.com/search/magic/product?" + urllib.parse.urlencode(search_params)
-
-            all_search_url = None
-            if other_in_stock_cards:
-                all_params = [("seller", s_key), ("view", "grid")]
-                for c in qualifying_cards:
-                    clean_cname = c.get("cleanName") or c["name"].split(" // ")[0].strip()
-                    all_params.append(("productName", clean_cname))
-                all_search_url = "https://www.tcgplayer.com/search/magic/product?" + urllib.parse.urlencode(all_params)
-
-            return {
-                "sellerKey": s_key,
-                "sellerName": seller_info.get("sellerName", "TCGplayer Seller"),
-                "sellerRating": seller_info.get("sellerRating", 100.0),
-                "sellerSales": seller_info.get("sellerSales", "1000+"),
-                "directSeller": seller_info.get("directSeller", False),
-                "goldSeller": seller_info.get("goldSeller", False),
-                "storeUrl": store_url,
-                "multiCardSearchUrl": multi_card_search_url,
-                "allCardsSearchUrl": all_search_url,
-                "qualifyingCount": len(display_cards),
-                "subtotal": round(subtotal, 2),
-                "estShipping": round(est_shipping, 2),
-                "landedTotal": round(subtotal + est_shipping, 2),
-                "totalMarket": round(total_market, 2),
-                "netSavings": net_savings,
-                "savingsPct": savings_pct,
-                "cards": display_cards,
-                "otherInStockCount": len(other_in_stock_cards),
-                "otherInStockCards": other_in_stock_cards,
-                "allStockedCount": len(qualifying_cards),
-                "allStockedSubtotal": round(sum(c["price"] for c in qualifying_cards), 2),
-                "aboveToleranceCount": len(above_tolerance_cards),
-                "aboveToleranceCards": above_tolerance_cards,
-                "matchedAnchorCount": matched_anchor_count,
-                "totalAnchorCount": len(anchor_items) if mode == "anchor_card" else 0,
-                "bundleInfo": bundle_info,
-            }
+            return ("qualifying", _build_seller_payload(
+                display_cards,
+                other_in_stock_cards,
+                bundle_info,
+                matched_anchor_count,
+                is_near_miss=False,
+            ))
 
         # Concurrently evaluate candidate sellers (5 worker threads)
         with ThreadPoolExecutor(max_workers=5) as executor:
@@ -1585,7 +1694,11 @@ class TCGplayerLotProvider:
                 try:
                     res = f.result()
                     if res:
-                        qualifying_sellers.append(res)
+                        kind, payload_res = res
+                        if kind == "qualifying":
+                            qualifying_sellers.append(payload_res)
+                        elif kind == "near_miss":
+                            near_miss_sellers.append(payload_res)
                 except Exception as err:
                     logger.debug(f"Error evaluating seller: {err}")
 
@@ -1599,11 +1712,25 @@ class TCGplayerLotProvider:
             reverse=True,
         )
 
+        near_miss_sellers.sort(
+            key=lambda x: (
+                x.get("matchedAnchorCount", 0) if (mode == "anchor_card" and len(anchor_items) > 1) else 0,
+                x["qualifyingCount"],
+                x["totalWatchlistMatchedCount"],
+            ),
+            reverse=True,
+        )
+        near_miss_capped = near_miss_sellers[:10]
+        total_above_matches = sum(s.get("aboveToleranceCount", 0) for s in qualifying_sellers)
+
         elapsed = round(time.time() - start_time, 2)
         return {
             "success": True,
             "sellers": qualifying_sellers,
             "total_sellers_found": len(qualifying_sellers),
+            "near_miss_sellers": near_miss_capped,
+            "total_near_miss_found": len(near_miss_sellers),
+            "total_above_tolerance_matches": total_above_matches,
             "scanned_cards_count": scanned_cards_count,
             "duration_seconds": elapsed,
             "mode": mode,

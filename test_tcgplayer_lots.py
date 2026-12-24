@@ -1358,3 +1358,81 @@ def test_specific_version_in_lots_mode_queries_product_ids_and_preserves_any_ver
     assert cards_by_id[10]["productId"] == 282800
 
 
+def test_above_threshold_metadata_sorting_and_near_miss_sellers(lot_provider):
+    """
+    Verifies:
+    1. Above-threshold cards include thresholdPrice, overThresholdAmt, overThresholdPct
+       and are sorted closest-to-threshold first.
+    2. Stores that stock >= min_cards watchlist cards across qualifying + above-threshold
+       (falling short of min_cards at strict threshold) are returned in near_miss_sellers
+       without polluting qualifying sellers / total_sellers_found.
+    """
+    watchlist = [
+        DummyWatchlistItem(1, "Card A", target_price=2.00, market_price=2.00),
+        DummyWatchlistItem(2, "Card B", target_price=5.00, market_price=5.00),
+        DummyWatchlistItem(3, "Card C", target_price=10.00, market_price=10.00),
+        DummyWatchlistItem(4, "Card D", target_price=4.00, market_price=4.00),
+        DummyWatchlistItem(5, "Card E", target_price=8.00, market_price=8.00),
+    ]
+
+    # Near-miss seller: 3 cards at threshold + 2 cards over threshold (Card D is +50%, Card E is +10% over $8.00 market_0 limit)
+    near_miss_inv = [
+        {"productName": "Card A", "productId": 1, "marketPrice": 2.00, "listings": [{"sellerKey": "near_shop", "price": 1.90, "condition": "Near Mint"}]},
+        {"productName": "Card B", "productId": 2, "marketPrice": 5.00, "listings": [{"sellerKey": "near_shop", "price": 4.80, "condition": "Near Mint"}]},
+        {"productName": "Card C", "productId": 3, "marketPrice": 10.00, "listings": [{"sellerKey": "near_shop", "price": 9.50, "condition": "Near Mint"}]},
+        {"productName": "Card D", "productId": 4, "marketPrice": 4.00, "listings": [{"sellerKey": "near_shop", "price": 6.00, "condition": "Near Mint"}]},
+        {"productName": "Card E", "productId": 5, "marketPrice": 8.00, "listings": [{"sellerKey": "near_shop", "price": 8.80, "condition": "Near Mint"}]},
+    ]
+
+    with patch.object(lot_provider, "_discover_sellers_for_watchlist") as mock_disc, \
+         patch.object(lot_provider, "_query_seller_watchlist_inventory") as mock_inv:
+        mock_disc.return_value = [{"sellerKey": "near_shop", "sellerName": "Almost There Games"}]
+        mock_inv.return_value = near_miss_inv
+
+        res = lot_provider.find_seller_lots(
+            watchlist_items=watchlist,
+            mode="lots",
+            min_cards=5,
+            price_tolerance_mode="market_0",
+        )
+
+    assert res["success"] is True
+    assert res["total_sellers_found"] == 0
+    assert res["sellers"] == []
+    assert res["total_near_miss_found"] == 1
+    assert len(res["near_miss_sellers"]) == 1
+
+    nm = res["near_miss_sellers"][0]
+    assert nm["sellerKey"] == "near_shop"
+    assert nm["isNearMiss"] is True
+    assert nm["qualifyingCount"] == 3
+    assert nm["aboveToleranceCount"] == 2
+    assert nm["totalWatchlistMatchedCount"] == 5
+    assert nm["aboveToleranceSubtotal"] == 14.80
+
+    # Closest-to-threshold first: Card E (+10.0% / +$0.80) before Card D (+50.0% / +$2.00)
+    above = nm["aboveToleranceCards"]
+    assert [c["name"] for c in above] == ["Card E", "Card D"]
+    assert above[0]["thresholdPrice"] == 8.00
+    assert above[0]["overThresholdAmt"] == 0.80
+    assert above[0]["overThresholdPct"] == 10.0
+    assert above[1]["thresholdPrice"] == 4.00
+    assert above[1]["overThresholdAmt"] == 2.00
+    assert above[1]["overThresholdPct"] == 50.0
+
+
+def test_lot_finder_ui_above_threshold_controls():
+    with open("templates/deals.html", "r", encoding="utf-8") as fh:
+        deals_html = fh.read()
+    assert 'id="kpi-lot-above-count"' in deals_html
+    assert 'id="lot-results-toolbar"' in deals_html
+
+    with open("static/js/deals_scanners.js", "r", encoding="utf-8") as fh:
+        js = fh.read()
+    assert "setLotGlobalViewMode" in js
+    assert "setLotSellerViewTab" in js
+    assert "toggleLotAboveCardSelection" in js
+    assert "setLotAboveSortMode" in js
+
+
+

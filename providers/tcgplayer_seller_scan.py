@@ -1383,6 +1383,7 @@ class TCGplayerSellerScanner:
         include_commander_staples = bool(opts.get("include_commander_staples", False))
         creature_type = normalize_creature_type(opts.get("creature_type"))
         exclude_owned = bool(opts.get("exclude_owned", True))
+        exclude_owned_all = bool(opts.get("exclude_owned_all", False))
         english_only = bool(opts.get("english_only", True))
         force_refresh = bool(opts.get("force_refresh", False))
         use_cache = bool(opts.get("use_cache", True))
@@ -1556,7 +1557,7 @@ class TCGplayerSellerScanner:
 
             wl_qualifies = False
             wl_label = ""
-            if matched_wl is not None and cond in allowed_conditions:
+            if matched_wl is not None and cond in allowed_conditions and not (exclude_owned_all and is_owned):
                 w_target = getattr(matched_wl, "target_price", None)
                 baseline_mkt = getattr(matched_wl, "lowest_in_stock_price", None) or getattr(matched_wl, "market_price", None)
                 if not getattr(matched_wl, "is_any_version", True):
@@ -1600,15 +1601,18 @@ class TCGplayerSellerScanner:
                         if eff_deck_mkt and eff_deck_mkt > 0 and row["price"] <= round(eff_deck_mkt * 1.10, 2):
                             deck_qualifies = True
 
-            # 3. Commander Staples match (not excluded by owned — staples are multi-deck; UI shows OWN badge)
+            # 3. Commander Staples match (kept with OWN badge under default exclude_owned so UI can toggle instantly;
+            # strictly excluded when exclude_owned_all=True)
             staple_qualifies = False
             staple_category = ""
+            staple_matched = False
             if include_commander_staples and cond in allowed_conditions:
                 for k in keys:
                     if k in COMMANDER_STAPLE_LOOKUP:
                         _, staple_category = COMMANDER_STAPLE_LOOKUP[k]
+                        staple_matched = True
                         break
-                if staple_category and self._passes_fair_price_check(row):
+                if staple_category and not (exclude_owned_all and is_owned) and self._passes_fair_price_check(row):
                     staple_qualifies = True
 
             # 4. Creature Type match
@@ -1624,7 +1628,10 @@ class TCGplayerSellerScanner:
                 value_qualifies = True
 
             if not (wl_qualifies or deck_qualifies or staple_qualifies or creature_qualifies or value_qualifies):
-                if (matched_decks or creature_matched or val_eval["eligible"]) and exclude_owned and is_owned:
+                if is_owned and (
+                    (exclude_owned and (matched_decks or creature_matched or val_eval["eligible"]))
+                    or (exclude_owned_all and (matched_wl is not None or staple_matched))
+                ):
                     owned_excluded_count += 1
                 continue
 
@@ -1936,6 +1943,10 @@ class TCGplayerSellerScanner:
         default_savings = round(default_market - ship_summary["landedTotal"], 2)
 
         all_recs = watchlist_hits + deck_upgrade_hits + creature_type_picks + commander_staples + value_picks + sealed_picks
+        owned_in_results_count = sum(
+            1 for x in (watchlist_hits + deck_upgrade_hits + creature_type_picks + commander_staples + value_picks)
+            if x.get("inBinder") or (x.get("ownedCount") or 0) > 0
+        )
         best_single_sav = max((float(x.get("savingsVsMarket") or 0.0) for x in all_recs), default=0.0)
         cards_scanned_count = cards_inv.get("productsFetched", 0) if need_full_card_scan else len(seen_card_pids)
 
@@ -1970,6 +1981,7 @@ class TCGplayerSellerScanner:
                 "sealedPicksCount": len(sealed_picks),
                 "totalRecommendations": len(all_recs),
                 "ownedExcludedCount": owned_excluded_count,
+                "ownedInResultsCount": owned_in_results_count,
                 "bestSavingsAmt": round(max(0.0, best_single_sav), 2),
             },
             "storeStats": {
@@ -1992,6 +2004,7 @@ class TCGplayerSellerScanner:
                 "include_commander_staples": include_commander_staples,
                 "creature_type": creature_type,
                 "exclude_owned": exclude_owned,
+                "exclude_owned_all": exclude_owned_all,
                 "english_only": english_only,
             },
         }
@@ -2017,10 +2030,12 @@ class TCGplayerSellerScanner:
         tag_filter = str(opts.get("tag_filter", "all") or "all").strip()
         allow_mp = bool(opts.get("allow_mp", False))
         english_only = bool(opts.get("english_only", True))
+        exclude_owned = bool(opts.get("exclude_owned", False))
         max_sellers = max(1, min(40, int(opts.get("max_sellers", 25))))
 
         wl_sealed: List[Any] = []
         wl_singles: List[Any] = []
+        owned_singles_excluded_count = 0
 
         for item in watchlist_items or []:
             if tag_filter.lower() != "all":
@@ -2033,9 +2048,17 @@ class TCGplayerSellerScanner:
             if getattr(item, "is_sealed", False):
                 wl_sealed.append(item)
             else:
+                if exclude_owned and (bool(getattr(item, "in_binder", False)) or int(getattr(item, "binder_count", 0) or 0) > 0):
+                    owned_singles_excluded_count += 1
+                    continue
                 wl_singles.append(item)
 
         if not wl_singles:
+            msg = (
+                f"All {owned_singles_excluded_count} matching watchlist single(s) are already owned in your binder. Uncheck Exclude Owned Singles to include them."
+                if owned_singles_excluded_count > 0
+                else "No watchlist singles match the selected tag filter."
+            )
             return {
                 "success": True,
                 "carts": [],
@@ -2043,7 +2066,9 @@ class TCGplayerSellerScanner:
                 "candidateSellersScanned": 0,
                 "watchedSealedCount": len(wl_sealed),
                 "watchedSinglesCount": 0,
-                "message": "No watchlist singles match the selected tag filter.",
+                "ownedSinglesExcludedCount": owned_singles_excluded_count,
+                "excludeOwned": exclude_owned,
+                "message": msg,
                 "durationSeconds": round(time.time() - start_ts, 2),
             }
 
@@ -2413,6 +2438,8 @@ class TCGplayerSellerScanner:
             "candidateSellersScanned": len(ranked_candidates),
             "watchedSealedCount": len(wl_sealed),
             "watchedSinglesCount": len(all_single_names),
+            "ownedSinglesExcludedCount": owned_singles_excluded_count,
+            "excludeOwned": exclude_owned,
             "minSealed": min_sealed,
             "minSingles": min_singles,
             "toleranceMode": tolerance_mode,

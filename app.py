@@ -2864,6 +2864,7 @@ def create_app(test_config=None):
             "include_commander_staples": bool(data.get("include_commander_staples", False)),
             "creature_type": str(data.get("creature_type") or "").strip()[:40],
             "exclude_owned": bool(data.get("exclude_owned", True)),
+            "exclude_owned_all": bool(data.get("exclude_owned_all", False)),
             "english_only": bool(data.get("english_only", True)),
             "force_refresh": bool(data.get("force_refresh", False)),
             "use_cache": not bool(app.config.get("TESTING", False)),
@@ -2955,6 +2956,7 @@ def create_app(test_config=None):
             "tag_filter": str(data.get("tag_filter", "all") or "all").strip(),
             "allow_mp": bool(data.get("allow_mp", False)),
             "english_only": bool(data.get("english_only", True)),
+            "exclude_owned": bool(data.get("exclude_owned", False)),
             "max_sellers": _clamp_int(data.get("max_sellers", 25), 25, 1, 40),
         }
 
@@ -6110,7 +6112,7 @@ def create_app(test_config=None):
         """Connects to Gmail IMAP, scans & deduplicates TCGplayer emails, and returns preview/sync status."""
         user = get_current_user()
         data = request.get_json(silent=True) or {}
-        days_back = int(data.get("days_back") or 30)
+        days_back = int(data.get("days_back") or 7)
         max_emails = int(data.get("max_emails") or 20)
         include_tracked = bool(data.get("include_tracked", False))
 
