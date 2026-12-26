@@ -294,6 +294,7 @@ class WatchlistItem(db.Model):
     notify_ck_stock = db.Column(db.Boolean, default=True, nullable=False)
     notify_scg_stock = db.Column(db.Boolean, default=True, nullable=False)
     notify_csi_stock = db.Column(db.Boolean, default=True, nullable=False)
+    notify_gsg_stock = db.Column(db.Boolean, default=True, nullable=False)
     tag = db.Column(db.String(100), nullable=True, index=True)
     type_line = db.Column(db.String(255), nullable=True)
     color_identity = db.Column(db.String(50), nullable=True)
@@ -428,6 +429,17 @@ class WatchlistItem(db.Model):
         return bool(csi and csi.in_stock and csi.price > 0)
 
     @property
+    def gsg_vendor_price(self):
+        """Returns Get Some Game VendorPrice record or None."""
+        return self.get_vendor_price("Get Some Game")
+
+    @property
+    def gsg_in_stock(self):
+        """Returns True if Get Some Game currently has this card in stock."""
+        gsg = self.gsg_vendor_price
+        return bool(gsg and gsg.in_stock and gsg.price > 0)
+
+    @property
     def is_sealed(self) -> bool:
         """Returns True if this watchlist item is a sealed MTG product tracked via TCGplayer."""
         if self.tcgplayer_product_id is not None:
@@ -497,6 +509,12 @@ class WatchlistItem(db.Model):
     def coolstuffinc_price(self) -> float | None:
         """Returns latest CoolStuffInc price or None."""
         vp = self.get_vendor_price("CoolStuffInc")
+        return round(float(vp.price), 2) if (vp and vp.price > 0) else None
+
+    @property
+    def get_some_game_price(self) -> float | None:
+        """Returns latest Get Some Game price or None."""
+        vp = self.get_vendor_price("Get Some Game")
         return round(float(vp.price), 2) if (vp and vp.price > 0) else None
 
     @property
@@ -699,6 +717,7 @@ class WatchlistItem(db.Model):
             "notify_ck_stock": bool(self.notify_ck_stock if self.notify_ck_stock is not None else True),
             "notify_scg_stock": bool(self.notify_scg_stock if self.notify_scg_stock is not None else True),
             "notify_csi_stock": bool(self.notify_csi_stock if self.notify_csi_stock is not None else True),
+            "notify_gsg_stock": bool(self.notify_gsg_stock if self.notify_gsg_stock is not None else True),
             "tag": self.tag,
             "is_active": bool(self.is_active if self.is_active is not None else True),
             "inactivated_at": self.inactivated_at.isoformat() if self.inactivated_at else None,
@@ -721,6 +740,7 @@ class WatchlistItem(db.Model):
             "card_kingdom_price": self.card_kingdom_price,
             "star_city_games_price": self.star_city_games_price,
             "coolstuffinc_price": self.coolstuffinc_price,
+            "get_some_game_price": self.get_some_game_price,
             "ebay_price": self.ebay_price,
             "best_vendor": self.best_vendor_name,
             "savings_amount": self.savings_amount,
@@ -732,6 +752,7 @@ class WatchlistItem(db.Model):
             "ck_in_stock": self.ck_in_stock,
             "scg_in_stock": self.scg_in_stock,
             "csi_in_stock": self.csi_in_stock,
+            "gsg_in_stock": self.gsg_in_stock,
         }
         if include_vendor_details:
             data["vendor_prices"] = [vp.to_dict() for vp in self.vendor_prices]

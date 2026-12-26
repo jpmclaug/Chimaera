@@ -266,6 +266,9 @@
                             {% if item.csi_in_stock %}
                             <span class="bg-[#38BDF8]/20 text-[#7DD3FC] border border-[#38BDF8] text-[10px] px-1.5 py-0.5 font-mono uppercase font-bold">CoolStuffInc In-Stock</span>
                             {% endif %}
+                            {% if item.gsg_in_stock %}
+                            <span class="bg-[#EC4899]/20 text-[#F472B6] border border-[#EC4899] text-[10px] px-1.5 py-0.5 font-mono uppercase font-bold">Get Some Game In-Stock</span>
+                            {% endif %}
                         </div>
 
                         <!-- Savings Badge -->
@@ -926,7 +929,7 @@
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                     <div class="text-xs font-mono font-bold text-[#C4B5FD] uppercase tracking-wider">
-                        MULTI-RETAILER SEALED BOARD // TCGPLAYER • CARD KINGDOM • STAR CITY GAMES • COOLSTUFFINC • SHOP APP
+                        MULTI-RETAILER SEALED BOARD // TCGPLAYER • CARD KINGDOM • STAR CITY GAMES • COOLSTUFFINC • GET SOME GAME • SHOP APP
                     </div>
                     <p class="text-xs text-[#94A3B8] mt-0.5">
                         Review live prices across retailers and <strong class="text-[#00CED1]">Whitelist</strong> reputable Shop stores for Discord alerts or <strong class="text-[#FF3358]">Blacklist</strong> sketchy sellers permanently.
@@ -952,6 +955,7 @@
                             <th class="px-3 py-2 text-right">Card Kingdom</th>
                             <th class="px-3 py-2 text-right">Star City Games</th>
                             <th class="px-3 py-2 text-right">CoolStuffInc</th>
+                            <th class="px-3 py-2 text-right">Get Some Game</th>
                             <th class="px-3 py-2">Shop (Whitelisted)</th>
                             <th class="px-3 py-2">Shop (Unverified)</th>
                         </tr>
@@ -1027,6 +1031,19 @@
                                 </div>
                                 {% if row.csi.product_url %}
                                 <a href="{{ row.csi.product_url }}" target="_blank" rel="noopener" class="text-[10px] text-[#7DD3FC] hover:text-white underline uppercase">Buy</a>
+                                {% endif %}
+                                {% else %}
+                                <span class="text-[#64748B]">N/A</span>
+                                {% endif %}
+                            </td>
+                            <td class="px-3 py-2.5 text-right">
+                                {% if row.gsg and row.gsg.price > 0 %}
+                                <div class="font-bold {% if it.target_price and row.gsg.in_stock and row.gsg.price <= it.target_price %}text-[#10B981]{% else %}text-white{% endif %}">
+                                    ${{ "%.2f"|format(row.gsg.price) }}
+                                    <span class="text-[10px] {% if row.gsg.in_stock %}text-[#00CED1]{% else %}text-[#FF3358]{% endif %}">({{ "In" if row.gsg.in_stock else "Out" }})</span>
+                                </div>
+                                {% if row.gsg.product_url %}
+                                <a href="{{ row.gsg.product_url }}" target="_blank" rel="noopener" class="text-[10px] text-[#F472B6] hover:text-white underline uppercase">Buy</a>
                                 {% endif %}
                                 {% else %}
                                 <span class="text-[#64748B]">N/A</span>
@@ -1700,7 +1717,7 @@
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div class="flex items-center flex-wrap gap-3">
                         <span class="text-[10px] uppercase font-bold text-[#2DD4BF] tracking-wider">Store &amp; Shipping Settings (Saved Locally)</span>
-                        <label class="inline-flex items-center space-x-1.5 text-[11px] text-[#F59E0B] font-bold cursor-pointer" title="Re-query Card Kingdom, SCG, CSI, and Mighty Meeple live instead of using cached Watchlist prices">
+                        <label class="inline-flex items-center space-x-1.5 text-[11px] text-[#F59E0B] font-bold cursor-pointer" title="Re-query Card Kingdom, SCG, CSI, Mighty Meeple, and Get Some Game live instead of using cached Watchlist prices">
                             <input type="checkbox" id="buyout-live-refresh" class="form-checkbox text-[#F59E0B] rounded-none bg-[#161C28] border-[#263245]">
                             <span>⚡ Live Refresh Dedicated Sites</span>
                         </label>
@@ -1790,6 +1807,29 @@
                             <div>
                                 <span class="text-[9px] text-[#64748B] uppercase block">Free @ ($)</span>
                                 <input type="number" id="buyout-free-mm" value="50.00" step="1" min="0" onchange="saveBuyoutShippingPrefs()" class="w-full bg-[#10141D] border border-[#263245] px-2 py-1 text-xs text-white">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Get Some Game -->
+                    <div class="bg-[#161C28] border border-[#263245] p-2.5 space-y-1.5">
+                        <div class="flex items-center justify-between gap-1">
+                            <label class="inline-flex items-center space-x-1.5 font-bold text-[#F472B6] cursor-pointer">
+                                <input type="checkbox" id="buyout-enable-gsg" checked onchange="saveBuyoutShippingPrefs()" class="form-checkbox text-[#EC4899] rounded-none bg-[#10141D] border-[#263245]">
+                                <span>Get Some Game</span>
+                            </label>
+                            <button type="button" onclick="setGetSomeGameLocalPickup()" class="text-[9px] px-1.5 py-0.5 bg-[#EC4899]/15 hover:bg-[#EC4899]/30 text-[#F472B6] border border-[#EC4899]/40 uppercase font-bold" title="Set Get Some Game shipping to $0.00 for local store pickup">
+                                📍 Pickup ($0)
+                            </button>
+                        </div>
+                        <div class="grid grid-cols-2 gap-2">
+                            <div>
+                                <span class="text-[9px] text-[#64748B] uppercase block">Ship ($)</span>
+                                <input type="number" id="buyout-ship-gsg" value="4.99" step="0.01" min="0" onchange="saveBuyoutShippingPrefs()" class="w-full bg-[#10141D] border border-[#263245] px-2 py-1 text-xs text-white">
+                            </div>
+                            <div>
+                                <span class="text-[9px] text-[#64748B] uppercase block">Free @ ($)</span>
+                                <input type="number" id="buyout-free-gsg" value="50.00" step="1" min="0" onchange="saveBuyoutShippingPrefs()" class="w-full bg-[#10141D] border border-[#263245] px-2 py-1 text-xs text-white">
                             </div>
                         </div>
                     </div>

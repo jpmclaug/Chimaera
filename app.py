@@ -251,6 +251,11 @@ def _migrate_db_schema(app):
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN notify_csi_stock BOOLEAN DEFAULT 1 NOT NULL"))
                         conn.commit()
 
+                    if "notify_gsg_stock" not in cols:
+                        logger.info("Adding notify_gsg_stock column to watchlist_item...")
+                        conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN notify_gsg_stock BOOLEAN DEFAULT 1 NOT NULL"))
+                        conn.commit()
+
                     # Ensure tag column exists in watchlist_item
                     if "tag" not in cols:
                         logger.info("Adding tag column to watchlist_item...")
@@ -540,6 +545,7 @@ def _migrate_db_schema(app):
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS notify_ck_stock BOOLEAN DEFAULT TRUE NOT NULL"))
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS notify_scg_stock BOOLEAN DEFAULT TRUE NOT NULL"))
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS notify_csi_stock BOOLEAN DEFAULT TRUE NOT NULL"))
+                        conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS notify_gsg_stock BOOLEAN DEFAULT TRUE NOT NULL"))
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS tag VARCHAR(100)"))
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS type_line VARCHAR(255)"))
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS color_identity VARCHAR(50)"))
@@ -2109,10 +2115,12 @@ def create_app(test_config=None):
         ck_vp = item.ck_vendor_price
         scg_vp = item.scg_vendor_price
         csi_vp = item.csi_vendor_price
+        gsg_vp = item.gsg_vendor_price
         data["mm_stock_price"] = mm_vp.price if mm_vp else None
         data["ck_stock_price"] = ck_vp.price if ck_vp else None
         data["scg_stock_price"] = scg_vp.price if scg_vp else None
         data["csi_stock_price"] = csi_vp.price if csi_vp else None
+        data["gsg_stock_price"] = gsg_vp.price if gsg_vp else None
         return data
 
     @app.route("/")
@@ -2183,6 +2191,7 @@ def create_app(test_config=None):
             ck_vp = item.get_vendor_price("Card Kingdom")
             scg_vp = item.get_vendor_price("Star City Games")
             csi_vp = item.get_vendor_price("CoolStuffInc")
+            gsg_vp = item.get_vendor_price("Get Some Game")
             shop_trusted_vp = next((v for v in item.vendor_prices if v.vendor_name.startswith("Shop · ")), None)
             shop_unverified_vp = next(
                 (v for v in item.vendor_prices if v.vendor_name.startswith("Shop (unverified) · ")),
@@ -2198,6 +2207,7 @@ def create_app(test_config=None):
                 "ck": ck_vp,
                 "scg": scg_vp,
                 "csi": csi_vp,
+                "gsg": gsg_vp,
                 "shop_trusted": shop_trusted_vp,
                 "shop_unverified": shop_unverified_vp,
                 "is_deal": item.is_deal,
@@ -3313,6 +3323,7 @@ def create_app(test_config=None):
                 notify_ck_stock=False,
                 notify_scg_stock=False,
                 notify_csi_stock=False,
+                notify_gsg_stock=False,
                 tag=tag,
                 tcgplayer_product_id=pid,
                 tcgplayer_market_price=market_price,
@@ -3811,6 +3822,7 @@ def create_app(test_config=None):
         notify_ck_stock = bool(data.get("notify_ck_stock", True))
         notify_scg_stock = bool(data.get("notify_scg_stock", True))
         notify_csi_stock = bool(data.get("notify_csi_stock", True))
+        notify_gsg_stock = bool(data.get("notify_gsg_stock", True))
         tag = (data.get("tag") or "").strip() or None
 
         if not name:
@@ -3889,6 +3901,7 @@ def create_app(test_config=None):
             notify_ck_stock=notify_ck_stock,
             notify_scg_stock=notify_scg_stock,
             notify_csi_stock=notify_csi_stock,
+            notify_gsg_stock=notify_gsg_stock,
             tag=tag,
         )
         db.session.add(new_item)
@@ -3945,6 +3958,7 @@ def create_app(test_config=None):
         notify_ck_stock = bool(data.get("notify_ck_stock", True))
         notify_scg_stock = bool(data.get("notify_scg_stock", True))
         notify_csi_stock = bool(data.get("notify_csi_stock", True))
+        notify_gsg_stock = bool(data.get("notify_gsg_stock", True))
         target_strategy = (data.get("target_strategy") or "none").strip().lower()
         custom_target_price = data.get("target_price")
         tag = (data.get("tag") or "").strip() or None
@@ -4032,6 +4046,7 @@ def create_app(test_config=None):
                 notify_ck_stock=notify_ck_stock,
                 notify_scg_stock=notify_scg_stock,
                 notify_csi_stock=notify_csi_stock,
+                notify_gsg_stock=notify_gsg_stock,
                 tag=tag,
             )
             db.session.add(new_item)
@@ -4240,6 +4255,9 @@ def create_app(test_config=None):
         data = request.get_json(silent=True) or {}
         if "notify_csi_stock" in data:
             item.notify_csi_stock = bool(data["notify_csi_stock"])
+
+        if "notify_gsg_stock" in data:
+            item.notify_gsg_stock = bool(data["notify_gsg_stock"])
         else:
             item.notify_csi_stock = not bool(item.notify_csi_stock if item.notify_csi_stock is not None else True)
 
@@ -4250,6 +4268,31 @@ def create_app(test_config=None):
         return jsonify({
             "message": f"CoolStuffInc in-stock alert {status_str} for {item.name}.",
             "notify_csi_stock": item.notify_csi_stock,
+            "card": item.to_dict(),
+        })
+
+    @app.route("/api/watchlist/toggle-gsg-alert/<int:item_id>", methods=["POST"])
+    @login_required
+    def toggle_gsg_alert(item_id):
+        """Toggle Get Some Game stock alert for a specific card."""
+        user = get_current_user()
+        item = db.session.get(WatchlistItem, item_id)
+        if not item or item.user_id != user.id:
+            return jsonify({"error": "Card not found in your target registry."}), 404
+
+        data = request.get_json(silent=True) or {}
+        if "notify_gsg_stock" in data:
+            item.notify_gsg_stock = bool(data["notify_gsg_stock"])
+        else:
+            item.notify_gsg_stock = not bool(item.notify_gsg_stock if item.notify_gsg_stock is not None else True)
+
+        db.session.commit()
+        enrich_watchlist_items_with_binder_status([item], user.id)
+        status_str = "ENABLED" if item.notify_gsg_stock else "DISABLED"
+        log_activity("CARD_UPDATE", details=f"Toggled GSG alert to {status_str} for '{item.name}'", user=user)
+        return jsonify({
+            "message": f"Get Some Game in-stock alert {status_str} for {item.name}.",
+            "notify_gsg_stock": item.notify_gsg_stock,
             "card": item.to_dict(),
         })
 
@@ -4332,6 +4375,9 @@ def create_app(test_config=None):
 
         if "notify_csi_stock" in data:
             item.notify_csi_stock = bool(data["notify_csi_stock"])
+
+        if "notify_gsg_stock" in data:
+            item.notify_gsg_stock = bool(data["notify_gsg_stock"])
 
         if "tag" in data:
             raw_tag = (data.get("tag") or "").strip()
@@ -7106,6 +7152,7 @@ def create_app(test_config=None):
             "notify_ck_stock_enabled",
             "notify_scg_stock_enabled",
             "notify_csi_stock_enabled",
+            "notify_gsg_stock_enabled",
             "ebay_link_mode",
             "last_poll_time",
             "last_poll_status",
@@ -7132,6 +7179,7 @@ def create_app(test_config=None):
         notify_ck_stock = _parse_bool("notify_ck_stock_enabled", True)
         notify_scg_stock = _parse_bool("notify_scg_stock_enabled", True)
         notify_csi_stock = _parse_bool("notify_csi_stock_enabled", True)
+        notify_gsg_stock = _parse_bool("notify_gsg_stock_enabled", True)
         ebay_link_mode = vals.get("ebay_link_mode") or "direct"
         last_poll_time = vals.get("last_poll_time") or None
         last_poll_status = vals.get("last_poll_status") or "No surveillance cycles recorded."
@@ -7147,6 +7195,7 @@ def create_app(test_config=None):
             "notify_ck_stock_enabled": notify_ck_stock,
             "notify_scg_stock_enabled": notify_scg_stock,
             "notify_csi_stock_enabled": notify_csi_stock,
+            "notify_gsg_stock_enabled": notify_gsg_stock,
             "ebay_link_mode": ebay_link_mode,
             "last_poll_time": last_poll_time,
             "recent_poll_times": SystemSetting.get_recent_successful_runs("registry", limit=3),
@@ -7170,6 +7219,7 @@ def create_app(test_config=None):
         notify_ck_raw = data.get("notify_ck_stock_enabled")
         notify_scg_raw = data.get("notify_scg_stock_enabled")
         notify_csi_raw = data.get("notify_csi_stock_enabled")
+        notify_gsg_raw = data.get("notify_gsg_stock_enabled")
         ebay_mode_raw = data.get("ebay_link_mode")
 
         updates: dict[str, any] = {}
@@ -7192,6 +7242,8 @@ def create_app(test_config=None):
             updates["notify_scg_stock_enabled"] = "true" if bool(notify_scg_raw) else "false"
         if notify_csi_raw is not None:
             updates["notify_csi_stock_enabled"] = "true" if bool(notify_csi_raw) else "false"
+        if notify_gsg_raw is not None:
+            updates["notify_gsg_stock_enabled"] = "true" if bool(notify_gsg_raw) else "false"
         if ebay_mode_raw is not None:
             updates["ebay_link_mode"] = "search" if str(ebay_mode_raw).lower() == "search" else "direct"
 
@@ -7204,6 +7256,7 @@ def create_app(test_config=None):
         current_ck = SystemSetting.get_bool("notify_ck_stock_enabled", default=True)
         current_scg = SystemSetting.get_bool("notify_scg_stock_enabled", default=True)
         current_csi = SystemSetting.get_bool("notify_csi_stock_enabled", default=True)
+        current_gsg = SystemSetting.get_bool("notify_gsg_stock_enabled", default=True)
         current_ebay = SystemSetting.get_val("ebay_link_mode", default="direct")
 
         return jsonify({
@@ -7214,6 +7267,7 @@ def create_app(test_config=None):
             "notify_ck_stock_enabled": current_ck,
             "notify_scg_stock_enabled": current_scg,
             "notify_csi_stock_enabled": current_csi,
+            "notify_gsg_stock_enabled": current_gsg,
             "ebay_link_mode": current_ebay,
         })
 
@@ -9525,6 +9579,7 @@ def create_app(test_config=None):
                 notify_ck_stock=True,
                 notify_scg_stock=True,
                 notify_csi_stock=True,
+                notify_gsg_stock=True,
             )
             db.session.add(item)
             db.session.commit()

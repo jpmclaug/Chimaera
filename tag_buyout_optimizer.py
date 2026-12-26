@@ -45,6 +45,7 @@ DEDICATED_STORES: Tuple[str, ...] = (
     "Star City Games",
     "CoolStuffInc",
     "Mighty Meeple",
+    "Get Some Game",
 )
 
 DEFAULT_STORE_SHIPPING: Dict[str, Dict[str, Any]] = {
@@ -75,6 +76,13 @@ DEFAULT_STORE_SHIPPING: Dict[str, Dict[str, Any]] = {
         "free_threshold": 50.00,
         "store_url": "https://mightymeeple.com",
         "mass_entry_url": "https://mightymeeple.com",
+    },
+    "Get Some Game": {
+        "enabled": True,
+        "shipping": 4.99,
+        "free_threshold": 50.00,
+        "store_url": "https://getsomegame.tcgplayerpro.com",
+        "mass_entry_url": "https://getsomegame.tcgplayerpro.com",
     },
 }
 
@@ -401,6 +409,17 @@ class TagBuyoutOptimizer:
                             finish=fin,
                             fast_mode=True,
                             max_seconds=5.0,
+                        )
+                    elif store_name == "Get Some Game":
+                        res = self.deal_engine.getsomegame.search_card(
+                            card_name=name,
+                            set_name=s_name,
+                            set_code=sc,
+                            collector_number=cn,
+                            finish=fin,
+                            is_any_version=is_any,
+                            fast_mode=True,
+                            timeout=6.0,
                         )
                     else:
                         res = None

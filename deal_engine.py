@@ -19,6 +19,7 @@ from providers import (
     CardKingdomSinglesProvider,
     StarCityGamesProvider,
     CoolStuffIncProvider,
+    GetSomeGameProvider,
     ShopifyCatalogProvider,
 )
 from providers.sealed_trust import get_blocked_shops, get_trusted_shops
@@ -39,12 +40,13 @@ class DealEngine:
         self.cardkingdom_singles = CardKingdomSinglesProvider()
         self.starcitygames = StarCityGamesProvider()
         self.coolstuffinc = CoolStuffIncProvider()
+        self.getsomegame = GetSomeGameProvider()
         self.shopify_catalog = ShopifyCatalogProvider()
         self.microcenter = MicrocenterProvider(
             store_id=Config.MICROCENTER_STORE_ID,
             store_name=Config.MICROCENTER_STORE_NAME,
         )
-        self._vendor_executor = ThreadPoolExecutor(max_workers=6)
+        self._vendor_executor = ThreadPoolExecutor(max_workers=7)
 
     @staticmethod
     def _upsert_vendor_price(
@@ -102,28 +104,34 @@ class DealEngine:
             "singles_cardkingdom_enabled",
             "singles_starcitygames_enabled",
             "singles_coolstuffinc_enabled",
+            "singles_getsomegame_enabled",
             "sealed_cardkingdom_enabled",
             "sealed_starcitygames_enabled",
             "sealed_coolstuffinc_enabled",
+            "sealed_getsomegame_enabled",
             "sealed_shopify_enabled",
             "notify_mm_stock_enabled",
             "notify_ck_stock_enabled",
             "notify_scg_stock_enabled",
             "notify_csi_stock_enabled",
+            "notify_gsg_stock_enabled",
         ]
         raw = SystemSetting.get_many(keys)
         flags = {
             "singles_ck": self._flag_bool(raw, "singles_cardkingdom_enabled", True),
             "singles_scg": self._flag_bool(raw, "singles_starcitygames_enabled", True),
             "singles_csi": self._flag_bool(raw, "singles_coolstuffinc_enabled", True),
+            "singles_gsg": self._flag_bool(raw, "singles_getsomegame_enabled", True),
             "sealed_ck": self._flag_bool(raw, "sealed_cardkingdom_enabled", True),
             "sealed_scg": self._flag_bool(raw, "sealed_starcitygames_enabled", True),
             "sealed_csi": self._flag_bool(raw, "sealed_coolstuffinc_enabled", True),
+            "sealed_gsg": self._flag_bool(raw, "sealed_getsomegame_enabled", True),
             "sealed_shop": self._flag_bool(raw, "sealed_shopify_enabled", True),
             "notify_mm": self._flag_bool(raw, "notify_mm_stock_enabled", True),
             "notify_ck": self._flag_bool(raw, "notify_ck_stock_enabled", True),
             "notify_scg": self._flag_bool(raw, "notify_scg_stock_enabled", True),
             "notify_csi": self._flag_bool(raw, "notify_csi_stock_enabled", True),
+            "notify_gsg": self._flag_bool(raw, "notify_gsg_stock_enabled", True),
             "trusted_shops": [],
             "blocked_shops": [],
         }
@@ -141,6 +149,7 @@ class DealEngine:
             "ck": any(vp.vendor_name.lower() == "card kingdom" and vp.in_stock and vp.price > 0 for vp in vps),
             "scg": any(vp.vendor_name.lower() == "star city games" and vp.in_stock and vp.price > 0 for vp in vps),
             "csi": any(vp.vendor_name.lower() == "coolstuffinc" and vp.in_stock and vp.price > 0 for vp in vps),
+            "gsg": any(vp.vendor_name.lower() == "get some game" and vp.in_stock and vp.price > 0 for vp in vps),
         }
         return {
             "id": item.id,
@@ -159,6 +168,7 @@ class DealEngine:
             "notify_ck_stock": bool(item.notify_ck_stock if item.notify_ck_stock is not None else True),
             "notify_scg_stock": bool(item.notify_scg_stock if item.notify_scg_stock is not None else True),
             "notify_csi_stock": bool(item.notify_csi_stock if item.notify_csi_stock is not None else True),
+            "notify_gsg_stock": bool(item.notify_gsg_stock if item.notify_gsg_stock is not None else True),
             "was_in_stock": was_in_stock,
         }
 
@@ -225,6 +235,7 @@ class DealEngine:
         ck_enabled = flags.get("sealed_ck", True)
         scg_enabled = flags.get("sealed_scg", True)
         csi_enabled = flags.get("sealed_csi", True)
+        gsg_enabled = flags.get("sealed_gsg", True)
         shop_enabled = flags.get("sealed_shop", True)
         trusted_shops = flags.get("trusted_shops", [])
         blocked_shops = flags.get("blocked_shops", [])
@@ -232,9 +243,10 @@ class DealEngine:
         ck_data = None
         scg_data = None
         csi_data = None
+        gsg_data = None
         shop_result = None
 
-        if ck_enabled or scg_enabled or csi_enabled or shop_enabled:
+        if ck_enabled or scg_enabled or csi_enabled or gsg_enabled or shop_enabled:
             def _fetch_ck():
                 try:
                     return self.cardkingdom_sealed.find_offer(item_name)
@@ -256,6 +268,13 @@ class DealEngine:
                     logger.warning(f"Error querying CoolStuffInc sealed for '{item_name}': {err}")
                     return None
 
+            def _fetch_gsg():
+                try:
+                    return self.getsomegame.find_offer(item_name, tcgplayer_product_id=pid)
+                except Exception as err:
+                    logger.warning(f"Error querying Get Some Game sealed for '{item_name}': {err}")
+                    return None
+
             def _fetch_shop():
                 try:
                     return self.shopify_catalog.find_offers(
@@ -272,6 +291,7 @@ class DealEngine:
             fut_ck = self._vendor_executor.submit(_fetch_ck) if ck_enabled else None
             fut_scg = self._vendor_executor.submit(_fetch_scg) if scg_enabled else None
             fut_csi = self._vendor_executor.submit(_fetch_csi) if csi_enabled else None
+            fut_gsg = self._vendor_executor.submit(_fetch_gsg) if gsg_enabled else None
             fut_shop = self._vendor_executor.submit(_fetch_shop) if shop_enabled else None
             if fut_ck:
                 ck_data = fut_ck.result()
@@ -279,6 +299,8 @@ class DealEngine:
                 scg_data = fut_scg.result()
             if fut_csi:
                 csi_data = fut_csi.result()
+            if fut_gsg:
+                gsg_data = fut_gsg.result()
             if fut_shop:
                 shop_result = fut_shop.result()
 
@@ -288,10 +310,12 @@ class DealEngine:
             "ck_data": ck_data,
             "scg_data": scg_data,
             "csi_data": csi_data,
+            "gsg_data": gsg_data,
             "shop_result": shop_result,
             "ck_enabled": ck_enabled,
             "scg_enabled": scg_enabled,
             "csi_enabled": csi_enabled,
+            "gsg_enabled": gsg_enabled,
             "shop_enabled": shop_enabled,
         }
 
@@ -348,6 +372,21 @@ class DealEngine:
         ck_singles_enabled = flags.get("singles_ck", True)
         scg_singles_enabled = flags.get("singles_scg", True)
         csi_singles_enabled = flags.get("singles_csi", True)
+        gsg_singles_enabled = flags.get("singles_gsg", True)
+
+        # Resolve exact TCGplayer printing ID from cached Scryfall card when tracking a specific printing
+        gsg_tcg_id = None
+        if not is_any and item_scryfall_id:
+            try:
+                cached_sf = self.scryfall._id_cache.get(item_scryfall_id)
+                if isinstance(cached_sf, dict):
+                    fin_low = (item_finish or "nonfoil").strip().lower()
+                    if fin_low == "etched" and cached_sf.get("tcgplayer_etched_id"):
+                        gsg_tcg_id = int(cached_sf["tcgplayer_etched_id"])
+                    elif cached_sf.get("tcgplayer_id"):
+                        gsg_tcg_id = int(cached_sf["tcgplayer_id"])
+            except Exception:
+                gsg_tcg_id = None
 
         def _fetch_mm():
             return self.mightymeeple.search_card(
@@ -402,18 +441,33 @@ class DealEngine:
                 timeout=5.0 if fast_mode else 8.0,
             )
 
+        def _fetch_gsg_single():
+            return self.getsomegame.search_card(
+                card_name=item_name,
+                set_name=set_name,
+                set_code=item_set_code,
+                collector_number=item_collector_number,
+                finish=item_finish,
+                is_any_version=is_any,
+                tcgplayer_id=gsg_tcg_id,
+                fast_mode=fast_mode,
+                timeout=5.0 if fast_mode else 8.0,
+            )
+
         mm_data = None
         ebay_data = None
         ck_data = None
         scg_data = None
         csi_data = None
+        gsg_data = None
         executor = self._vendor_executor
         mm_fut = executor.submit(_fetch_mm)
         ebay_fut = executor.submit(_fetch_ebay)
         ck_fut = executor.submit(_fetch_ck_single) if ck_singles_enabled else None
         scg_fut = executor.submit(_fetch_scg_single) if scg_singles_enabled else None
         csi_fut = executor.submit(_fetch_csi_single) if csi_singles_enabled else None
-        all_futs = [f for f in (mm_fut, ebay_fut, ck_fut, scg_fut, csi_fut) if f is not None]
+        gsg_fut = executor.submit(_fetch_gsg_single) if gsg_singles_enabled else None
+        all_futs = [f for f in (mm_fut, ebay_fut, ck_fut, scg_fut, csi_fut, gsg_fut) if f is not None]
 
         if fast_mode:
             futures_wait(all_futs, timeout=5.5, return_when=ALL_COMPLETED)
@@ -458,6 +512,14 @@ class DealEngine:
                         logger.warning(f"Error querying CoolStuffInc for {item_name}: {csi_err}")
                 else:
                     logger.warning(f"CoolStuffInc fast_mode poll timed out for {item_name}")
+            if gsg_fut is not None:
+                if gsg_fut.done() and not gsg_fut.cancelled():
+                    try:
+                        gsg_data = gsg_fut.result()
+                    except Exception as gsg_err:
+                        logger.warning(f"Error querying Get Some Game for {item_name}: {gsg_err}")
+                else:
+                    logger.warning(f"Get Some Game fast_mode poll timed out for {item_name}")
         else:
             try:
                 mm_data = mm_fut.result()
@@ -482,6 +544,11 @@ class DealEngine:
                     csi_data = csi_fut.result()
                 except Exception as csi_err:
                     logger.warning(f"Error querying CoolStuffInc for {item_name}: {csi_err}")
+            if gsg_fut is not None:
+                try:
+                    gsg_data = gsg_fut.result()
+                except Exception as gsg_err:
+                    logger.warning(f"Error querying Get Some Game for {item_name}: {gsg_err}")
 
         return {
             "is_sealed": False,
@@ -492,6 +559,7 @@ class DealEngine:
             "ck_data": ck_data,
             "scg_data": scg_data,
             "csi_data": csi_data,
+            "gsg_data": gsg_data,
         }
 
     def _apply_scraped_updates(
@@ -508,10 +576,12 @@ class DealEngine:
             ck_data = scraped.get("ck_data")
             scg_data = scraped.get("scg_data")
             csi_data = scraped.get("csi_data")
+            gsg_data = scraped.get("gsg_data")
             shop_result = scraped.get("shop_result")
             ck_enabled = scraped.get("ck_enabled", True)
             scg_enabled = scraped.get("scg_enabled", True)
             csi_enabled = scraped.get("csi_enabled", True)
+            gsg_enabled = scraped.get("gsg_enabled", True)
             shop_enabled = scraped.get("shop_enabled", True)
 
             best_trusted_shop = shop_result.get("best_trusted") if isinstance(shop_result, dict) else None
@@ -575,6 +645,19 @@ class DealEngine:
                     now=now,
                 )
 
+            if gsg_enabled and gsg_data:
+                self._upsert_vendor_in_map(
+                    existing_by_vendor=existing_by_vendor,
+                    watchlist_id=item_id,
+                    vendor_name="Get Some Game",
+                    price=float(gsg_data.get("price", 0.0)),
+                    condition=gsg_data.get("condition", "Unopened"),
+                    in_stock=bool(gsg_data.get("in_stock", False)),
+                    product_url=gsg_data.get("product_url"),
+                    search_url=gsg_data.get("search_url") or gsg_data.get("product_url"),
+                    now=now,
+                )
+
             if shop_enabled and shop_result is not None:
                 trusted_vname = best_trusted_shop["vendor_name"] if best_trusted_shop else None
                 unverified_vname = best_unverified_shop["vendor_name"] if best_unverified_shop else None
@@ -625,6 +708,7 @@ class DealEngine:
             scraped.get("ck_data"),
             scraped.get("scg_data"),
             scraped.get("csi_data"),
+            scraped.get("gsg_data"),
         ):
             if not vendor_data:
                 continue
@@ -658,6 +742,7 @@ class DealEngine:
                 ck_data = scraped.get("ck_data")
                 scg_data = scraped.get("scg_data")
                 csi_data = scraped.get("csi_data")
+                gsg_data = scraped.get("gsg_data")
 
                 mm_now = bool(mm_data and mm_data.get("in_stock") and mm_data.get("price", 0) > 0)
                 if mm_now and not was_in_stock.get("mm") and flags.get("notify_mm", True) and bool(item.notify_mm_stock if item.notify_mm_stock is not None else True):
@@ -678,6 +763,11 @@ class DealEngine:
                 if csi_now and not was_in_stock.get("csi") and flags.get("notify_csi", True) and bool(item.notify_csi_stock if item.notify_csi_stock is not None else True):
                     logger.info(f"CoolStuffInc restock detected for {item.name}! Dispatching stock alert...")
                     self.send_discord_csi_stock_alert(item=item, csi_data=csi_data, fast_mode=fast_mode)
+
+                gsg_now = bool(gsg_data and gsg_data.get("in_stock") and gsg_data.get("price", 0) > 0)
+                if gsg_now and not was_in_stock.get("gsg") and flags.get("notify_gsg", True) and bool(item.notify_gsg_stock if item.notify_gsg_stock is not None else True):
+                    logger.info(f"Get Some Game restock detected for {item.name}! Dispatching stock alert...")
+                    self.send_discord_gsg_stock_alert(item=item, gsg_data=gsg_data, fast_mode=fast_mode)
 
             if item.is_deal:
                 best = item.best_vendor
@@ -731,6 +821,7 @@ class DealEngine:
                             "ck_in_stock": False,
                             "scg_in_stock": False,
                             "csi_in_stock": False,
+                            "gsg_in_stock": False,
                             "vendors": [],
                         }
                     continue
@@ -751,6 +842,7 @@ class DealEngine:
             "ck_in_stock": item.ck_in_stock if item else False,
             "scg_in_stock": item.scg_in_stock if item else False,
             "csi_in_stock": item.csi_in_stock if item else False,
+            "gsg_in_stock": item.gsg_in_stock if item else False,
             "vendors": [v.to_dict() for v in item.vendor_prices] if item else [],
         }
 
@@ -794,6 +886,7 @@ class DealEngine:
                             "ck_in_stock": False,
                             "scg_in_stock": False,
                             "csi_in_stock": False,
+                            "gsg_in_stock": False,
                             "vendors": [],
                         }
                     continue
@@ -814,6 +907,7 @@ class DealEngine:
             "ck_in_stock": item.ck_in_stock if item else False,
             "scg_in_stock": item.scg_in_stock if item else False,
             "csi_in_stock": item.csi_in_stock if item else False,
+            "gsg_in_stock": item.gsg_in_stock if item else False,
             "vendors": [v.to_dict() for v in item.vendor_prices] if item else [],
         }
 
@@ -933,6 +1027,7 @@ class DealEngine:
                 "ck_in_stock": item.ck_in_stock,
                 "scg_in_stock": item.scg_in_stock,
                 "csi_in_stock": item.csi_in_stock,
+                "gsg_in_stock": item.gsg_in_stock,
                 "vendors": [v.to_dict() for v in item.vendor_prices],
             })
 
@@ -1374,6 +1469,26 @@ class DealEngine:
             color=0x38BDF8,
             item=item,
             vendor_data=csi_data,
+            user=user,
+            webhook_url=webhook_url,
+            fast_mode=fast_mode,
+        )
+
+    def send_discord_gsg_stock_alert(
+        self,
+        item: WatchlistItem,
+        gsg_data: dict,
+        user: User | None = None,
+        webhook_url: str | None = None,
+        fast_mode: bool = False,
+    ) -> bool:
+        """Dispatches a rich Discord Webhook embed specifically for Get Some Game in-stock restocks."""
+        return self._send_discord_vendor_stock_alert(
+            vendor_name="Get Some Game",
+            emoji="🎮",
+            color=0xEC4899,
+            item=item,
+            vendor_data=gsg_data,
             user=user,
             webhook_url=webhook_url,
             fast_mode=fast_mode,

@@ -24,6 +24,7 @@ function getBuyoutDefaultPrefs() {
             "Star City Games": { enabled: true, shipping: 3.99, free_threshold: 75.0 },
             "CoolStuffInc": { enabled: true, shipping: 1.99, free_threshold: 150.0 },
             "Mighty Meeple": { enabled: true, shipping: 4.99, free_threshold: 50.0 },
+            "Get Some Game": { enabled: true, shipping: 4.99, free_threshold: 50.0 },
         },
         include_tcg_direct: true,
         tcg_direct_shipping: 5.0,
@@ -66,6 +67,11 @@ function readBuyoutPrefsFromDom() {
                 shipping: _num("buyout-ship-mm", 4.99),
                 free_threshold: _num("buyout-free-mm", 50.0),
             },
+            "Get Some Game": {
+                enabled: _chk("buyout-enable-gsg", true),
+                shipping: _num("buyout-ship-gsg", 4.99),
+                free_threshold: _num("buyout-free-gsg", 50.0),
+            },
         },
         include_tcg_direct: _chk("buyout-enable-tcg-direct", true),
         tcg_direct_shipping: _num("buyout-ship-tcg-direct", 5.0),
@@ -91,6 +97,7 @@ function applyBuyoutPrefsToDom(prefs) {
     _setPair("buyout-enable-scg", "buyout-ship-scg", "buyout-free-scg", ds["Star City Games"], 3.99, 75.0);
     _setPair("buyout-enable-csi", "buyout-ship-csi", "buyout-free-csi", ds["CoolStuffInc"], 1.99, 150.0);
     _setPair("buyout-enable-mm", "buyout-ship-mm", "buyout-free-mm", ds["Mighty Meeple"], 4.99, 50.0);
+    _setPair("buyout-enable-gsg", "buyout-ship-gsg", "buyout-free-gsg", ds["Get Some Game"], 4.99, 50.0);
 
     const dChk = document.getElementById("buyout-enable-tcg-direct");
     const dShip = document.getElementById("buyout-ship-tcg-direct");
@@ -143,6 +150,17 @@ function setMightyMeepleLocalPickup() {
     if (free) free.value = "0.00";
     saveBuyoutShippingPrefs();
     if (typeof showToast === "function") showToast("Mighty Meeple set to $0.00 Local Pickup.", "success");
+}
+
+function setGetSomeGameLocalPickup() {
+    const chk = document.getElementById("buyout-enable-gsg");
+    const ship = document.getElementById("buyout-ship-gsg");
+    const free = document.getElementById("buyout-free-gsg");
+    if (chk) chk.checked = true;
+    if (ship) ship.value = "0.00";
+    if (free) free.value = "0.00";
+    saveBuyoutShippingPrefs();
+    if (typeof showToast === "function") showToast("Get Some Game set to $0.00 Local Pickup.", "success");
 }
 
 function initTagBuyout() {
