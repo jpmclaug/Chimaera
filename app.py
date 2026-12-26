@@ -166,7 +166,7 @@ class _CachedUser:
         )
 
 
-_SCHEMA_MIGRATION_VERSION = "2026-12-watchlist-soft-inactivate-v1"
+_SCHEMA_MIGRATION_VERSION = "2026-12-watchlist-gsg-stock-v1"
 
 
 def _migrate_db_schema(app):
