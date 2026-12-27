@@ -261,6 +261,7 @@ function renderSinglePackageCard(ord) {
                     </div>
                 </div>
                 <div class="flex items-center space-x-2 flex-shrink-0 text-[11px]">
+                    <a href="/add-evaluator?card=${encodeURIComponent(cardTitle)}" class="px-1.5 py-0.5 bg-[#1B2230] hover:bg-[#00CED1]/20 text-[#00CED1] border border-[#263245] hover:border-[#00CED1]/50 text-[10px] font-bold uppercase transition" title="Evaluate ${escapeHtml(cardTitle)} for your Commander decks">🧠 Eval</a>
                     ${priceTxt}
                 </div>
             </div>
@@ -668,6 +669,35 @@ async function executeDuplicateCleanup() {
     }
 }
 
-document.addEventListener("DOMContentLoaded", () => {
-    loadOrdersDashboard();
+function initOrdersFromUrl() {
+    const params = new URLSearchParams(window.location.search || "");
+    const statusParam = (params.get("status") || "").trim().toLowerCase();
+    if (["all", "active", "ordered", "shipped", "partial", "completed"].includes(statusParam)) {
+        currentOrderStatusFilter = statusParam;
+        if (typeof setOrderStatusFilter === "function") {
+            setOrderStatusFilter(statusParam);
+        }
+    }
+    const q = (params.get("q") || params.get("card") || "").trim();
+    if (q) {
+        const input = document.getElementById("orders-search-input");
+        if (input) input.value = q;
+        currentOrdersSearch = q.toLowerCase();
+        const clearBtn = document.getElementById("btn-clear-orders-search");
+        if (clearBtn) clearBtn.classList.remove("hidden");
+        return true;
+    }
+    return false;
+}
+
+document.addEventListener("DOMContentLoaded", async () => {
+    const hasUrlQuery = initOrdersFromUrl();
+    await loadOrdersDashboard();
+    if (hasUrlQuery) {
+        const matched = getFilteredOrders();
+        if (matched.length > 0 && matched.length <= 3) {
+            matched.forEach(o => expandedOrderIds.add(o.id));
+            renderOrdersList();
+        }
+    }
 });

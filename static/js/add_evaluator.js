@@ -8,9 +8,48 @@ let activeBreakdownDeckId = null;
 let autocompleteDebounce = null;
 
 document.addEventListener('DOMContentLoaded', () => {
-    switchInputMode(currentInputMode === 'secret_lair' ? 'secret_lair' : (currentInputMode === 'single' ? 'single' : 'batch'));
     initSingleCardAutocomplete();
+    if (!initAddEvaluatorFromUrl()) {
+        switchInputMode(currentInputMode === 'secret_lair' ? 'secret_lair' : (currentInputMode === 'single' ? 'single' : 'batch'));
+    }
 });
+
+function initAddEvaluatorFromUrl() {
+    const params = new URLSearchParams(window.location.search || '');
+    const singleCard = (params.get('card') || params.get('q') || '').trim();
+    const batchCards = (params.get('cards') || '').trim();
+    const deckIdParam = (params.get('deck_id') || params.get('deck') || '').trim();
+    const autorun = params.get('autorun') === '1';
+
+    if (deckIdParam) {
+        const boxes = Array.from(document.querySelectorAll('input[name="target_deck_ids"]'));
+        const hasMatch = boxes.some(cb => String(cb.value) === deckIdParam);
+        if (hasMatch) {
+            boxes.forEach(cb => { cb.checked = String(cb.value) === deckIdParam; });
+            updateDeckCounter();
+        }
+    }
+
+    if (singleCard) {
+        switchInputMode('single');
+        selectSingleCard(singleCard).then(() => {
+            if (autorun) runAddEvaluation();
+        });
+        return true;
+    }
+
+    if (batchCards) {
+        switchInputMode('batch');
+        const el = document.getElementById('input-batch-cards');
+        if (el) {
+            el.value = batchCards.includes('\n') ? batchCards : batchCards.split(';').map(s => s.trim()).filter(Boolean).join('\n');
+        }
+        if (autorun) runAddEvaluation();
+        return true;
+    }
+
+    return false;
+}
 
 function switchInputMode(mode) {
     currentInputMode = mode;
@@ -525,7 +564,7 @@ function renderCardMatrix(cardMatrix) {
                         </div>
                     </div>
                     <div class="flex items-center space-x-2">
-                        <button data-card-name="${cardName.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}" onclick="quickAddToWatchlist(this.getAttribute('data-card-name'))" class="btn-bridge px-3 py-1.5 text-xs font-mono text-[#00CED1] flex items-center space-x-1" title="Track price on Watchlist">
+                        <button data-card-name="${cardName.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}" onclick="quickAddToWatchlist(this.getAttribute('data-card-name'), this)" class="btn-bridge px-3 py-1.5 text-xs font-mono text-[#00CED1] flex items-center space-x-1" title="Track price on Watchlist">
                             <span>+ Watchlist</span>
                         </button>
                     </div>
@@ -901,10 +940,19 @@ async function directAddCardToDeck(deckId, cardName) {
     }
 }
 
-async function quickAddToWatchlist(cardName) {
+async function quickAddToWatchlist(cardName, btnEl = null) {
     const notify = (msg, type = 'info') => {
         if (typeof showToast === 'function') showToast(msg, type);
         else alert(msg);
+    };
+    const swapToAnchorLink = (watchlistId) => {
+        if (!btnEl || !watchlistId) return;
+        const link = document.createElement('a');
+        link.href = `/deals?anchor_id=${encodeURIComponent(watchlistId)}#lots`;
+        link.className = 'btn-bridge px-3 py-1.5 text-xs font-mono text-[#00CED1] border-[#00CED1]/60 hover:bg-[#00CED1] hover:text-[#10141D] font-bold flex items-center space-x-1 transition';
+        link.title = `Open Deal Finder (Seller Lot Finder) with ${cardName} as anchor card`;
+        link.textContent = '🎯 Deal Anchor';
+        btnEl.replaceWith(link);
     };
     try {
         const resp = await fetch('/api/watchlist/add', {
@@ -923,8 +971,10 @@ async function quickAddToWatchlist(cardName) {
         }
         if (resp.ok || res.success) {
             notify(res.message || `✓ '${cardName}' added to your surveillance Watchlist.`, 'success');
+            swapToAnchorLink(res.card && res.card.id);
         } else if (resp.status === 409) {
             notify(res.error || `'${cardName}' is already on your watchlist.`, 'info');
+            swapToAnchorLink(res.existing_id);
         } else {
             notify(res.error || 'Failed to add to watchlist.', 'error');
         }

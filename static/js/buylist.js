@@ -1149,9 +1149,44 @@ function readManifestFile(file) {
     reader.readAsText(file);
 }
 
+function initBuylistFromUrl() {
+    const params = new URLSearchParams(window.location.search || "");
+    const gameParam = (params.get("game") || "").trim();
+    const gameSel = document.getElementById("buylist-global-game");
+    if (gameParam && gameSel && Array.from(gameSel.options).some(o => o.value === gameParam)) {
+        gameSel.value = gameParam;
+    }
+
+    const q = (params.get("q") || params.get("card") || "").trim();
+    const cards = (params.get("cards") || "").trim();
+
+    if (q) {
+        setBuylistMode("single");
+        const input = document.getElementById("buylist-search-input");
+        if (input) input.value = q;
+        const clearBtn = document.getElementById("btn-clear-single-search");
+        if (clearBtn) clearBtn.classList.remove("hidden");
+        triggerSingleBuylistSearch();
+        return true;
+    }
+
+    if (cards) {
+        setBuylistMode("bulk");
+        const textarea = document.getElementById("bulk-buylist-input");
+        if (textarea) {
+            textarea.value = cards;
+            if (typeof updateBulkBuylistCount === "function") updateBulkBuylistCount();
+        }
+        return true;
+    }
+
+    return false;
+}
+
 // Setup Dropzone Drag-and-Drop & Cart Initialization
 document.addEventListener("DOMContentLoaded", () => {
     initBuylistCart();
+    initBuylistFromUrl();
 
     const dropzone = document.getElementById("buylist-dropzone");
     const fileInput = document.getElementById("buylist-file-input");

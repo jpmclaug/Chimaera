@@ -1339,10 +1339,11 @@ function renderMobileCardRow(card) {
     }
 
     const isOrderedBinder = (card.binder_name || '').toLowerCase() === 'ordered';
+    const encodedCardName = encodeURIComponent(card.name || '');
     const allocBadge = isOrderedBinder
-        ? `<span class="text-[9px] px-1.5 py-0.2 bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/50 uppercase font-bold">🚚 Ordered</span>`
+        ? `<a href="/orders?q=${encodedCardName}" class="text-[9px] px-1.5 py-0.2 bg-[#F59E0B]/20 hover:bg-[#F59E0B] text-[#F59E0B] hover:text-slate-950 border border-[#F59E0B]/50 uppercase font-bold transition" title="View in TCGplayer Orders Tracker">🚚 Ordered</a>`
         : (isAllocated
-            ? `<span class="text-[9px] px-1.5 py-0.2 bg-[#C084FC]/20 text-[#C084FC] border border-[#C084FC]/40 uppercase font-bold">In ${allocatedDecks.length} Deck${allocatedDecks.length > 1 ? 's' : ''}</span>`
+            ? `<a href="/commander?deck_id=${encodeURIComponent(allocatedDecks[0].deck_id || '')}" class="text-[9px] px-1.5 py-0.2 bg-[#C084FC]/20 hover:bg-[#C084FC] text-[#C084FC] hover:text-slate-950 border border-[#C084FC]/40 uppercase font-bold transition" title="Inspect ${escapeHtml(allocatedDecks.map(d => d.deck_name).join(', '))}">In ${allocatedDecks.length} Deck${allocatedDecks.length > 1 ? 's' : ''}</a>`
             : `<span class="text-[9px] px-1.5 py-0.2 bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/30 font-bold uppercase">Free</span>`);
 
     const previewAttrs = card.image_uri ? `
@@ -1377,11 +1378,13 @@ function renderMobileCardRow(card) {
                     </div>
                 </div>
             </div>
-            <div class="flex items-center gap-2 flex-shrink-0">
+            <div class="flex items-center gap-1.5 flex-shrink-0">
                 <div class="text-right">
                     <div class="text-xs font-bold text-[#10B981]">${totalVal}</div>
                     <div class="text-[10px] text-[#64748B]">${effectivePrice} ea</div>
                 </div>
+                <a href="/add-evaluator?card=${encodedCardName}" class="p-1.5 bg-[#10141D] hover:bg-[#00CED1]/20 text-[#00CED1] border border-[#263245] hover:border-[#00CED1]/50 text-xs leading-none transition" title="Evaluate ${escapeHtml(card.name)} for your Commander decks">🧠</a>
+                <a href="/buylist?q=${encodedCardName}" class="p-1.5 bg-[#10141D] hover:bg-[#2DD4BF]/20 text-[#2DD4BF] border border-[#263245] hover:border-[#2DD4BF]/50 text-xs leading-none transition" title="Check Mighty Meeple buylist quote for ${escapeHtml(card.name)}">💵</a>
                 <button onclick="deleteCard(${card.id}, '${escapeHtml(card.name)}')" 
                         class="p-1.5 hover:bg-[#DC143C]/20 text-[#64748B] hover:text-[#FF3358] border border-transparent hover:border-[#DC143C]/50 transition" title="Delete card">
                     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1406,22 +1409,28 @@ function renderCardRow(card) {
     }
 
     let allocHtml = '';
+    const encodedCardName = encodeURIComponent(card.name || '');
     const isOrderedBinder = (card.binder_name || '').toLowerCase() === 'ordered';
     if (isOrderedBinder) {
         allocHtml = `
-            <span class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 bg-[#F59E0B]/20 text-[#F59E0B] border border-[#F59E0B]/50 uppercase font-bold">
+            <a href="/orders?q=${encodedCardName}" class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 bg-[#F59E0B]/20 hover:bg-[#F59E0B] text-[#F59E0B] hover:text-slate-950 border border-[#F59E0B]/50 uppercase font-bold transition" title="Track this card in TCGplayer Orders">
                 <span>🚚 Ordered (In Transit)</span>
-            </span>
+            </a>
         `;
     } else if (isAllocated) {
         const deckNames = allocatedDecks.map(d => escapeHtml(d.deck_name)).join(', ');
+        const deckLinks = allocatedDecks.map(d =>
+            d.deck_id
+                ? `<a href="/commander?deck_id=${encodeURIComponent(d.deck_id)}" class="hover:text-[#00CED1] hover:underline transition">${escapeHtml(d.deck_name)}</a>`
+                : escapeHtml(d.deck_name)
+        ).join(', ');
         allocHtml = `
             <div class="space-y-0.5">
                 <span class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 bg-[#C084FC]/20 text-[#C084FC] border border-[#C084FC]/40 uppercase font-bold">
                     <span>In ${allocatedDecks.length} Deck${allocatedDecks.length > 1 ? 's' : ''}</span>
                 </span>
-                <div class="text-[9px] text-[#64748B] truncate max-w-[200px]" title="${deckNames}">
-                    ${deckNames}
+                <div class="text-[9px] text-[#94A3B8] truncate max-w-[200px]" title="${deckNames}">
+                    ${deckLinks}
                 </div>
             </div>
         `;
@@ -1504,12 +1513,16 @@ function renderCardRow(card) {
                 ${totalVal}
             </td>
             <td class="py-3 px-4 text-center">
-                <button onclick="deleteCard(${card.id}, '${escapeHtml(card.name)}')" 
-                        class="p-1 hover:bg-[#DC143C]/20 text-[#64748B] hover:text-[#FF3358] border border-transparent hover:border-[#DC143C]/50 transition" title="Delete card">
-                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
-                    </svg>
-                </button>
+                <div class="inline-flex items-center justify-center gap-1">
+                    <a href="/add-evaluator?card=${encodedCardName}" class="p-1 bg-[#10141D] hover:bg-[#00CED1]/20 text-[#00CED1] border border-[#263245] hover:border-[#00CED1]/50 text-[11px] leading-none transition" title="Evaluate ${escapeHtml(card.name)} for your Commander decks">🧠</a>
+                    <a href="/buylist?q=${encodedCardName}" class="p-1 bg-[#10141D] hover:bg-[#2DD4BF]/20 text-[#2DD4BF] border border-[#263245] hover:border-[#2DD4BF]/50 text-[11px] leading-none transition" title="Check Mighty Meeple buylist quote for ${escapeHtml(card.name)}">💵</a>
+                    <button onclick="deleteCard(${card.id}, '${escapeHtml(card.name)}')" 
+                            class="p-1 hover:bg-[#DC143C]/20 text-[#64748B] hover:text-[#FF3358] border border-transparent hover:border-[#DC143C]/50 transition" title="Delete card">
+                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                        </svg>
+                    </button>
+                </div>
             </td>
         </tr>
     `;

@@ -3843,7 +3843,10 @@ def create_app(test_config=None):
                 WatchlistItem.finish == finish,
             ).first()
             if existing:
-                return jsonify({"error": f"'{name}' (Any Version, {finish.capitalize()}) is already on your watchlist."}), 409
+                return jsonify({
+                    "error": f"'{name}' (Any Version, {finish.capitalize()}) is already on your watchlist.",
+                    "existing_id": existing.id,
+                }), 409
         else:
             existing = WatchlistItem.query.filter(
                 WatchlistItem.user_id == user.id,
@@ -3854,7 +3857,10 @@ def create_app(test_config=None):
                 WatchlistItem.finish == finish,
             ).first()
             if existing:
-                return jsonify({"error": f"'{name}' ({set_code} #{collector_number or '?'}, {finish.capitalize()}) is already on your watchlist."}), 409
+                return jsonify({
+                    "error": f"'{name}' ({set_code} #{collector_number or '?'}, {finish.capitalize()}) is already on your watchlist.",
+                    "existing_id": existing.id,
+                }), 409
 
         # Resolve canonical info and metadata from Scryfall
         card_info = None

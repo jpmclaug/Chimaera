@@ -1581,11 +1581,14 @@
             </div>
 
             <!-- Modal Footer -->
-            <div class="flex items-center justify-between pt-2.5 mt-3 border-t border-[#263245] flex-shrink-0 text-xs font-mono">
-                <span class="text-[11px] text-[#64748B]">ESC to dismiss</span>
-                <button type="button" onclick="closeCardImageModal()" class="btn-bridge px-3 py-1.5 text-xs text-[#94A3B8] hover:text-white uppercase font-bold">
-                    Close
-                </button>
+            <div class="pt-2.5 mt-3 border-t border-[#263245] flex-shrink-0 text-xs font-mono space-y-2">
+                <div id="modal-card-image-actions" class="hidden flex flex-wrap items-center gap-1.5"></div>
+                <div class="flex items-center justify-between">
+                    <span class="text-[11px] text-[#64748B]">ESC to dismiss</span>
+                    <button type="button" onclick="closeCardImageModal()" class="btn-bridge px-3 py-1.5 text-xs text-[#94A3B8] hover:text-white uppercase font-bold">
+                        Close
+                    </button>
+                </div>
             </div>
         </div>
     </div>

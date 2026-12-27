@@ -135,22 +135,120 @@ function filterAnchorCardOptions() {
     });
 }
 
+function addAnchorCardById(cardId) {
+    const select = document.getElementById("lot-anchor-card-select");
+    const id = parseInt(cardId, 10);
+    if (!select || !Number.isFinite(id) || id <= 0) return null;
+
+    const existing = selectedAnchorCards.find(c => c.id === id);
+    if (existing) return existing;
+
+    const opt = Array.from(select.options).find(o => parseInt(o.value, 10) === id);
+    if (!opt) return null;
+
+    const card = {
+        id,
+        name: opt.dataset?.name || opt.textContent?.trim() || "",
+        setCode: opt.dataset?.set || "",
+        collectorNumber: opt.dataset?.collectorNumber || "",
+        finish: opt.dataset?.finish || "",
+        flavor: opt.dataset?.flavor || "",
+    };
+    selectedAnchorCards.push(card);
+    renderSelectedAnchorCards();
+    return card;
+}
+
 function addAnchorCardFromSelect() {
     const select = document.getElementById("lot-anchor-card-select");
     if (!select || !select.value) return;
-    const id = parseInt(select.value, 10);
-    const opt = select.selectedOptions[0];
-    const name = opt?.dataset?.name || opt?.textContent?.trim() || "";
-    const setCode = opt?.dataset?.set || "";
-    const collectorNumber = opt?.dataset?.collectorNumber || "";
-    const finish = opt?.dataset?.finish || "";
-    const flavor = opt?.dataset?.flavor || "";
+    addAnchorCardById(select.value);
+    select.value = "";
+}
 
-    if (id && !selectedAnchorCards.some(c => c.id === id)) {
-        selectedAnchorCards.push({ id, name, setCode, collectorNumber, finish, flavor });
+function openLotFinderWithAnchors(cardIds, options = {}) {
+    const idList = Array.isArray(cardIds) ? cardIds : [cardIds];
+    switchDealsSection("lots");
+    setLotFinderMode("anchor_card");
+
+    if (options.replace !== false) {
+        selectedAnchorCards = [];
         renderSelectedAnchorCards();
     }
-    select.value = "";
+
+    if (options.matchMode === "any" || options.matchMode === "all") {
+        setAnchorMatchMode(options.matchMode);
+    }
+
+    const added = [];
+    idList.forEach(rawId => {
+        const card = addAnchorCardById(rawId);
+        if (card && !added.some(c => c.id === card.id)) {
+            added.push(card);
+        }
+    });
+
+    const statusText = document.getElementById("lot-status-text");
+    if (added.length > 0) {
+        if (statusText) {
+            const label = added.length === 1
+                ? `Anchor selected: ${added[0].name}`
+                : `${added.length} anchor cards selected`;
+            statusText.textContent = `${label} — adjust filters or click SCAN TCGPLAYER SELLERS.`;
+        }
+        if (options.scroll !== false) {
+            const anchorBox = document.getElementById("lot-anchor-card-box") || document.getElementById("deals-lot-finder-container");
+            if (anchorBox && typeof anchorBox.scrollIntoView === "function") {
+                anchorBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            }
+        }
+        if (options.autorun) {
+            runTcgplayerLotScan();
+        }
+    } else if (typeof showToast === "function") {
+        showToast("That watchlist card is not available as an active anchor card.", "warning");
+    }
+
+    return added;
+}
+
+function initLotFinderFromUrl() {
+    const params = new URLSearchParams(window.location.search || "");
+    const rawIds = [];
+
+    params.getAll("anchor_id").forEach(val => {
+        const clean = (val || "").trim();
+        if (clean) rawIds.push(clean);
+    });
+
+    const multiAnchors = (params.get("anchor_ids") || "").trim();
+    if (multiAnchors) {
+        multiAnchors.split(",").forEach(part => {
+            const clean = part.trim();
+            if (clean) rawIds.push(clean);
+        });
+    }
+
+    const uniqueIds = [];
+    rawIds.forEach(raw => {
+        const parsed = parseInt(raw, 10);
+        if (Number.isFinite(parsed) && parsed > 0 && !uniqueIds.includes(parsed)) {
+            uniqueIds.push(parsed);
+        }
+    });
+
+    if (uniqueIds.length === 0) return false;
+
+    const matchMode = (params.get("anchor_match") || "").trim().toLowerCase();
+    const autorun = params.get("autorun") === "1";
+
+    openLotFinderWithAnchors(uniqueIds, {
+        replace: true,
+        matchMode: (matchMode === "any" || matchMode === "all") ? matchMode : undefined,
+        autorun,
+        scroll: false,
+    });
+    return true;
 }
 
 function removeAnchorCard(cardId) {
@@ -1985,6 +2083,12 @@ async function manualSellerAdd(action) {
 
 document.addEventListener("DOMContentLoaded", () => {
     if (typeof switchDealsSection !== "function") return;
+    if (initLotFinderFromUrl()) {
+        return;
+    }
+    if (typeof initSellerScoutFromUrl === "function" && initSellerScoutFromUrl()) {
+        return;
+    }
     if (window.location.hash === "#retailers") {
         switchDealsSection("retailers");
     } else if (window.location.hash === "#lots") {

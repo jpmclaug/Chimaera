@@ -186,6 +186,34 @@ function openCardImageModal(imageUri, cardName, setCode, collectorNumber, finish
         }
     }
 
+    const actionsEl = document.getElementById("modal-card-image-actions");
+    if (actionsEl) {
+        const cleanName = String(cardName || "").trim();
+        const isSealedFinish = String(finish || "").trim().toLowerCase() === "sealed";
+        if (cleanName && !isSealedFinish) {
+            const encName = encodeURIComponent(cleanName);
+            const path = (window.location && window.location.pathname) || "/";
+            const links = [];
+            if (!path.startsWith("/add-evaluator")) {
+                links.push(`<a href="/add-evaluator?card=${encName}" class="px-2 py-1 bg-[#10141D] hover:bg-[#00CED1]/20 text-[#00CED1] border border-[#263245] hover:border-[#00CED1]/60 text-[10px] font-bold uppercase transition" title="Evaluate ${escapeHtml(cleanName)} for your Commander decks">🧠 Eval Decks</a>`);
+            }
+            if (!path.startsWith("/inventory")) {
+                links.push(`<a href="/inventory?q=${encName}" class="px-2 py-1 bg-[#10141D] hover:bg-[#10B981]/20 text-[#10B981] border border-[#263245] hover:border-[#10B981]/60 text-[10px] font-bold uppercase transition" title="Search ${escapeHtml(cleanName)} in Collection / Binder">💼 Binder</a>`);
+            }
+            if (!path.startsWith("/buylist")) {
+                links.push(`<a href="/buylist?q=${encName}" class="px-2 py-1 bg-[#10141D] hover:bg-[#2DD4BF]/20 text-[#2DD4BF] border border-[#263245] hover:border-[#2DD4BF]/60 text-[10px] font-bold uppercase transition" title="Check Mighty Meeple buylist quote for ${escapeHtml(cleanName)}">💵 Buylist</a>`);
+            }
+            if (path !== "/") {
+                links.push(`<a href="/?q=${encName}" class="px-2 py-1 bg-[#10141D] hover:bg-[#C084FC]/20 text-[#C084FC] border border-[#263245] hover:border-[#C084FC]/60 text-[10px] font-bold uppercase transition" title="Find ${escapeHtml(cleanName)} in Watchlist">👁 Watchlist</a>`);
+            }
+            actionsEl.innerHTML = links.join("");
+            actionsEl.classList.toggle("hidden", links.length === 0);
+        } else {
+            actionsEl.innerHTML = "";
+            actionsEl.classList.add("hidden");
+        }
+    }
+
     // Set dataset tracker to avoid async image swap race conditions
     imgElem.dataset.currentCard = cardName || imageUri;
 
@@ -3116,6 +3144,22 @@ function clearCardSelection() {
     updateBulkActionBar();
 }
 
+function openDealFinderWithSelectedAnchors() {
+    const ids = Array.from(selectedCardIds).filter(id => {
+        const row = document.getElementById(`card-row-${id}`);
+        if (row && row.dataset.isSealed === "true") return false;
+        return true;
+    });
+    if (ids.length === 0) {
+        showToast("Select at least one single card to use as a Deal Finder anchor.", "warning");
+        return;
+    }
+    const query = ids.length === 1
+        ? `anchor_id=${encodeURIComponent(ids[0])}`
+        : `anchor_ids=${ids.map(id => encodeURIComponent(id)).join(",")}`;
+    window.location.href = `/deals?${query}#lots`;
+}
+
 async function executeBulkTerminate() {
     const count = selectedCardIds.size;
     if (count === 0) {
@@ -3386,6 +3430,9 @@ function hydrateWatchlistCompactIfNeeded() {
         const buyBtn = (best && best.product_url)
             ? `<a href="${escapeHtml(best.product_url)}" target="_blank" rel="noopener" class="btn-crimson px-2.5 py-1 text-[11px] uppercase font-bold" title="Buy on ${escapeHtml(best.vendor_name)} ($${Number(best.price).toFixed(2)})">Buy $${Number(best.price).toFixed(2)}</a>`
             : "";
+        const anchorBtn = !item.is_sealed
+            ? `<a href="/deals?anchor_id=${item.id}#lots" class="btn-bridge px-2 py-1 text-[11px] text-[#00CED1] hover:text-white uppercase font-bold" title="Open Deal Finder with ${escapeHtml(item.name)} as anchor card">🎯 Anchor</a>`
+            : "";
         return `<div class="watchlist-card compact-card ${item.is_deal ? "is-deal" : ""} ${isSelected ? "is-selected" : ""} flex flex-col sm:flex-row sm:items-center justify-between gap-3 font-mono"
             ${buildWatchlistCommonAttrs(item, idx, true)} id="compact-card-${item.id}">
             <div class="flex items-center space-x-2.5 sm:space-x-3 min-w-0 flex-1">
@@ -3418,8 +3465,9 @@ function hydrateWatchlistCompactIfNeeded() {
                         ${hasLow ? `<span id="compact-lowest-val-${item.id}" class="${item.is_deal ? "text-[#FF3358]" : "text-[#00CED1]"}" data-lowest="${item.lowest_price}">$${Number(item.lowest_price).toFixed(2)}</span>` : `<span id="compact-lowest-val-${item.id}" class="text-[#FF3358] text-[11px] uppercase" data-lowest="">OOS</span>`}
                     </div>
                 </div>
-                <div class="flex items-center space-x-1.5">
+                <div class="flex items-center flex-wrap gap-1.5">
                     <button type="button" onclick="toggleSingleCardSelection(${item.id})" id="btn-select-compact-${item.id}" class="btn-bridge px-2 py-1 text-[11px] ${isSelected ? "text-[#00CED1]" : "text-[#94A3B8]"} hover:text-[#00CED1]" title="Toggle Target Selection"><span class="btn-select-label-${item.id}">${isSelected ? "✓ Selected" : "Select"}</span></button>
+                    ${anchorBtn}
                     ${buyBtn}
                     <button id="compact-edit-btn-${item.id}" onclick="${buildEditTargetOnclick(item)}" class="btn-bridge px-2 py-1 text-[11px] text-[#00CED1] hover:text-white" title="Edit Target & Tag">Edit</button>
                     <button onclick="triggerRefreshCard(${item.id})" class="btn-bridge px-2 py-1 text-[11px] text-[#94A3B8] hover:text-white" title="Poll Price"><svg class="w-3 h-3 text-[#00CED1] refresh-icon-${item.id}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg></button>
@@ -3443,7 +3491,8 @@ function buildSwipeVendorRow(label, vp, isEbay = false) {
         }
     }
     const sellerKeyHtml = (label === "TCGplayer" && vp && vp.seller_key)
-        ? renderTcgSellerKeyBadge(vp.seller_key, "TCGplayer", { compact: true })
+        ? renderTcgSellerKeyBadge(vp.seller_key, "TCGplayer", { compact: true }) +
+          `<a href="/deals?seller=${encodeURIComponent(vp.seller_key)}&autorun=1#scout" class="px-1.5 py-0.2 bg-[#10B981]/15 hover:bg-[#10B981] text-[#10B981] hover:text-[#10141D] border border-[#10B981]/40 text-[9px] font-bold uppercase transition" title="Open Seller Scout for seller ${escapeHtml(vp.seller_key)}">🎯 Scout</a>`
         : "";
     return `<div class="flex items-center justify-between gap-2 text-xs bg-[#10141D] p-2.5 border border-[#263245]"><div class="flex items-center gap-1.5 min-w-0 flex-wrap"><span class="text-[#94A3B8]">${label}</span>${sellerKeyHtml}</div><div class="flex items-center space-x-2 flex-shrink-0">${valHtml}</div></div>`;
 }
@@ -3496,7 +3545,8 @@ function hydrateWatchlistSwipeIfNeeded() {
                 </div>
                 <div class="mt-4 pt-3 border-t border-[#263245] flex items-center justify-between font-mono text-xs flex-wrap gap-2">
                     <button onclick="triggerRefreshCard(${item.id})" class="btn-bridge px-3 py-1.5 text-xs text-[#94A3B8] hover:text-white flex items-center space-x-1.5 uppercase font-medium"><svg class="w-3.5 h-3.5 text-[#00CED1] refresh-icon-${item.id}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg><span>Poll</span></button>
-                    <div class="flex items-center space-x-2">
+                    <div class="flex items-center flex-wrap gap-1.5">
+                        ${!item.is_sealed ? `<a href="/deals?anchor_id=${item.id}#lots" class="btn-bridge px-2.5 py-1.5 text-xs text-[#00CED1] hover:text-white uppercase font-bold" title="Open Deal Finder with ${escapeHtml(item.name)} as anchor card">🎯 Deal Anchor</a>` : ""}
                         <button type="button" onclick="toggleSingleCardSelection(${item.id})" id="btn-select-swipe-${item.id}" class="btn-bridge px-2.5 py-1.5 text-xs ${isSelected ? "text-[#00CED1]" : "text-[#94A3B8]"} hover:text-[#00CED1] uppercase font-bold"><span class="btn-select-label-${item.id}">${isSelected ? "✓ Selected" : "Select"}</span></button>
                         <button id="swipe-edit-btn-${item.id}" onclick="${buildEditTargetOnclick(item)}" class="btn-bridge px-3 py-1.5 text-[#00CED1] hover:text-white uppercase font-bold">Edit Target</button>
                         <button onclick="deleteCard(${item.id}, '${escapeHtml(escapeSingleJsQuote(item.name))}')" class="btn-bridge px-2.5 py-1.5 text-[#DC143C] hover:text-[#FF3358] uppercase font-bold">Inactivate</button>
@@ -3634,6 +3684,7 @@ function hydrateDealsCompactIfNeeded() {
             <div class="flex items-center justify-between sm:justify-end gap-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#263245]/60">
                 <div class="text-right"><div class="text-[10px] text-[#94A3B8] uppercase">Target / Deal</div><div class="text-xs font-bold"><span class="text-[#94A3B8]" id="compact-target-price-${item.id}">$${Number(item.target_price || 0).toFixed(2)}</span><span class="text-[#64748B]"> / </span><span class="text-[#FF3358]">$${Number(item.lowest_price || 0).toFixed(2)}</span></div></div>
                 <div class="flex items-center space-x-1.5">
+                    ${!item.is_sealed ? `<button type="button" onclick="openLotFinderWithAnchors(${item.id})" class="btn-bridge px-2 py-1.5 text-[#00CED1] hover:text-white text-[10px] uppercase font-bold" title="Open Seller Lot Finder with ${escapeHtml(item.name)} as anchor card">🎯 ANCHOR</button>` : ""}
                     ${best && best.product_url ? `<a href="${escapeHtml(best.product_url)}" target="_blank" rel="noopener" class="btn-crimson px-3 py-1.5 text-xs uppercase font-bold flex-shrink-0" title="Acquire on ${escapeHtml(best.vendor_name)}">Buy $${Number(best.price).toFixed(2)} &rarr;</a>` : ""}
                     <button onclick="${buildEditTargetOnclick(item)}" class="btn-bridge p-1.5 text-[#00CED1] hover:text-white text-[10px] uppercase font-bold" title="Edit Target">EDIT</button>
                 </div>
@@ -3658,7 +3709,7 @@ function hydrateDealsSwipeIfNeeded() {
         const vendorBox = best
             ? `<div class="mt-3 bg-[#10141D] p-3.5 border border-[#263245] font-mono">
                 <div class="text-xs text-[#00CED1] uppercase font-bold tracking-wider">Optimal Acquisition Source</div>
-                <div class="flex items-center justify-between gap-2 mt-2"><div class="text-sm font-bold text-white flex items-center gap-1.5 flex-wrap"><span>${escapeHtml(best.vendor_name)}</span>${best.seller_key ? renderTcgSellerKeyBadge(best.seller_key, best.vendor_name, { compact: true }) : ""}<span class="text-xs text-[#94A3B8] font-normal">(${escapeHtml(best.condition || "NM")})</span></div><span class="text-sm font-bold text-[#00CED1]">$${Number(best.price).toFixed(2)}</span></div>
+                <div class="flex items-center justify-between gap-2 mt-2"><div class="text-sm font-bold text-white flex items-center gap-1.5 flex-wrap"><span>${escapeHtml(best.vendor_name)}</span>${best.seller_key ? renderTcgSellerKeyBadge(best.seller_key, best.vendor_name, { compact: true }) + `<button type="button" onclick="if (typeof openSellerInScout === 'function') openSellerInScout('${escapeHtml(escapeSingleJsQuote(best.seller_key))}', '${escapeHtml(escapeSingleJsQuote(best.vendor_name))}', 'Priority Deals', true)" class="px-1.5 py-0.2 bg-[#10B981]/15 hover:bg-[#10B981] text-[#10B981] hover:text-[#10141D] border border-[#10B981]/40 text-[9px] font-bold uppercase transition" title="Run Seller Scout on seller ${escapeHtml(best.seller_key)}">🎯 Scout</button>` : ""}<span class="text-xs text-[#94A3B8] font-normal">(${escapeHtml(best.condition || "NM")})</span></div><span class="text-sm font-bold text-[#00CED1]">$${Number(best.price).toFixed(2)}</span></div>
                 ${best.product_url ? `<a href="${escapeHtml(best.product_url)}" target="_blank" rel="noopener" class="btn-crimson mt-3 block w-full text-center py-2.5 text-xs uppercase font-bold tracking-wider">Execute Acquisition on ${escapeHtml(best.vendor_name)} &rarr;</a>` : ""}
               </div>`
             : "";
@@ -3685,7 +3736,8 @@ function hydrateDealsSwipeIfNeeded() {
                 </div>
                 <div class="mt-4 pt-3 border-t border-[#263245] flex items-center justify-between font-mono text-xs">
                     <button onclick="triggerRefreshCard(${item.id})" class="btn-bridge px-3 py-1.5 text-xs text-[#94A3B8] hover:text-white flex items-center space-x-1.5 uppercase font-medium"><svg class="w-3.5 h-3.5 text-[#00CED1] refresh-icon-${item.id}" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="square" stroke-linejoin="miter" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg><span>Poll Prices</span></button>
-                    <div class="flex items-center space-x-3">
+                    <div class="flex items-center flex-wrap gap-3">
+                        ${!item.is_sealed ? `<button type="button" onclick="openLotFinderWithAnchors(${item.id})" class="text-[#00CED1] hover:text-white uppercase font-medium" title="Open Seller Lot Finder with ${escapeHtml(item.name)} as anchor card">🎯 Lot Anchor</button>` : ""}
                         <button onclick="${buildEditTargetOnclick(item)}" class="text-[#00CED1] hover:text-white uppercase font-medium">Edit Target</button>
                         <button onclick="deleteCard(${item.id}, '${escapeHtml(escapeSingleJsQuote(item.name))}')" class="text-[#64748B] hover:text-[#FF3358] uppercase font-medium">Inactivate</button>
                     </div>
@@ -4987,6 +5039,21 @@ document.addEventListener("DOMContentLoaded", () => {
     // Restore saved view mode preference
     const savedMode = localStorage.getItem("chimaera_view_mode") || "grid";
     setViewMode(savedMode);
+
+    // Apply URL query deep-links for Watchlist (/?q=<card>&tag=<tag>)
+    const wlSearchInput = document.getElementById("watchlist-search");
+    if (wlSearchInput && window.location && window.location.search) {
+        const wlParams = new URLSearchParams(window.location.search);
+        const initialTag = (wlParams.get("tag") || "").trim();
+        const initialQuery = (wlParams.get("q") || wlParams.get("card") || "").trim();
+        if (initialTag) {
+            filterByTag(initialTag);
+        }
+        if (initialQuery) {
+            wlSearchInput.value = initialQuery;
+            filterWatchlist();
+        }
+    }
 
     // Close Logo Dropdown Menu on click outside
     document.addEventListener("click", (e) => {

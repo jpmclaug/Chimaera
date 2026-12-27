@@ -602,7 +602,7 @@
                     <div class="flex items-center justify-between gap-2 text-xs bg-[#10141D] px-3 py-1.5 border border-[#263245]">
                         <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
                             <span class="text-[#94A3B8] text-xs font-medium">TCGplayer</span>
-                            {% if tcg and tcg.tcg_seller_key %}{% with seller_key=tcg.tcg_seller_key, seller_name='TCGplayer', compact=true %}{% include 'partials/tcg_seller_key_badge.html' %}{% endwith %}{% endif %}
+                            {% if tcg and tcg.tcg_seller_key %}{% with seller_key=tcg.tcg_seller_key, seller_name='TCGplayer', compact=true %}{% include 'partials/tcg_seller_key_badge.html' %}{% endwith %}<a href="/deals?seller={{ tcg.tcg_seller_key|urlencode }}&autorun=1#scout" class="px-1.5 py-0.2 bg-[#10B981]/15 hover:bg-[#10B981] text-[#10B981] hover:text-[#10141D] border border-[#10B981]/40 text-[9px] font-bold uppercase transition" title="Open TCGplayer Seller Scout for seller {{ tcg.tcg_seller_key }}">🎯 Scout</a>{% endif %}
                         </div>
                         <div class="flex items-center space-x-2 flex-shrink-0">
                             {% if tcg and tcg.price > 0 %}
@@ -922,6 +922,15 @@
                 </button>
 
                 <div class="flex items-center gap-1.5 flex-wrap">
+                    {% if not item.is_sealed %}
+                    <a href="/deals?anchor_id={{ item.id }}#lots"
+                        id="btn-anchor-grid-{{ item.id }}"
+                        class="min-h-[38px] px-2 py-1 inline-flex items-center space-x-1 border border-[#263245] bg-[#10141D] text-[#00CED1] hover:border-[#00CED1] hover:text-white uppercase font-bold transition"
+                        title="Open Deal Finder (Seller Lot Finder) with {{ item.name }} as anchor card">
+                        <span>🎯</span>
+                        <span>Deal Anchor</span>
+                    </a>
+                    {% endif %}
                     <button type="button"
                         data-item-id="{{ item.id }}"
                         data-card-name="{{ item.name }}"
@@ -1011,6 +1020,9 @@
         <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
             <button type="button" onclick="selectAllVisibleCards()" id="btn-bulk-select-all" class="btn-bridge px-2.5 py-1.5 text-[11px] uppercase font-bold text-white hover:text-[#00CED1]" title="Select all currently visible targets">
                 Select All
+            </button>
+            <button type="button" onclick="openDealFinderWithSelectedAnchors()" class="btn-bridge px-2.5 py-1.5 text-[11px] uppercase font-bold text-[#00CED1] border-[#00CED1]/50 hover:bg-[#00CED1]/20 flex items-center space-x-1" title="Open Deal Finder (Seller Lot Finder) with selected card(s) as anchor(s)">
+                <span>🎯 Deal Anchor</span>
             </button>
             <button type="button" onclick="openBulkTagModal()" class="btn-bridge px-2.5 py-1.5 text-[11px] uppercase font-bold text-[#C084FC] border-[#9333EA]/50 hover:bg-[#9333EA]/20 flex items-center space-x-1" title="Assign tag to selected targets">
                 <span>🏷️ Bulk Tag</span>

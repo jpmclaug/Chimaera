@@ -321,7 +321,7 @@
                     <div class="flex items-center justify-between gap-2 mt-1.5">
                         <div class="text-xs font-bold text-white flex items-center flex-wrap gap-1.5">
                             <span>{{ best.vendor_name }}</span>
-                            {% if best.tcg_seller_key %}{% with seller_key=best.tcg_seller_key, seller_name=best.vendor_name, compact=true %}{% include 'partials/tcg_seller_key_badge.html' %}{% endwith %}{% endif %}
+                            {% if best.tcg_seller_key %}{% with seller_key=best.tcg_seller_key, seller_name=best.vendor_name, compact=true %}{% include 'partials/tcg_seller_key_badge.html' %}{% endwith %}<button type="button" onclick="if (typeof openSellerInScout === 'function') openSellerInScout('{{ best.tcg_seller_key|e }}', '{{ best.vendor_name|replace("'", "\\'") }}', 'Priority Deals', true)" class="px-1.5 py-0.2 bg-[#10B981]/15 hover:bg-[#10B981] text-[#10B981] hover:text-[#10141D] border border-[#10B981]/40 text-[9px] font-bold uppercase transition" title="Run Seller Scout on seller {{ best.tcg_seller_key }}">🎯 Scout</button>{% endif %}
                             <span class="text-xs text-[#94A3B8] font-normal">({{ best.condition }})</span>
                         </div>
                         <span class="text-xs font-bold text-[#00CED1]">${{ "%.2f"|format(best.price) }}</span>
@@ -356,6 +356,14 @@
                     <span>Poll Prices</span>
                 </button>
                 <div class="flex items-center gap-1.5 flex-wrap">
+                    {% if not item.is_sealed %}
+                    <button type="button" onclick="openLotFinderWithAnchors({{ item.id }})"
+                        class="min-h-[38px] px-2 py-1 inline-flex items-center space-x-1 border border-[#263245] bg-[#10141D] text-[#00CED1] hover:border-[#00CED1] hover:text-white uppercase font-medium transition"
+                        title="Open Seller Lot Finder with {{ item.name }} as anchor card">
+                        <span>🎯</span>
+                        <span>Lot Anchor</span>
+                    </button>
+                    {% endif %}
                     <button onclick="openEditTargetModal({{ item.id }}, '{{ item.name|replace("'", "\\'") }}', {{ item.target_price }}, '{{ (item.tag or "")|replace("'", "\\'") }}', '{{ (item.set_code or "")|replace("'", "\\'") }}', '{{ (item.collector_number or "")|replace("'", "\\'") }}', '{{ (item.finish or "any")|replace("'", "\\'") }}')"
                         class="min-h-[38px] px-2 py-1 inline-flex items-center border border-[#263245] bg-[#10141D] text-[#00CED1] hover:text-white uppercase font-medium">
                         Edit Target

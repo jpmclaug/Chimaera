@@ -122,6 +122,18 @@ function openSellerInScout(sellerKey, sellerName, defaultNote, autoRun) {
     }
 }
 
+function initSellerScoutFromUrl() {
+    const params = new URLSearchParams(window.location.search || "");
+    const sellerKey = (params.get("seller") || params.get("seller_key") || "").trim();
+    if (!sellerKey) return false;
+    const sellerName = (params.get("seller_name") || "").trim();
+    const defaultNote = (params.get("note") || "").trim();
+    const autoRunParam = params.get("autorun");
+    const autoRun = autoRunParam === null ? true : autoRunParam !== "0";
+    openSellerInScout(sellerKey, sellerName, defaultNote, autoRun);
+    return true;
+}
+
 function scoutSellerFromCombinedCart(cartIndex) {
     const carts = (currentCombinedCartsResult && currentCombinedCartsResult.carts) || [];
     const cart = carts[cartIndex];

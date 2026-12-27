@@ -922,19 +922,20 @@ function renderUpgradeTileHtml(item, type) {
         </span>
     `).join("");
 
-    // Binder badge
+    // Binder badge (clickable to open card in Collection / Binder)
     let binderBadge = "";
+    const encCardIn = encodeURIComponent(item.card_in || "");
     if (isFree && item.binders && item.binders.length > 0) {
         binderBadge = `
-            <span class="text-[10px] font-mono px-2 py-0.5 bg-[#10B981]/20 text-[#10B981] border border-[#10B981]/40 font-bold" title="Found in binder: ${item.binders.join(', ')}">
+            <a href="/inventory?q=${encCardIn}" class="text-[10px] font-mono px-2 py-0.5 bg-[#10B981]/20 hover:bg-[#10B981] text-[#10B981] hover:text-slate-950 border border-[#10B981]/40 font-bold transition" title="Inspect in binder: ${escapeTwHtml(item.binders.join(', '))}">
                 📖 ${escapeTwHtml(item.binders.join(', '))} (${item.owned_qty}x)
-            </span>
+            </a>
         `;
     } else if (isFree) {
         binderBadge = `
-            <span class="text-[10px] font-mono px-2 py-0.5 bg-[#10B981]/20 text-[#10B981] border border-[#10B981]/40 font-bold">
+            <a href="/inventory?q=${encCardIn}" class="text-[10px] font-mono px-2 py-0.5 bg-[#10B981]/20 hover:bg-[#10B981] text-[#10B981] hover:text-slate-950 border border-[#10B981]/40 font-bold transition" title="Inspect in Collection / Binder">
                 Owned (${item.owned_qty}x)
-            </span>
+            </a>
         `;
     }
 
@@ -1018,8 +1019,18 @@ function renderUpgradeTileHtml(item, type) {
             ${bracketWarnHtml}
             ${cutHtml}
 
-            <!-- Dismiss Button -->
-            <div class="flex items-center justify-end pt-1">
+            <!-- Actions & Dismiss Row -->
+            <div class="flex items-center justify-between gap-2 pt-1 flex-wrap">
+                ${!isFree ? `
+                    <button type="button"
+                        data-card-name="${escapeTwHtml(item.card_in)}"
+                        data-deck-tag="${escapeTwHtml((currentTwResult && (currentTwResult.deck_name || primaryCmdr)) || '')}"
+                        onclick="addTimewalkedSuggestionToWatchlist(this)"
+                        class="btn-bridge px-2.5 py-1 text-[10px] font-mono text-[#00CED1] border-[#00CED1]/40 hover:border-[#00CED1] hover:text-white uppercase font-bold transition"
+                        title="Track ${escapeTwHtml(item.card_in)} on your Watchlist">
+                        + Watchlist
+                    </button>
+                ` : `<span></span>`}
                 <button type="button" onclick="dismissTimewalkedSuggestion('${cmdrKey}', '${escapeTwHtml(item.card_in)}')" class="text-[10px] font-mono text-[#64748B] hover:text-[#DC143C] uppercase">
                     ✕ Dismiss from suggestions
                 </button>
@@ -1050,6 +1061,64 @@ function dismissTimewalkedSuggestion(cmdrKey, cardName) {
     const cleanId = cardName.replace(/[^a-zA-Z0-9]/g, '');
     const tile = document.getElementById(`tw-tile-${cleanId}`);
     if (tile) tile.remove();
+}
+
+async function addTimewalkedSuggestionToWatchlist(btnEl) {
+    if (!btnEl) return;
+    const cardName = (btnEl.getAttribute("data-card-name") || "").trim();
+    const deckTag = (btnEl.getAttribute("data-deck-tag") || "").trim();
+    if (!cardName) return;
+
+    const origText = btnEl.textContent;
+    btnEl.disabled = true;
+    btnEl.textContent = "Adding...";
+
+    const swapToAnchorLink = (watchlistId) => {
+        if (!watchlistId) {
+            btnEl.textContent = "✓ In Watchlist";
+            return;
+        }
+        const link = document.createElement("a");
+        link.href = `/deals?anchor_id=${encodeURIComponent(watchlistId)}#lots`;
+        link.className = "btn-bridge px-2.5 py-1 text-[10px] font-mono text-[#00CED1] border-[#00CED1]/60 hover:bg-[#00CED1] hover:text-[#10141D] uppercase font-bold transition";
+        link.title = `Open Deal Finder (Seller Lot Finder) with ${cardName} as anchor card`;
+        link.textContent = "🎯 Deal Anchor";
+        btnEl.replaceWith(link);
+    };
+
+    try {
+        const payload = { name: cardName, is_any_version: true };
+        if (deckTag) payload.tag = deckTag;
+        const resp = await fetch("/api/watchlist/add", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok || data.success) {
+            if (typeof showToast === "function") {
+                showToast(data.message || `Added '${cardName}' to your Watchlist.`, "success");
+            }
+            swapToAnchorLink(data.card && data.card.id);
+        } else if (resp.status === 409) {
+            if (typeof showToast === "function") {
+                showToast(data.error || `'${cardName}' is already on your Watchlist.`, "info");
+            }
+            swapToAnchorLink(data.existing_id);
+        } else {
+            btnEl.disabled = false;
+            btnEl.textContent = origText;
+            if (typeof showToast === "function") {
+                showToast(data.error || "Failed to add card to Watchlist.", "error");
+            }
+        }
+    } catch (err) {
+        btnEl.disabled = false;
+        btnEl.textContent = origText;
+        if (typeof showToast === "function") {
+            showToast(`Watchlist error: ${err.message}`, "error");
+        }
+    }
 }
 
 async function applyTimewalkedSwap(btn, deckId, cardOut, cardIn) {

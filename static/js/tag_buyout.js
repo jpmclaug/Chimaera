@@ -463,6 +463,7 @@ function renderActiveBuyoutPlan(plan, data) {
                         ${pkg.seller_rating ? `<div class="text-[11px] text-[#94A3B8]">★ ${pkg.seller_rating}% &bull; ${_buyoutEsc(pkg.seller_sales)} Sales</div>` : ""}
                     </div>
                     <div class="flex flex-wrap items-center gap-1.5">
+                        ${pkg.seller_key ? `<button type="button" onclick="if (typeof openSellerInScout === 'function') openSellerInScout('${_buyoutEsc(pkg.seller_key)}', '${_buyoutEsc((pkg.vendor_name || '').replace(/'/g, "\\'"))}', 'Tag Buyout', true)" class="btn-bridge px-2.5 py-1.5 text-xs bg-[#10B981]/20 text-[#10B981] hover:bg-[#10B981] hover:text-[#10141D] border border-[#10B981]/50 font-bold uppercase transition" title="Run Seller Scout on ${_buyoutEsc(pkg.vendor_name)}">🎯 Scout Store</button>` : ""}
                         <button type="button" onclick="copyBuyoutPackageMassEntry(${pIdx})" class="btn-bridge px-2.5 py-1.5 text-xs bg-[#2DD4BF]/20 text-[#2DD4BF] hover:bg-[#2DD4BF] hover:text-[#10141D] border border-[#2DD4BF]/50 font-bold uppercase">
                             🛒 Mass Entry
                         </button>
