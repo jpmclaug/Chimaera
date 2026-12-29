@@ -20,6 +20,7 @@ from providers import (
     StarCityGamesProvider,
     CoolStuffIncProvider,
     GetSomeGameProvider,
+    TwistOfFateGamesProvider,
     ShopifyCatalogProvider,
 )
 from providers.sealed_trust import get_blocked_shops, get_trusted_shops
@@ -41,12 +42,13 @@ class DealEngine:
         self.starcitygames = StarCityGamesProvider()
         self.coolstuffinc = CoolStuffIncProvider()
         self.getsomegame = GetSomeGameProvider()
+        self.twistoffategames = TwistOfFateGamesProvider()
         self.shopify_catalog = ShopifyCatalogProvider()
         self.microcenter = MicrocenterProvider(
             store_id=Config.MICROCENTER_STORE_ID,
             store_name=Config.MICROCENTER_STORE_NAME,
         )
-        self._vendor_executor = ThreadPoolExecutor(max_workers=7)
+        self._vendor_executor = ThreadPoolExecutor(max_workers=8)
 
     @staticmethod
     def _upsert_vendor_price(
@@ -105,6 +107,7 @@ class DealEngine:
             "singles_starcitygames_enabled",
             "singles_coolstuffinc_enabled",
             "singles_getsomegame_enabled",
+            "singles_twistoffategames_enabled",
             "sealed_cardkingdom_enabled",
             "sealed_starcitygames_enabled",
             "sealed_coolstuffinc_enabled",
@@ -115,6 +118,7 @@ class DealEngine:
             "notify_scg_stock_enabled",
             "notify_csi_stock_enabled",
             "notify_gsg_stock_enabled",
+            "notify_tof_stock_enabled",
         ]
         raw = SystemSetting.get_many(keys)
         flags = {
@@ -122,6 +126,7 @@ class DealEngine:
             "singles_scg": self._flag_bool(raw, "singles_starcitygames_enabled", True),
             "singles_csi": self._flag_bool(raw, "singles_coolstuffinc_enabled", True),
             "singles_gsg": self._flag_bool(raw, "singles_getsomegame_enabled", True),
+            "singles_tof": self._flag_bool(raw, "singles_twistoffategames_enabled", True),
             "sealed_ck": self._flag_bool(raw, "sealed_cardkingdom_enabled", True),
             "sealed_scg": self._flag_bool(raw, "sealed_starcitygames_enabled", True),
             "sealed_csi": self._flag_bool(raw, "sealed_coolstuffinc_enabled", True),
@@ -132,6 +137,7 @@ class DealEngine:
             "notify_scg": self._flag_bool(raw, "notify_scg_stock_enabled", True),
             "notify_csi": self._flag_bool(raw, "notify_csi_stock_enabled", True),
             "notify_gsg": self._flag_bool(raw, "notify_gsg_stock_enabled", True),
+            "notify_tof": self._flag_bool(raw, "notify_tof_stock_enabled", True),
             "trusted_shops": [],
             "blocked_shops": [],
         }
@@ -150,6 +156,7 @@ class DealEngine:
             "scg": any(vp.vendor_name.lower() == "star city games" and vp.in_stock and vp.price > 0 for vp in vps),
             "csi": any(vp.vendor_name.lower() == "coolstuffinc" and vp.in_stock and vp.price > 0 for vp in vps),
             "gsg": any(vp.vendor_name.lower() == "get some game" and vp.in_stock and vp.price > 0 for vp in vps),
+            "tof": any(vp.vendor_name.lower() == "twist of fate games" and vp.in_stock and vp.price > 0 for vp in vps),
         }
         return {
             "id": item.id,
@@ -169,6 +176,7 @@ class DealEngine:
             "notify_scg_stock": bool(item.notify_scg_stock if item.notify_scg_stock is not None else True),
             "notify_csi_stock": bool(item.notify_csi_stock if item.notify_csi_stock is not None else True),
             "notify_gsg_stock": bool(item.notify_gsg_stock if item.notify_gsg_stock is not None else True),
+            "notify_tof_stock": bool(item.notify_tof_stock if item.notify_tof_stock is not None else True),
             "was_in_stock": was_in_stock,
         }
 
@@ -373,6 +381,7 @@ class DealEngine:
         scg_singles_enabled = flags.get("singles_scg", True)
         csi_singles_enabled = flags.get("singles_csi", True)
         gsg_singles_enabled = flags.get("singles_gsg", True)
+        tof_singles_enabled = flags.get("singles_tof", True)
 
         # Resolve exact TCGplayer printing ID from cached Scryfall card when tracking a specific printing
         gsg_tcg_id = None
@@ -454,12 +463,25 @@ class DealEngine:
                 timeout=5.0 if fast_mode else 8.0,
             )
 
+        def _fetch_tof_single():
+            return self.twistoffategames.search_card(
+                card_name=item_name,
+                set_name=set_name,
+                set_code=item_set_code,
+                collector_number=item_collector_number,
+                finish=item_finish,
+                is_any_version=is_any,
+                fast_mode=fast_mode,
+                timeout=5.0 if fast_mode else 8.0,
+            )
+
         mm_data = None
         ebay_data = None
         ck_data = None
         scg_data = None
         csi_data = None
         gsg_data = None
+        tof_data = None
         executor = self._vendor_executor
         mm_fut = executor.submit(_fetch_mm)
         ebay_fut = executor.submit(_fetch_ebay)
@@ -467,7 +489,8 @@ class DealEngine:
         scg_fut = executor.submit(_fetch_scg_single) if scg_singles_enabled else None
         csi_fut = executor.submit(_fetch_csi_single) if csi_singles_enabled else None
         gsg_fut = executor.submit(_fetch_gsg_single) if gsg_singles_enabled else None
-        all_futs = [f for f in (mm_fut, ebay_fut, ck_fut, scg_fut, csi_fut, gsg_fut) if f is not None]
+        tof_fut = executor.submit(_fetch_tof_single) if tof_singles_enabled else None
+        all_futs = [f for f in (mm_fut, ebay_fut, ck_fut, scg_fut, csi_fut, gsg_fut, tof_fut) if f is not None]
 
         if fast_mode:
             futures_wait(all_futs, timeout=5.5, return_when=ALL_COMPLETED)
@@ -520,6 +543,14 @@ class DealEngine:
                         logger.warning(f"Error querying Get Some Game for {item_name}: {gsg_err}")
                 else:
                     logger.warning(f"Get Some Game fast_mode poll timed out for {item_name}")
+            if tof_fut is not None:
+                if tof_fut.done() and not tof_fut.cancelled():
+                    try:
+                        tof_data = tof_fut.result()
+                    except Exception as tof_err:
+                        logger.warning(f"Error querying Twist of Fate Games for {item_name}: {tof_err}")
+                else:
+                    logger.warning(f"Twist of Fate Games fast_mode poll timed out for {item_name}")
         else:
             try:
                 mm_data = mm_fut.result()
@@ -549,6 +580,11 @@ class DealEngine:
                     gsg_data = gsg_fut.result()
                 except Exception as gsg_err:
                     logger.warning(f"Error querying Get Some Game for {item_name}: {gsg_err}")
+            if tof_fut is not None:
+                try:
+                    tof_data = tof_fut.result()
+                except Exception as tof_err:
+                    logger.warning(f"Error querying Twist of Fate Games for {item_name}: {tof_err}")
 
         return {
             "is_sealed": False,
@@ -560,6 +596,7 @@ class DealEngine:
             "scg_data": scg_data,
             "csi_data": csi_data,
             "gsg_data": gsg_data,
+            "tof_data": tof_data,
         }
 
     def _apply_scraped_updates(
@@ -709,6 +746,7 @@ class DealEngine:
             scraped.get("scg_data"),
             scraped.get("csi_data"),
             scraped.get("gsg_data"),
+            scraped.get("tof_data"),
         ):
             if not vendor_data:
                 continue
@@ -743,6 +781,7 @@ class DealEngine:
                 scg_data = scraped.get("scg_data")
                 csi_data = scraped.get("csi_data")
                 gsg_data = scraped.get("gsg_data")
+                tof_data = scraped.get("tof_data")
 
                 mm_now = bool(mm_data and mm_data.get("in_stock") and mm_data.get("price", 0) > 0)
                 if mm_now and not was_in_stock.get("mm") and flags.get("notify_mm", True) and bool(item.notify_mm_stock if item.notify_mm_stock is not None else True):
@@ -768,6 +807,11 @@ class DealEngine:
                 if gsg_now and not was_in_stock.get("gsg") and flags.get("notify_gsg", True) and bool(item.notify_gsg_stock if item.notify_gsg_stock is not None else True):
                     logger.info(f"Get Some Game restock detected for {item.name}! Dispatching stock alert...")
                     self.send_discord_gsg_stock_alert(item=item, gsg_data=gsg_data, fast_mode=fast_mode)
+
+                tof_now = bool(tof_data and tof_data.get("in_stock") and tof_data.get("price", 0) > 0)
+                if tof_now and not was_in_stock.get("tof") and flags.get("notify_tof", True) and bool(item.notify_tof_stock if item.notify_tof_stock is not None else True):
+                    logger.info(f"Twist of Fate Games restock detected for {item.name}! Dispatching stock alert...")
+                    self.send_discord_tof_stock_alert(item=item, tof_data=tof_data, fast_mode=fast_mode)
 
             if item.is_deal:
                 best = item.best_vendor
@@ -822,6 +866,7 @@ class DealEngine:
                             "scg_in_stock": False,
                             "csi_in_stock": False,
                             "gsg_in_stock": False,
+                            "tof_in_stock": False,
                             "vendors": [],
                         }
                     continue
@@ -843,6 +888,7 @@ class DealEngine:
             "scg_in_stock": item.scg_in_stock if item else False,
             "csi_in_stock": item.csi_in_stock if item else False,
             "gsg_in_stock": item.gsg_in_stock if item else False,
+            "tof_in_stock": item.tof_in_stock if item else False,
             "vendors": [v.to_dict() for v in item.vendor_prices] if item else [],
         }
 
@@ -887,6 +933,7 @@ class DealEngine:
                             "scg_in_stock": False,
                             "csi_in_stock": False,
                             "gsg_in_stock": False,
+                            "tof_in_stock": False,
                             "vendors": [],
                         }
                     continue
@@ -908,6 +955,7 @@ class DealEngine:
             "scg_in_stock": item.scg_in_stock if item else False,
             "csi_in_stock": item.csi_in_stock if item else False,
             "gsg_in_stock": item.gsg_in_stock if item else False,
+            "tof_in_stock": item.tof_in_stock if item else False,
             "vendors": [v.to_dict() for v in item.vendor_prices] if item else [],
         }
 
@@ -1028,6 +1076,7 @@ class DealEngine:
                 "scg_in_stock": item.scg_in_stock,
                 "csi_in_stock": item.csi_in_stock,
                 "gsg_in_stock": item.gsg_in_stock,
+                "tof_in_stock": item.tof_in_stock,
                 "vendors": [v.to_dict() for v in item.vendor_prices],
             })
 
@@ -1489,6 +1538,26 @@ class DealEngine:
             color=0xEC4899,
             item=item,
             vendor_data=gsg_data,
+            user=user,
+            webhook_url=webhook_url,
+            fast_mode=fast_mode,
+        )
+
+    def send_discord_tof_stock_alert(
+        self,
+        item: WatchlistItem,
+        tof_data: dict,
+        user: User | None = None,
+        webhook_url: str | None = None,
+        fast_mode: bool = False,
+    ) -> bool:
+        """Dispatches a rich Discord Webhook embed specifically for Twist of Fate Games in-stock restocks."""
+        return self._send_discord_vendor_stock_alert(
+            vendor_name="Twist of Fate Games",
+            emoji="🌀",
+            color=0x84CC16,
+            item=item,
+            vendor_data=tof_data,
             user=user,
             webhook_url=webhook_url,
             fast_mode=fast_mode,

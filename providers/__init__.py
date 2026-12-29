@@ -10,6 +10,7 @@ from .cardkingdom_singles import CardKingdomSinglesProvider
 from .starcitygames import StarCityGamesProvider
 from .coolstuffinc import CoolStuffIncProvider
 from .getsomegame import GetSomeGameProvider
+from .twistoffategames import TwistOfFateGamesProvider
 from .shopify_catalog import ShopifyCatalogProvider
 from .tcgplayer_seller_scan import TCGplayerSellerScanner, SellerNotFoundError
 
@@ -28,5 +29,6 @@ __all__ = [
     "StarCityGamesProvider",
     "CoolStuffIncProvider",
     "GetSomeGameProvider",
+    "TwistOfFateGamesProvider",
     "ShopifyCatalogProvider",
 ]

@@ -25,6 +25,7 @@ function getBuyoutDefaultPrefs() {
             "CoolStuffInc": { enabled: true, shipping: 1.99, free_threshold: 150.0 },
             "Mighty Meeple": { enabled: true, shipping: 4.99, free_threshold: 50.0 },
             "Get Some Game": { enabled: true, shipping: 4.99, free_threshold: 50.0 },
+            "Twist of Fate Games": { enabled: true, shipping: 4.99, free_threshold: 200.0 },
         },
         include_tcg_direct: true,
         tcg_direct_shipping: 5.0,
@@ -72,6 +73,11 @@ function readBuyoutPrefsFromDom() {
                 shipping: _num("buyout-ship-gsg", 4.99),
                 free_threshold: _num("buyout-free-gsg", 50.0),
             },
+            "Twist of Fate Games": {
+                enabled: _chk("buyout-enable-tof", true),
+                shipping: _num("buyout-ship-tof", 4.99),
+                free_threshold: _num("buyout-free-tof", 200.0),
+            },
         },
         include_tcg_direct: _chk("buyout-enable-tcg-direct", true),
         tcg_direct_shipping: _num("buyout-ship-tcg-direct", 5.0),
@@ -98,6 +104,7 @@ function applyBuyoutPrefsToDom(prefs) {
     _setPair("buyout-enable-csi", "buyout-ship-csi", "buyout-free-csi", ds["CoolStuffInc"], 1.99, 150.0);
     _setPair("buyout-enable-mm", "buyout-ship-mm", "buyout-free-mm", ds["Mighty Meeple"], 4.99, 50.0);
     _setPair("buyout-enable-gsg", "buyout-ship-gsg", "buyout-free-gsg", ds["Get Some Game"], 4.99, 50.0);
+    _setPair("buyout-enable-tof", "buyout-ship-tof", "buyout-free-tof", ds["Twist of Fate Games"], 4.99, 200.0);
 
     const dChk = document.getElementById("buyout-enable-tcg-direct");
     const dShip = document.getElementById("buyout-ship-tcg-direct");

@@ -245,6 +245,8 @@ def test_live_refresh_dedicated_mode_queries_providers():
     mock_de.starcitygames.search_card.return_value = None
     mock_de.coolstuffinc.search_card.return_value = None
     mock_de.mightymeeple.search_card.return_value = None
+    mock_de.getsomegame.search_card.return_value = None
+    mock_de.twistoffategames.search_card.return_value = None
 
     persisted = []
     opt = TagBuyoutOptimizer(deal_engine=mock_de)

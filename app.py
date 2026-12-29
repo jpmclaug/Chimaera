@@ -166,7 +166,7 @@ class _CachedUser:
         )
 
 
-_SCHEMA_MIGRATION_VERSION = "2026-12-watchlist-gsg-stock-v1"
+_SCHEMA_MIGRATION_VERSION = "2026-12-watchlist-tof-stock-v1"
 
 
 def _migrate_db_schema(app):
@@ -254,6 +254,11 @@ def _migrate_db_schema(app):
                     if "notify_gsg_stock" not in cols:
                         logger.info("Adding notify_gsg_stock column to watchlist_item...")
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN notify_gsg_stock BOOLEAN DEFAULT 1 NOT NULL"))
+                        conn.commit()
+
+                    if "notify_tof_stock" not in cols:
+                        logger.info("Adding notify_tof_stock column to watchlist_item...")
+                        conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN notify_tof_stock BOOLEAN DEFAULT 1 NOT NULL"))
                         conn.commit()
 
                     # Ensure tag column exists in watchlist_item
@@ -546,6 +551,7 @@ def _migrate_db_schema(app):
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS notify_scg_stock BOOLEAN DEFAULT TRUE NOT NULL"))
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS notify_csi_stock BOOLEAN DEFAULT TRUE NOT NULL"))
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS notify_gsg_stock BOOLEAN DEFAULT TRUE NOT NULL"))
+                        conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS notify_tof_stock BOOLEAN DEFAULT TRUE NOT NULL"))
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS tag VARCHAR(100)"))
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS type_line VARCHAR(255)"))
                         conn.execute(db.text("ALTER TABLE watchlist_item ADD COLUMN IF NOT EXISTS color_identity VARCHAR(50)"))
@@ -2116,11 +2122,13 @@ def create_app(test_config=None):
         scg_vp = item.scg_vendor_price
         csi_vp = item.csi_vendor_price
         gsg_vp = item.gsg_vendor_price
+        tof_vp = item.tof_vendor_price
         data["mm_stock_price"] = mm_vp.price if mm_vp else None
         data["ck_stock_price"] = ck_vp.price if ck_vp else None
         data["scg_stock_price"] = scg_vp.price if scg_vp else None
         data["csi_stock_price"] = csi_vp.price if csi_vp else None
         data["gsg_stock_price"] = gsg_vp.price if gsg_vp else None
+        data["tof_stock_price"] = tof_vp.price if tof_vp else None
         return data
 
     @app.route("/")
@@ -3324,6 +3332,7 @@ def create_app(test_config=None):
                 notify_scg_stock=False,
                 notify_csi_stock=False,
                 notify_gsg_stock=False,
+                notify_tof_stock=False,
                 tag=tag,
                 tcgplayer_product_id=pid,
                 tcgplayer_market_price=market_price,
@@ -3823,6 +3832,7 @@ def create_app(test_config=None):
         notify_scg_stock = bool(data.get("notify_scg_stock", True))
         notify_csi_stock = bool(data.get("notify_csi_stock", True))
         notify_gsg_stock = bool(data.get("notify_gsg_stock", True))
+        notify_tof_stock = bool(data.get("notify_tof_stock", True))
         tag = (data.get("tag") or "").strip() or None
 
         if not name:
@@ -3908,6 +3918,7 @@ def create_app(test_config=None):
             notify_scg_stock=notify_scg_stock,
             notify_csi_stock=notify_csi_stock,
             notify_gsg_stock=notify_gsg_stock,
+            notify_tof_stock=notify_tof_stock,
             tag=tag,
         )
         db.session.add(new_item)
@@ -3965,6 +3976,7 @@ def create_app(test_config=None):
         notify_scg_stock = bool(data.get("notify_scg_stock", True))
         notify_csi_stock = bool(data.get("notify_csi_stock", True))
         notify_gsg_stock = bool(data.get("notify_gsg_stock", True))
+        notify_tof_stock = bool(data.get("notify_tof_stock", True))
         target_strategy = (data.get("target_strategy") or "none").strip().lower()
         custom_target_price = data.get("target_price")
         tag = (data.get("tag") or "").strip() or None
@@ -4053,6 +4065,7 @@ def create_app(test_config=None):
                 notify_scg_stock=notify_scg_stock,
                 notify_csi_stock=notify_csi_stock,
                 notify_gsg_stock=notify_gsg_stock,
+                notify_tof_stock=notify_tof_stock,
                 tag=tag,
             )
             db.session.add(new_item)
@@ -4261,9 +4274,6 @@ def create_app(test_config=None):
         data = request.get_json(silent=True) or {}
         if "notify_csi_stock" in data:
             item.notify_csi_stock = bool(data["notify_csi_stock"])
-
-        if "notify_gsg_stock" in data:
-            item.notify_gsg_stock = bool(data["notify_gsg_stock"])
         else:
             item.notify_csi_stock = not bool(item.notify_csi_stock if item.notify_csi_stock is not None else True)
 
@@ -4299,6 +4309,31 @@ def create_app(test_config=None):
         return jsonify({
             "message": f"Get Some Game in-stock alert {status_str} for {item.name}.",
             "notify_gsg_stock": item.notify_gsg_stock,
+            "card": item.to_dict(),
+        })
+
+    @app.route("/api/watchlist/toggle-tof-alert/<int:item_id>", methods=["POST"])
+    @login_required
+    def toggle_tof_alert(item_id):
+        """Toggle Twist of Fate Games stock alert for a specific card."""
+        user = get_current_user()
+        item = db.session.get(WatchlistItem, item_id)
+        if not item or item.user_id != user.id:
+            return jsonify({"error": "Card not found in your target registry."}), 404
+
+        data = request.get_json(silent=True) or {}
+        if "notify_tof_stock" in data:
+            item.notify_tof_stock = bool(data["notify_tof_stock"])
+        else:
+            item.notify_tof_stock = not bool(item.notify_tof_stock if item.notify_tof_stock is not None else True)
+
+        db.session.commit()
+        enrich_watchlist_items_with_binder_status([item], user.id)
+        status_str = "ENABLED" if item.notify_tof_stock else "DISABLED"
+        log_activity("CARD_UPDATE", details=f"Toggled TOF alert to {status_str} for '{item.name}'", user=user)
+        return jsonify({
+            "message": f"Twist of Fate Games in-stock alert {status_str} for {item.name}.",
+            "notify_tof_stock": item.notify_tof_stock,
             "card": item.to_dict(),
         })
 
@@ -4384,6 +4419,9 @@ def create_app(test_config=None):
 
         if "notify_gsg_stock" in data:
             item.notify_gsg_stock = bool(data["notify_gsg_stock"])
+
+        if "notify_tof_stock" in data:
+            item.notify_tof_stock = bool(data["notify_tof_stock"])
 
         if "tag" in data:
             raw_tag = (data.get("tag") or "").strip()
@@ -7159,6 +7197,7 @@ def create_app(test_config=None):
             "notify_scg_stock_enabled",
             "notify_csi_stock_enabled",
             "notify_gsg_stock_enabled",
+            "notify_tof_stock_enabled",
             "ebay_link_mode",
             "last_poll_time",
             "last_poll_status",
@@ -7186,6 +7225,7 @@ def create_app(test_config=None):
         notify_scg_stock = _parse_bool("notify_scg_stock_enabled", True)
         notify_csi_stock = _parse_bool("notify_csi_stock_enabled", True)
         notify_gsg_stock = _parse_bool("notify_gsg_stock_enabled", True)
+        notify_tof_stock = _parse_bool("notify_tof_stock_enabled", True)
         ebay_link_mode = vals.get("ebay_link_mode") or "direct"
         last_poll_time = vals.get("last_poll_time") or None
         last_poll_status = vals.get("last_poll_status") or "No surveillance cycles recorded."
@@ -7202,6 +7242,7 @@ def create_app(test_config=None):
             "notify_scg_stock_enabled": notify_scg_stock,
             "notify_csi_stock_enabled": notify_csi_stock,
             "notify_gsg_stock_enabled": notify_gsg_stock,
+            "notify_tof_stock_enabled": notify_tof_stock,
             "ebay_link_mode": ebay_link_mode,
             "last_poll_time": last_poll_time,
             "recent_poll_times": SystemSetting.get_recent_successful_runs("registry", limit=3),
@@ -7226,6 +7267,7 @@ def create_app(test_config=None):
         notify_scg_raw = data.get("notify_scg_stock_enabled")
         notify_csi_raw = data.get("notify_csi_stock_enabled")
         notify_gsg_raw = data.get("notify_gsg_stock_enabled")
+        notify_tof_raw = data.get("notify_tof_stock_enabled")
         ebay_mode_raw = data.get("ebay_link_mode")
 
         updates: dict[str, any] = {}
@@ -7250,6 +7292,8 @@ def create_app(test_config=None):
             updates["notify_csi_stock_enabled"] = "true" if bool(notify_csi_raw) else "false"
         if notify_gsg_raw is not None:
             updates["notify_gsg_stock_enabled"] = "true" if bool(notify_gsg_raw) else "false"
+        if notify_tof_raw is not None:
+            updates["notify_tof_stock_enabled"] = "true" if bool(notify_tof_raw) else "false"
         if ebay_mode_raw is not None:
             updates["ebay_link_mode"] = "search" if str(ebay_mode_raw).lower() == "search" else "direct"
 
@@ -7263,6 +7307,7 @@ def create_app(test_config=None):
         current_scg = SystemSetting.get_bool("notify_scg_stock_enabled", default=True)
         current_csi = SystemSetting.get_bool("notify_csi_stock_enabled", default=True)
         current_gsg = SystemSetting.get_bool("notify_gsg_stock_enabled", default=True)
+        current_tof = SystemSetting.get_bool("notify_tof_stock_enabled", default=True)
         current_ebay = SystemSetting.get_val("ebay_link_mode", default="direct")
 
         return jsonify({
@@ -7274,6 +7319,7 @@ def create_app(test_config=None):
             "notify_scg_stock_enabled": current_scg,
             "notify_csi_stock_enabled": current_csi,
             "notify_gsg_stock_enabled": current_gsg,
+            "notify_tof_stock_enabled": current_tof,
             "ebay_link_mode": current_ebay,
         })
 
@@ -9586,6 +9632,7 @@ def create_app(test_config=None):
                 notify_scg_stock=True,
                 notify_csi_stock=True,
                 notify_gsg_stock=True,
+                notify_tof_stock=True,
             )
             db.session.add(item)
             db.session.commit()

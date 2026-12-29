@@ -46,6 +46,7 @@ DEDICATED_STORES: Tuple[str, ...] = (
     "CoolStuffInc",
     "Mighty Meeple",
     "Get Some Game",
+    "Twist of Fate Games",
 )
 
 DEFAULT_STORE_SHIPPING: Dict[str, Dict[str, Any]] = {
@@ -83,6 +84,13 @@ DEFAULT_STORE_SHIPPING: Dict[str, Dict[str, Any]] = {
         "free_threshold": 50.00,
         "store_url": "https://getsomegame.tcgplayerpro.com",
         "mass_entry_url": "https://getsomegame.tcgplayerpro.com",
+    },
+    "Twist of Fate Games": {
+        "enabled": True,
+        "shipping": 4.99,
+        "free_threshold": 200.00,
+        "store_url": "https://www.twistoffategames.com/collections/magic-singles",
+        "mass_entry_url": "https://www.twistoffategames.com/collections/magic-singles",
     },
 }
 
@@ -412,6 +420,17 @@ class TagBuyoutOptimizer:
                         )
                     elif store_name == "Get Some Game":
                         res = self.deal_engine.getsomegame.search_card(
+                            card_name=name,
+                            set_name=s_name,
+                            set_code=sc,
+                            collector_number=cn,
+                            finish=fin,
+                            is_any_version=is_any,
+                            fast_mode=True,
+                            timeout=6.0,
+                        )
+                    elif store_name == "Twist of Fate Games":
+                        res = self.deal_engine.twistoffategames.search_card(
                             card_name=name,
                             set_name=s_name,
                             set_code=sc,
