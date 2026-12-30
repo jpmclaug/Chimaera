@@ -275,6 +275,18 @@
                             {% if item.mp_in_stock %}
                             <span class="bg-[#F97316]/20 text-[#FDBA74] border border-[#F97316] text-[10px] px-1.5 py-0.5 font-mono uppercase font-bold">ManaPool In-Stock</span>
                             {% endif %}
+                            {% set liq = item.supply_liquidity %}
+                            {% if liq.label %}
+                            {% if liq.status == 'scarce' %}
+                            <span class="bg-[#EF4444]/15 text-[#FCA5A5] border border-[#EF4444]/50 text-[10px] px-1.5 py-0.5 font-mono uppercase font-bold" title="{{ liq.tooltip }}">🔥 {{ liq.label }} ({{ liq.in_stock_count }}/{{ liq.tracked_store_count }})</span>
+                            {% elif liq.status == 'limited' %}
+                            <span class="bg-[#F59E0B]/15 text-[#FCD34D] border border-[#F59E0B]/50 text-[10px] px-1.5 py-0.5 font-mono uppercase font-bold" title="{{ liq.tooltip }}">⚡ {{ liq.label }} ({{ liq.in_stock_count }}/{{ liq.tracked_store_count }})</span>
+                            {% elif liq.status == 'easy' %}
+                            <span class="bg-[#10B981]/15 text-[#6EE7B7] border border-[#10B981]/40 text-[10px] px-1.5 py-0.5 font-mono uppercase font-bold" title="{{ liq.tooltip }}">✓ {{ liq.label }} ({{ liq.in_stock_count }}/{{ liq.tracked_store_count }})</span>
+                            {% elif liq.status == 'out_of_stock' %}
+                            <span class="bg-[#334155]/40 text-[#94A3B8] border border-[#475569]/60 text-[10px] px-1.5 py-0.5 font-mono uppercase font-bold" title="{{ liq.tooltip }}">Out ({{ liq.in_stock_count }}/{{ liq.tracked_store_count }})</span>
+                            {% endif %}
+                            {% endif %}
                         </div>
 
                         <!-- Savings Badge -->

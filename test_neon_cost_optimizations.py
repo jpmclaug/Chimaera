@@ -337,6 +337,7 @@ class NeonCostOptimizationsTestSuite(unittest.TestCase):
                         patch.object(engine.getsomegame, "find_offer", return_value=None),
                         patch.object(engine.manapool, "find_offer", return_value=None),
                         patch.object(engine.shopify_catalog, "find_offers", return_value={"best_trusted": None, "best_unverified": None}),
+                        patch.object(engine.shopify_catalog, "find_single_offers", return_value={"best_trusted": None, "best_unverified": None}),
                     ):
                         stack.enter_context(cm)
                     mock_mm_alert = stack.enter_context(patch.object(engine, "send_discord_mm_stock_alert"))

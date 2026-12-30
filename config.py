@@ -127,4 +127,9 @@ class Config:
     except (ValueError, TypeError):
         SEALED_MIN_MARKET_RATIO = 0.55
 
+    try:
+        SINGLES_SHOPIFY_MIN_VALUE = float(os.getenv("SINGLES_SHOPIFY_MIN_VALUE", "15.0"))
+    except (ValueError, TypeError):
+        SINGLES_SHOPIFY_MIN_VALUE = 15.0
+
 

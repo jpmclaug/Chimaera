@@ -131,6 +131,8 @@
                     <option value="gsg_in_stock">GET SOME GAME IN STOCK</option>
                     <option value="tof_in_stock">TWIST OF FATE GAMES IN STOCK</option>
                     <option value="mp_in_stock">MANAPOOL IN STOCK</option>
+                    <option value="scarce_supply">🔥 SCARCE SUPPLY ONLY</option>
+                    <option value="limited_or_scarce">⚡ LIMITED / SCARCE SUPPLY</option>
                     <option value="any_version">ANY VERSION (GENERAL)</option>
                     <option value="specific_print">SPECIFIC PRINTINGS</option>
                 </select>
@@ -390,6 +392,7 @@
             data-gsg-stock="{{ 'true' if item.gsg_in_stock else 'false' }}"
             data-tof-stock="{{ 'true' if item.tof_in_stock else 'false' }}"
             data-mp-stock="{{ 'true' if item.mp_in_stock else 'false' }}"
+            data-supply-status="{{ item.supply_liquidity.status }}"
             data-is-any="{{ 'true' if item.is_any_version else 'false' }}"
             data-is-sealed="{{ 'true' if item.is_sealed else 'false' }}"
             data-in-binder="{{ 'true' if item.in_binder else 'false' }}"
@@ -457,6 +460,22 @@
                             {% endif %}
                             <span data-card-finish-badge="true" class="bg-[#00CED1]/15 text-[#00CED1] border border-[#00CED1]/40 text-xs px-2 py-0.5 font-mono uppercase font-semibold">{{ item.finish }}</span>
                             {% endif %}
+
+                            <!-- Supply Liquidity / Scarcity Badge -->
+                            {% set liq = item.supply_liquidity %}
+                            <div id="card-supply-badge-{{ item.id }}" class="inline-flex items-center">
+                            {% if liq.label %}
+                            {% if liq.status == 'scarce' %}
+                            <span class="bg-[#EF4444]/15 text-[#FCA5A5] border border-[#EF4444]/50 text-[10px] px-2 py-0.5 font-mono uppercase font-bold tracking-wider" title="{{ liq.tooltip }}">🔥 {{ liq.label }} ({{ liq.in_stock_count }}/{{ liq.tracked_store_count }})</span>
+                            {% elif liq.status == 'limited' %}
+                            <span class="bg-[#F59E0B]/15 text-[#FCD34D] border border-[#F59E0B]/50 text-[10px] px-2 py-0.5 font-mono uppercase font-bold tracking-wider" title="{{ liq.tooltip }}">⚡ {{ liq.label }} ({{ liq.in_stock_count }}/{{ liq.tracked_store_count }})</span>
+                            {% elif liq.status == 'easy' %}
+                            <span class="bg-[#10B981]/15 text-[#6EE7B7] border border-[#10B981]/40 text-[10px] px-2 py-0.5 font-mono uppercase font-bold tracking-wider" title="{{ liq.tooltip }}">✓ {{ liq.label }} ({{ liq.in_stock_count }}/{{ liq.tracked_store_count }})</span>
+                            {% elif liq.status == 'out_of_stock' %}
+                            <span class="bg-[#334155]/40 text-[#94A3B8] border border-[#475569]/60 text-[10px] px-2 py-0.5 font-mono uppercase font-bold tracking-wider" title="{{ liq.tooltip }}">Out ({{ liq.in_stock_count }}/{{ liq.tracked_store_count }})</span>
+                            {% endif %}
+                            {% endif %}
+                            </div>
                             
                             <!-- In Binder Indicator Badge -->
                             <div id="card-binder-wrapper-{{ item.id }}" class="inline-flex items-center">
@@ -976,6 +995,58 @@
                             {% endif %}
                         </div>
                     </div>
+
+                    <!-- Shopify / Shop App Trusted & Unverified Single Offers -->
+                    {% for vp in item.vendor_prices %}
+                        {% if vp.vendor_name.startswith('Shop · ') %}
+                        {% set shop_label = vp.vendor_name[7:] %}
+                        <div class="flex items-center justify-between text-xs bg-[#10141D] px-3 py-1.5 border border-[#00CED1]/40">
+                            <div class="flex items-center space-x-1.5 min-w-0">
+                                <span class="px-1 py-0.2 bg-[#00CED1]/20 text-[#00CED1] border border-[#00CED1]/50 text-[10px] font-bold uppercase flex-shrink-0">SHOP</span>
+                                <span class="text-white text-xs font-medium truncate" title="{{ shop_label }}">{{ shop_label }}</span>
+                            </div>
+                            <div class="flex items-center space-x-2 flex-shrink-0 ml-2">
+                                <span class="font-bold text-white text-xs">${{ "%.2f"|format(vp.price) }}</span>
+                                <span class="text-[10px] text-[#94A3B8] uppercase">({{ vp.condition or 'NM' }})</span>
+                                {% if vp.product_url %}
+                                <a href="{{ vp.product_url }}" target="_blank" rel="noopener" class="text-[#00CED1] hover:text-white underline text-xs uppercase font-bold">Buy</a>
+                                {% endif %}
+                                <button type="button"
+                                        onclick="blockShopifyStore({{ vp.id }}, '{{ shop_label|replace("'", "\\'") }}', '{{ (vp.product_url or '')|replace("'", "\\'") }}', this)"
+                                        class="px-1 py-0.5 bg-[#1E293B] hover:bg-[#DC143C]/30 text-[#94A3B8] hover:text-[#FF3358] border border-[#334155] text-[10px] uppercase font-bold"
+                                        title="Blacklist {{ shop_label }}">
+                                    &times;
+                                </button>
+                            </div>
+                        </div>
+                        {% elif vp.vendor_name.startswith('Shop (unverified) · ') %}
+                        {% set shop_label = vp.vendor_name[20:] %}
+                        <div class="flex items-center justify-between text-xs bg-[#10141D]/60 px-3 py-1.5 border border-[#263245]" title="Unverified Shop storefront — excluded from Discord alerts and Supply Liquidity until trusted">
+                            <div class="flex items-center space-x-1.5 min-w-0">
+                                <span class="px-1 py-0.2 bg-[#334155]/60 text-[#94A3B8] border border-[#475569] text-[10px] font-bold uppercase flex-shrink-0">UNVERIFIED</span>
+                                <span class="text-[#94A3B8] text-xs truncate" title="{{ shop_label }}">{{ shop_label }}</span>
+                            </div>
+                            <div class="flex items-center space-x-1.5 flex-shrink-0 ml-2">
+                                <span class="font-bold text-[#94A3B8] text-xs">${{ "%.2f"|format(vp.price) }}</span>
+                                {% if vp.product_url %}
+                                <a href="{{ vp.product_url }}" target="_blank" rel="noopener" class="text-[#94A3B8] hover:text-white underline text-xs uppercase font-bold">View</a>
+                                {% endif %}
+                                <button type="button"
+                                        onclick="trustShopifyStore({{ vp.id }}, '{{ shop_label|replace("'", "\\'") }}', '{{ (vp.product_url or '')|replace("'", "\\'") }}', this)"
+                                        class="px-1.5 py-0.5 bg-[#1E293B] hover:bg-[#00CED1]/20 text-[#00CED1] border border-[#00CED1]/40 text-[10px] uppercase font-bold"
+                                        title="Whitelist {{ shop_label }} for Discord alerts">
+                                    Trust
+                                </button>
+                                <button type="button"
+                                        onclick="blockShopifyStore({{ vp.id }}, '{{ shop_label|replace("'", "\\'") }}', '{{ (vp.product_url or '')|replace("'", "\\'") }}', this)"
+                                        class="px-1.5 py-0.5 bg-[#1E293B] hover:bg-[#DC143C]/30 text-[#FF3358] border border-[#DC143C]/40 text-[10px] uppercase font-bold"
+                                        title="Blacklist {{ shop_label }} permanently">
+                                    Block
+                                </button>
+                            </div>
+                        </div>
+                        {% endif %}
+                    {% endfor %}
 
                     <!-- eBay -->
                     <div class="flex items-center justify-between text-xs bg-[#10141D] px-3 py-1.5 border border-[#263245]">

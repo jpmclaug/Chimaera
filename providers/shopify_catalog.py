@@ -27,6 +27,11 @@ import requests
 from config import Config
 from .sealed_matcher import build_search_query, match_sealed
 from .sealed_trust import evaluate_offers_trust, get_blocked_shops, get_trusted_shops
+from .singles_matcher import (
+    build_single_search_query,
+    is_non_us_shopify_store,
+    match_single_offer,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +65,12 @@ def _format_vendor_name(prefix: str, shop_name: str, max_len: int = 50) -> str:
 
 
 class ShopifyCatalogProvider:
-    """Queries Shopify's Global Catalog (Shop app) for sealed MTG offers."""
+    """Queries Shopify's Global Catalog (Shop app) for sealed and high-value single MTG offers."""
+
+    EXCLUDED_DIRECT_SHOPS = frozenset({
+        "mightymeeple.com",
+        "twistoffategames.com",
+    })
 
     def __init__(
         self,
@@ -496,6 +506,211 @@ class ShopifyCatalogProvider:
                 "condition": "Unverified",
                 # IMPORTANT: in_stock=False guarantees unverified stores NEVER count toward
                 # WatchlistItem.is_deal or trigger Discord alerts while still showing in UI.
+                "in_stock": False,
+                "product_url": top_u.get("url") or top_u.get("checkout_url"),
+                "search_url": top_u.get("shop_url") or top_u.get("url"),
+                "shop_gid": top_u.get("shop_gid") or "",
+                "shop_name": top_u.get("shop_name") or "",
+                "shop_domain": top_u.get("shop_domain") or "",
+                "checkout_url": top_u.get("checkout_url") or top_u.get("url"),
+                "trust_status": "unverified",
+            }
+
+        return {
+            "best_trusted": best_trusted,
+            "best_unverified": best_unverified,
+            "trusted_offers": trusted_offers,
+            "unverified_offers": unverified_offers,
+            "suspicious_offers": suspicious_offers,
+        }
+
+    def find_single_offers(
+        self,
+        card_name: str,
+        *,
+        set_code: Optional[str] = None,
+        set_name: Optional[str] = None,
+        collector_number: Optional[str] = None,
+        finish: str = "nonfoil",
+        is_any_version: bool = True,
+        market_price: Optional[float] = None,
+        max_price: Optional[float] = None,
+        trusted_shops: Optional[Iterable[dict[str, str]]] = None,
+        blocked_shops: Optional[Iterable[dict[str, str]]] = None,
+        min_market_ratio: Optional[float] = None,
+        limit_pages: int = 1,
+    ) -> dict[str, Any]:
+        """
+        Searches Shopify Global Catalog for US-only high-value MTG single-card offers:
+          1. Excludes non-US stores and stores already polled directly (Mighty Meeple, Twist of Fate Games).
+          2. Filters strictly via match_single_offer (name boundary, proxy/junk/foreign, condition, finish, printing).
+          3. Applies trust/scam heuristics (tighter 0.60 default floor for singles).
+        """
+        empty = {
+            "best_trusted": None,
+            "best_unverified": None,
+            "trusted_offers": [],
+            "unverified_offers": [],
+            "suspicious_offers": [],
+        }
+        query = build_single_search_query(
+            card_name,
+            set_code=set_code,
+            set_name=set_name,
+            is_any_version=is_any_version,
+        )
+        if not query:
+            return empty
+
+        allowlist = list(trusted_shops) if trusted_shops is not None else get_trusted_shops()
+        blocklist = list(blocked_shops) if blocked_shops is not None else get_blocked_shops()
+
+        def _is_excluded_direct(shop_domain: str = "", shop_url: str = "") -> bool:
+            for raw in (shop_domain, shop_url):
+                low = (raw or "").strip().lower()
+                if not low:
+                    continue
+                for excluded in self.EXCLUDED_DIRECT_SHOPS:
+                    if excluded in low:
+                        return True
+            return False
+
+        trusted_gids = [
+            s["shop_gid"]
+            for s in allowlist
+            if isinstance(s, dict)
+            and str(s.get("shop_gid") or "").startswith("gid://")
+            and not is_non_us_shopify_store(
+                shop_domain=str(s.get("domain") or ""),
+                shop_name=str(s.get("name") or ""),
+            )
+            and not _is_excluded_direct(shop_domain=str(s.get("domain") or ""))
+        ]
+        max_price_cents = int(round(max_price * 100)) if (max_price and max_price > 0) else None
+
+        raw_offers: list[dict[str, Any]] = []
+        if trusted_gids:
+            raw_offers.extend(
+                self.search(
+                    query,
+                    max_price_cents=max_price_cents,
+                    shops=trusted_gids,
+                    limit_pages=1,
+                )
+            )
+
+        raw_offers.extend(
+            self.search(
+                query,
+                max_price_cents=max_price_cents,
+                limit_pages=max(1, int(limit_pages)),
+            )
+        )
+
+        # Deduplicate and exclude non-US / directly-polled Shopify stores
+        deduped: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for offer in raw_offers:
+            shop_domain = str(offer.get("shop_domain") or "")
+            shop_url = str(offer.get("shop_url") or "")
+            shop_name = str(offer.get("shop_name") or "")
+            if is_non_us_shopify_store(shop_domain=shop_domain, shop_url=shop_url, shop_name=shop_name):
+                continue
+            if _is_excluded_direct(shop_domain=shop_domain, shop_url=shop_url):
+                continue
+            shop_key = (offer.get("shop_gid") or shop_domain or shop_name or "").lower()
+            item_key = (offer.get("url") or f"{offer.get('title')}|{offer.get('price')}").lower()
+            k = (shop_key, item_key)
+            if k in seen:
+                continue
+            seen.add(k)
+            deduped.append(offer)
+
+        # Strict single-card matching
+        matched_offers: list[dict[str, Any]] = []
+        for offer in deduped:
+            m = match_single_offer(
+                str(offer.get("title") or ""),
+                str(offer.get("handle") or ""),
+                card_name,
+                set_code=set_code,
+                set_name=set_name,
+                collector_number=collector_number,
+                finish=finish,
+                is_any_version=is_any_version,
+            )
+            if m.matched:
+                enriched = dict(offer)
+                enriched["match_score"] = m.score
+                enriched["matched_condition"] = m.condition
+                enriched["matched_finish"] = m.finish
+                matched_offers.append(enriched)
+
+        if not matched_offers:
+            return empty
+
+        ratio = max(self.min_market_ratio, 0.60) if min_market_ratio is None else float(min_market_ratio)
+        decisions = evaluate_offers_trust(
+            matched_offers,
+            market_price=market_price,
+            min_market_ratio=ratio,
+            trusted_shops=allowlist,
+            blocked_shops=blocklist,
+        )
+
+        trusted_offers: list[dict[str, Any]] = []
+        unverified_offers: list[dict[str, Any]] = []
+        suspicious_offers: list[dict[str, Any]] = []
+
+        for offer, decision in decisions:
+            row = dict(offer)
+            row["trust_status"] = decision.status
+            row["trust_reason"] = decision.reason
+            if decision.status == "trusted":
+                trusted_offers.append(row)
+            elif decision.status == "unverified":
+                unverified_offers.append(row)
+            else:
+                suspicious_offers.append(row)
+                logger.info(
+                    f"[SHOP-SINGLE-FILTER] Dropped suspicious offer for '{card_name}': "
+                    f"${row['price']:.2f} @ {row.get('shop_name')} ({row.get('shop_domain')}) "
+                    f"reason={decision.reason}"
+                )
+
+        cond_rank = {"NM": 0, "LP": 1, "MP": 2, "HP": 3}
+        trusted_offers.sort(
+            key=lambda o: (o["price"], cond_rank.get(o.get("matched_condition", "NM"), 9), -o.get("match_score", 0.0))
+        )
+        unverified_offers.sort(
+            key=lambda o: (o["price"], cond_rank.get(o.get("matched_condition", "NM"), 9), -o.get("match_score", 0.0))
+        )
+        suspicious_offers.sort(key=lambda o: o["price"])
+
+        best_trusted = None
+        if trusted_offers:
+            top = trusted_offers[0]
+            best_trusted = {
+                "vendor_name": _format_vendor_name("Shop · ", top.get("shop_name") or "Shopify Store"),
+                "price": float(top["price"]),
+                "condition": top.get("matched_condition") or "NM",
+                "in_stock": True,
+                "product_url": top.get("url") or top.get("checkout_url"),
+                "search_url": top.get("shop_url") or top.get("url"),
+                "shop_gid": top.get("shop_gid") or "",
+                "shop_name": top.get("shop_name") or "",
+                "shop_domain": top.get("shop_domain") or "",
+                "checkout_url": top.get("checkout_url") or top.get("url"),
+                "trust_status": "trusted",
+            }
+
+        best_unverified = None
+        if unverified_offers:
+            top_u = unverified_offers[0]
+            best_unverified = {
+                "vendor_name": _format_vendor_name("Shop (unverified) · ", top_u.get("shop_name") or "Shopify Store"),
+                "price": float(top_u["price"]),
+                "condition": "Unverified",
                 "in_stock": False,
                 "product_url": top_u.get("url") or top_u.get("checkout_url"),
                 "search_url": top_u.get("shop_url") or top_u.get("url"),

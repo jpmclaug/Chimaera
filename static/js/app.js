@@ -2142,6 +2142,25 @@ async function submitEditTarget() {
  * Updates a card's DOM representations across Grid, Compact, and Swipe views,
  * updates telemetry KPIs, and synchronizes tags in real-time without page reload.
  */
+function buildSupplyLiquidityBadgeHtml(liq) {
+    if (!liq || !liq.label || liq.status === "unknown") return "";
+    const tip = escapeHtml(liq.tooltip || "");
+    const count = `${liq.in_stock_count}/${liq.tracked_store_count}`;
+    if (liq.status === "scarce") {
+        return `<span class="bg-[#EF4444]/15 text-[#FCA5A5] border border-[#EF4444]/50 text-[10px] px-2 py-0.5 font-mono uppercase font-bold tracking-wider" title="${tip}">🔥 ${escapeHtml(liq.label)} (${count})</span>`;
+    }
+    if (liq.status === "limited") {
+        return `<span class="bg-[#F59E0B]/15 text-[#FCD34D] border border-[#F59E0B]/50 text-[10px] px-2 py-0.5 font-mono uppercase font-bold tracking-wider" title="${tip}">⚡ ${escapeHtml(liq.label)} (${count})</span>`;
+    }
+    if (liq.status === "easy") {
+        return `<span class="bg-[#10B981]/15 text-[#6EE7B7] border border-[#10B981]/40 text-[10px] px-2 py-0.5 font-mono uppercase font-bold tracking-wider" title="${tip}">✓ ${escapeHtml(liq.label)} (${count})</span>`;
+    }
+    if (liq.status === "out_of_stock") {
+        return `<span class="bg-[#334155]/40 text-[#94A3B8] border border-[#475569]/60 text-[10px] px-2 py-0.5 font-mono uppercase font-bold tracking-wider" title="${tip}">Out (${count})</span>`;
+    }
+    return "";
+}
+
 function updateCardInRegistryDom(card) {
     if (!card || !card.id) return;
     syncCardInJsonCaches(card);
@@ -2166,6 +2185,13 @@ function updateCardInRegistryDom(card) {
         gridRow.dataset.gsgStock = card.gsg_in_stock ? "true" : "false";
         gridRow.dataset.tofStock = card.tof_in_stock ? "true" : "false";
         gridRow.dataset.mpStock = card.mp_in_stock ? "true" : "false";
+        if (card.supply_liquidity && card.supply_liquidity.status) {
+            gridRow.dataset.supplyStatus = card.supply_liquidity.status;
+            const gridSupplyBadge = document.getElementById(`card-supply-badge-${cid}`);
+            if (gridSupplyBadge) {
+                gridSupplyBadge.innerHTML = buildSupplyLiquidityBadgeHtml(card.supply_liquidity);
+            }
+        }
         if (card.in_binder !== undefined) {
             gridRow.dataset.inBinder = card.in_binder ? "true" : "false";
             gridRow.dataset.binderCount = card.binder_count || 0;
@@ -3496,6 +3522,7 @@ function buildWatchlistCommonAttrs(item, idx, includeInPerson = false) {
             data-gsg-stock="${item.gsg_in_stock ? "true" : "false"}"
             data-tof-stock="${item.tof_in_stock ? "true" : "false"}"
             data-mp-stock="${item.mp_in_stock ? "true" : "false"}"
+            data-supply-status="${escapeHtml((item.supply_liquidity && item.supply_liquidity.status) || "unknown")}"
             data-is-any="${item.is_any_version ? "true" : "false"}"
             data-is-sealed="${item.is_sealed ? "true" : "false"}"
             data-in-binder="${item.in_binder ? "true" : "false"}"
@@ -3638,6 +3665,7 @@ function hydrateWatchlistSwipeIfNeeded() {
                             <div class="flex flex-wrap gap-1.5 mt-2 items-center">
                                 ${item.set_code && item.set_code.toUpperCase() !== "ANY" ? `<span class="bg-[#10141D] text-[#94A3B8] border border-[#263245] text-xs px-2 py-0.5 font-mono uppercase">${escapeHtml(item.set_code)} #${escapeHtml(item.collector_number || "?")}</span>` : `<span class="bg-[#3D4F6B]/30 text-[#94A3B8] border border-[#3D4F6B] text-xs px-2 py-0.5 font-mono uppercase font-semibold">ANY VERSION</span>`}
                                 <span class="bg-[#00CED1]/15 text-[#00CED1] border border-[#00CED1]/40 text-xs px-2 py-0.5 font-mono uppercase">${escapeHtml(item.finish || "nonfoil")}</span>
+                                <div id="swipe-supply-badge-${item.id}" class="inline-flex items-center">${buildSupplyLiquidityBadgeHtml(item.supply_liquidity)}</div>
                                 <div id="swipe-binder-wrapper-${item.id}" class="inline-flex items-center">${buildBinderLinkHtml(item, false)}</div>
                                 <span id="swipe-tag-wrapper-${item.id}" class="inline-flex items-center">${item.tag ? `<span class="bg-[#9333EA]/20 text-[#C084FC] border border-[#9333EA]/50 text-xs px-2 py-0.5 font-mono uppercase font-bold">🏷️ ${escapeHtml(item.tag)}</span>` : ""}</span>
                             </div>
@@ -3655,6 +3683,7 @@ function hydrateWatchlistSwipeIfNeeded() {
                         ${buildSwipeVendorRow("Get Some Game", findVp("Get Some Game"))}
                         ${buildSwipeVendorRow("Twist of Fate Games", findVp("Twist of Fate Games"))}
                         ${buildSwipeVendorRow("ManaPool", findVp("ManaPool"))}
+                        ${vps.filter(v => (v.vendor_name || "").startsWith("Shop · ")).map(v => buildSwipeVendorRow(v.vendor_name, v)).join("")}
                         ${buildSwipeVendorRow("Card Kingdom", findVp("Card Kingdom"))}
                         ${buildSwipeVendorRow("Star City Games", findVp("Star City Games"))}
                         ${buildSwipeVendorRow("CoolStuffInc", findVp("CoolStuffInc"))}
@@ -3842,6 +3871,7 @@ function hydrateDealsSwipeIfNeeded() {
                             <div class="flex flex-wrap gap-1.5 mt-2 items-center">
                                 ${item.set_code && item.set_code.toUpperCase() !== "ANY" ? `<span class="bg-[#10141D] text-[#94A3B8] border border-[#263245] text-xs px-2 py-0.5 font-mono uppercase">${escapeHtml(item.set_code)} #${escapeHtml(item.collector_number || "?")}</span>` : `<span class="bg-[#3D4F6B]/30 text-[#94A3B8] border border-[#3D4F6B] text-xs px-2 py-0.5 font-mono uppercase font-semibold">ANY VERSION</span>`}
                                 <span class="bg-[#00CED1]/15 text-[#00CED1] border border-[#00CED1]/40 text-xs px-2 py-0.5 font-mono uppercase">${escapeHtml(item.finish || "nonfoil")}</span>
+                                <div id="swipe-supply-badge-${item.id}" class="inline-flex items-center">${buildSupplyLiquidityBadgeHtml(item.supply_liquidity)}</div>
                                 <div id="swipe-deal-binder-wrapper-${item.id}" class="inline-flex items-center">${buildBinderLinkHtml(item, false)}</div>
                                 ${item.tag ? `<span class="bg-[#9333EA]/20 text-[#C084FC] border border-[#9333EA]/50 text-xs px-2 py-0.5 font-mono uppercase font-bold">🏷️ ${escapeHtml(item.tag)}</span>` : ""}
                             </div>
@@ -4649,6 +4679,7 @@ function filterWatchlist() {
         const gsgStock = card.dataset.gsgStock === "true";
         const tofStock = card.dataset.tofStock === "true";
         const mpStock = card.dataset.mpStock === "true";
+        const supplyStatus = card.dataset.supplyStatus || "unknown";
         const isAny = card.dataset.isAny === "true";
         const isSealed = card.dataset.isSealed === "true";
         const inBinder = card.dataset.inBinder === "true";
@@ -4682,6 +4713,10 @@ function filterWatchlist() {
             matchesDeal = tofStock;
         } else if (dealFilter === "mp_in_stock") {
             matchesDeal = mpStock;
+        } else if (dealFilter === "scarce_supply") {
+            matchesDeal = (supplyStatus === "scarce");
+        } else if (dealFilter === "limited_or_scarce") {
+            matchesDeal = (supplyStatus === "scarce" || supplyStatus === "limited");
         } else if (dealFilter === "any_version") {
             matchesDeal = isAny;
         } else if (dealFilter === "specific_print") {

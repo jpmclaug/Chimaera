@@ -111,6 +111,8 @@ class DealEngine:
             "singles_getsomegame_enabled",
             "singles_twistoffategames_enabled",
             "singles_manapool_enabled",
+            "singles_shopify_enabled",
+            "singles_shopify_min_value",
             "sealed_cardkingdom_enabled",
             "sealed_starcitygames_enabled",
             "sealed_coolstuffinc_enabled",
@@ -133,6 +135,12 @@ class DealEngine:
             "singles_gsg": self._flag_bool(raw, "singles_getsomegame_enabled", True),
             "singles_tof": self._flag_bool(raw, "singles_twistoffategames_enabled", True),
             "singles_mp": self._flag_bool(raw, "singles_manapool_enabled", True),
+            "singles_shop": self._flag_bool(raw, "singles_shopify_enabled", True),
+            "singles_shop_min_value": (
+                float(raw["singles_shopify_min_value"])
+                if raw.get("singles_shopify_min_value") not in (None, "")
+                else float(getattr(Config, "SINGLES_SHOPIFY_MIN_VALUE", 15.0))
+            ),
             "sealed_ck": self._flag_bool(raw, "sealed_cardkingdom_enabled", True),
             "sealed_scg": self._flag_bool(raw, "sealed_starcitygames_enabled", True),
             "sealed_csi": self._flag_bool(raw, "sealed_coolstuffinc_enabled", True),
@@ -149,7 +157,7 @@ class DealEngine:
             "trusted_shops": [],
             "blocked_shops": [],
         }
-        if include_shop_lists and flags["sealed_shop"]:
+        if include_shop_lists and (flags["sealed_shop"] or flags["singles_shop"]):
             flags["trusted_shops"] = get_trusted_shops()
             flags["blocked_shops"] = get_blocked_shops()
         return flags
@@ -179,6 +187,7 @@ class DealEngine:
             "finish": item.finish,
             "tcgplayer_product_id": item.tcgplayer_product_id,
             "tcgplayer_market_price": item.tcgplayer_market_price,
+            "target_price": item.target_price,
             "image_uri": item.image_uri,
             "notify_mm_stock": bool(item.notify_mm_stock if item.notify_mm_stock is not None else True),
             "notify_ck_stock": bool(item.notify_ck_stock if item.notify_ck_stock is not None else True),
@@ -512,6 +521,30 @@ class DealEngine:
                 timeout=15.0 if fast_mode else 25.0,
             )
 
+        effective_value = max(
+            float(ref_price or 0.0),
+            float(target.get("target_price") or 0.0),
+            float(target.get("tcgplayer_market_price") or 0.0),
+        )
+        shop_singles_enabled = bool(
+            flags.get("singles_shop", True)
+            and effective_value >= float(flags.get("singles_shop_min_value", 15.0))
+        )
+
+        def _fetch_shop_single():
+            return self.shopify_catalog.find_single_offers(
+                item_name,
+                set_code=item_set_code,
+                set_name=set_name,
+                collector_number=item_collector_number,
+                finish=item_finish,
+                is_any_version=is_any,
+                market_price=ref_price,
+                trusted_shops=flags.get("trusted_shops", []),
+                blocked_shops=flags.get("blocked_shops", []),
+                limit_pages=1,
+            )
+
         mm_data = None
         ebay_data = None
         ck_data = None
@@ -520,6 +553,7 @@ class DealEngine:
         gsg_data = None
         tof_data = None
         mp_data = None
+        shop_result = None
         executor = self._vendor_executor
         mm_fut = executor.submit(_fetch_mm)
         ebay_fut = executor.submit(_fetch_ebay)
@@ -529,7 +563,11 @@ class DealEngine:
         gsg_fut = executor.submit(_fetch_gsg_single) if gsg_singles_enabled else None
         tof_fut = executor.submit(_fetch_tof_single) if tof_singles_enabled else None
         mp_fut = executor.submit(_fetch_mp_single) if mp_singles_enabled else None
-        all_futs = [f for f in (mm_fut, ebay_fut, ck_fut, scg_fut, csi_fut, gsg_fut, tof_fut, mp_fut) if f is not None]
+        shop_fut = executor.submit(_fetch_shop_single) if shop_singles_enabled else None
+        all_futs = [
+            f for f in (mm_fut, ebay_fut, ck_fut, scg_fut, csi_fut, gsg_fut, tof_fut, mp_fut, shop_fut)
+            if f is not None
+        ]
 
         if fast_mode:
             futures_wait(all_futs, timeout=5.5, return_when=ALL_COMPLETED)
@@ -598,6 +636,14 @@ class DealEngine:
                         logger.warning(f"Error querying ManaPool for {item_name}: {mp_err}")
                 else:
                     logger.warning(f"ManaPool fast_mode poll timed out for {item_name}")
+            if shop_fut is not None:
+                if shop_fut.done() and not shop_fut.cancelled():
+                    try:
+                        shop_result = shop_fut.result()
+                    except Exception as shop_err:
+                        logger.warning(f"Error querying Shopify Catalog singles for {item_name}: {shop_err}")
+                else:
+                    logger.warning(f"Shopify Catalog singles fast_mode poll timed out for {item_name}")
         else:
             try:
                 mm_data = mm_fut.result()
@@ -637,6 +683,11 @@ class DealEngine:
                     mp_data = mp_fut.result()
                 except Exception as mp_err:
                     logger.warning(f"Error querying ManaPool for {item_name}: {mp_err}")
+            if shop_fut is not None:
+                try:
+                    shop_result = shop_fut.result()
+                except Exception as shop_err:
+                    logger.warning(f"Error querying Shopify Catalog singles for {item_name}: {shop_err}")
 
         return {
             "is_sealed": False,
@@ -650,6 +701,8 @@ class DealEngine:
             "gsg_data": gsg_data,
             "tof_data": tof_data,
             "mp_data": mp_data,
+            "shop_result": shop_result,
+            "shop_enabled": shop_singles_enabled,
         }
 
     def _apply_scraped_updates(
@@ -834,6 +887,47 @@ class DealEngine:
                 now=now,
             )
 
+        shop_enabled = scraped.get("shop_enabled", False)
+        shop_result = scraped.get("shop_result")
+        if shop_enabled and shop_result is not None:
+            best_trusted_shop = shop_result.get("best_trusted") if isinstance(shop_result, dict) else None
+            best_unverified_shop = shop_result.get("best_unverified") if isinstance(shop_result, dict) else None
+            trusted_vname = best_trusted_shop["vendor_name"] if best_trusted_shop else None
+            unverified_vname = best_unverified_shop["vendor_name"] if best_unverified_shop else None
+            for vname, row in list(existing_by_vendor.items()):
+                if vname.startswith("Shop · ") and vname != trusted_vname:
+                    db.session.delete(row)
+                    existing_by_vendor.pop(vname, None)
+                elif vname.startswith("Shop (unverified) · ") and vname != unverified_vname:
+                    db.session.delete(row)
+                    existing_by_vendor.pop(vname, None)
+
+            if best_trusted_shop:
+                self._upsert_vendor_in_map(
+                    existing_by_vendor=existing_by_vendor,
+                    watchlist_id=item_id,
+                    vendor_name=best_trusted_shop["vendor_name"],
+                    price=float(best_trusted_shop.get("price", 0.0)),
+                    condition=best_trusted_shop.get("condition", "NM"),
+                    in_stock=True,
+                    product_url=best_trusted_shop.get("product_url"),
+                    search_url=best_trusted_shop.get("search_url") or best_trusted_shop.get("product_url"),
+                    now=now,
+                )
+
+            if best_unverified_shop:
+                self._upsert_vendor_in_map(
+                    existing_by_vendor=existing_by_vendor,
+                    watchlist_id=item_id,
+                    vendor_name=best_unverified_shop["vendor_name"],
+                    price=float(best_unverified_shop.get("price", 0.0)),
+                    condition="Unverified",
+                    in_stock=False,
+                    product_url=best_unverified_shop.get("product_url"),
+                    search_url=best_unverified_shop.get("search_url") or best_unverified_shop.get("product_url"),
+                    now=now,
+                )
+
     def _dispatch_item_alerts(
         self,
         item: WatchlistItem,
@@ -980,7 +1074,7 @@ class DealEngine:
         item_id = item.id
         item_name = item.name
         target = self._snapshot_item(item)
-        flags = self._load_poll_flags(include_shop_lists=False)
+        flags = self._load_poll_flags(include_shop_lists=True)
         scraped = self._scrape_single_target(target, flags, fast_mode=fast_mode)
 
         now = datetime.now(timezone.utc)
@@ -1339,12 +1433,21 @@ class DealEngine:
                     "value": f"**${savings_amount:.2f}** ({savings_percent:.1f}%)",
                     "inline": True,
                 },
-                {
-                    "name": "Live Price Comparison",
-                    "value": comparison_text,
-                    "inline": False,
-                },
             ]
+            if item:
+                liq = item.supply_liquidity
+                if liq.get("status") != "unknown" and liq.get("label"):
+                    icon = {"scarce": "🔥", "limited": "⚡", "easy": "✓", "out_of_stock": "✗"}.get(liq["status"], "•")
+                    fields.append({
+                        "name": "Supply",
+                        "value": f"{icon} {liq['label']} ({liq['in_stock_count']}/{liq['tracked_store_count']} stores)",
+                        "inline": True,
+                    })
+            fields.append({
+                "name": "Live Price Comparison",
+                "value": comparison_text,
+                "inline": False,
+            })
 
             if best_vendor.product_url:
                 fields.append({

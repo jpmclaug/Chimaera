@@ -258,6 +258,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "description": "If true, only returns cards currently in stock at ManaPool.",
                     "default": False,
                 },
+                "scarce_only": {
+                    "type": "boolean",
+                    "description": "If true, only returns cards with scarce store supply (1 tracked store in stock).",
+                    "default": False,
+                },
                 "in_binder": {
                     "type": "boolean",
                     "description": "Optional filter for inventory presence: true = only cards user already owns in inventory; false = only unowned watchlist cards.",
@@ -1787,6 +1792,7 @@ def _execute_get_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any]:
     gsg_in_stock_only = bool(args.get("gsg_in_stock_only", False))
     tof_in_stock_only = bool(args.get("tof_in_stock_only", False))
     mp_in_stock_only = bool(args.get("mp_in_stock_only", False))
+    scarce_only = bool(args.get("scarce_only", False))
     untagged_only = bool(args.get("untagged_only", False))
     include_vendor_details = bool(args.get("include_vendor_details", True))
     in_binder_filter = args.get("in_binder")
@@ -1859,6 +1865,8 @@ def _execute_get_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any]:
         if tof_in_stock_only and not item.tof_in_stock:
             continue
         if mp_in_stock_only and not item.mp_in_stock:
+            continue
+        if scarce_only and item.supply_liquidity.get("status") != "scarce":
             continue
         if in_binder_filter is not None and bool(item.in_binder) != in_binder_filter:
             continue
@@ -1999,6 +2007,7 @@ def _execute_get_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any]:
         "gsg_in_stock_count": sum(1 for i in serialized if i.get("gsg_in_stock")),
         "tof_in_stock_count": sum(1 for i in serialized if i.get("tof_in_stock")),
         "mp_in_stock_count": sum(1 for i in serialized if i.get("mp_in_stock")),
+        "scarce_count": sum(1 for i in serialized if (i.get("supply_liquidity") or {}).get("status") == "scarce"),
         "in_binder_count": sum(1 for i in serialized if i.get("in_binder")),
         "total_target_value_usd": total_target,
         "total_lowest_price_usd": total_lowest,

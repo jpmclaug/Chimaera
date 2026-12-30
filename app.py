@@ -3073,7 +3073,7 @@ def create_app(test_config=None):
                         for old_row in existing_trusted:
                             db.session.delete(old_row)
                         vp.vendor_name = new_vname
-                        vp.condition = "Unopened"
+                        vp.condition = "Unopened" if (vp.watchlist_item and vp.watchlist_item.is_sealed) else "NM"
                         vp.in_stock = True
                         db.session.commit()
                         promoted = True

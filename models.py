@@ -594,6 +594,117 @@ class WatchlistItem(db.Model):
         else:
             return "Above Market"
 
+    @property
+    def supply_liquidity(self) -> dict:
+        """Computes cross-store supply liquidity / scarcity across dedicated stores and trusted Shop offers."""
+        if self.is_sealed:
+            base_pool = (
+                "Card Kingdom",
+                "Star City Games",
+                "CoolStuffInc",
+                "Get Some Game",
+                "ManaPool",
+            )
+            limited_max = 2
+        else:
+            base_pool = (
+                "Card Kingdom",
+                "Star City Games",
+                "CoolStuffInc",
+                "Mighty Meeple",
+                "Get Some Game",
+                "Twist of Fate Games",
+                "ManaPool",
+            )
+            limited_max = 3
+
+        vps = list(self.vendor_prices or [])
+        if not vps:
+            return {
+                "status": "unknown",
+                "label": None,
+                "in_stock_count": 0,
+                "nm_in_stock_count": 0,
+                "tracked_store_count": len(base_pool),
+                "in_stock_stores": [],
+                "tooltip": "Not yet polled across tracked stores.",
+            }
+
+        base_lower = {name.lower(): name for name in base_pool}
+        in_stock_stores: list[str] = []
+        nm_in_stock_count = 0
+        trusted_shop_in_stock_count = 0
+        seen_stores: set[str] = set()
+
+        for vp in vps:
+            vname = (vp.vendor_name or "").strip()
+            vlow = vname.lower()
+            if not (vp.in_stock and vp.price and vp.price > 0):
+                continue
+
+            display_name = None
+            is_trusted_shop = False
+            if vlow in base_lower:
+                display_name = base_lower[vlow]
+            elif vname.startswith("Shop · "):
+                display_name = vname[7:].strip() or vname
+                is_trusted_shop = True
+            else:
+                continue
+
+            dedupe_key = display_name.lower()
+            if dedupe_key in seen_stores:
+                continue
+            seen_stores.add(dedupe_key)
+            in_stock_stores.append(display_name)
+            if is_trusted_shop:
+                trusted_shop_in_stock_count += 1
+            cond = (vp.condition or "").strip().upper()
+            if cond in ("", "NM", "UNOPENED"):
+                nm_in_stock_count += 1
+
+        in_stock_count = len(in_stock_stores)
+        tracked_store_count = len(base_pool) + trusted_shop_in_stock_count
+        stores_label = ", ".join(in_stock_stores)
+        unit_label = "unopened" if self.is_sealed else "NM"
+
+        if in_stock_count == 0:
+            status = "out_of_stock"
+            label = "No Store Stock"
+            tooltip = f"0 of {tracked_store_count} tracked stores currently have stock."
+        elif in_stock_count == 1:
+            status = "scarce"
+            label = "Scarce"
+            tooltip = (
+                f"1 of {tracked_store_count} tracked stores in stock "
+                f"({nm_in_stock_count} {unit_label}): {stores_label}. "
+                f"Low supply — higher buyout/spike risk."
+            )
+        elif in_stock_count <= limited_max:
+            status = "limited"
+            label = "Limited"
+            tooltip = (
+                f"{in_stock_count} of {tracked_store_count} tracked stores in stock "
+                f"({nm_in_stock_count} {unit_label}): {stores_label}."
+            )
+        else:
+            status = "easy"
+            label = "Easy to find"
+            tooltip = (
+                f"{in_stock_count} of {tracked_store_count} tracked stores in stock "
+                f"({nm_in_stock_count} {unit_label}): {stores_label}."
+            )
+
+        return {
+            "status": status,
+            "label": label,
+            "in_stock_count": in_stock_count,
+            "nm_in_stock_count": nm_in_stock_count,
+            "tracked_store_count": tracked_store_count,
+            "in_stock_stores": in_stock_stores,
+            "tooltip": tooltip,
+        }
+
     def get_vendor_price(self, vendor_name):
         """Helper to get a specific vendor's latest price record."""
         for vp in self.vendor_prices:
@@ -795,6 +906,7 @@ class WatchlistItem(db.Model):
             "gsg_in_stock": self.gsg_in_stock,
             "tof_in_stock": self.tof_in_stock,
             "mp_in_stock": self.mp_in_stock,
+            "supply_liquidity": self.supply_liquidity,
         }
         if include_vendor_details:
             data["vendor_prices"] = [vp.to_dict() for vp in self.vendor_prices]
