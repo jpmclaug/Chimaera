@@ -315,27 +315,32 @@ class NeonCostOptimizationsTestSuite(unittest.TestCase):
 
             event.listen(db.engine, "before_cursor_execute", _listen)
             try:
-                with (
-                    patch.object(engine, "_prefetch_scryfall_batch_targets", side_effect=_wrapped_prefetch),
-                    patch.object(db.session, "commit", side_effect=_wrapped_commit),
-                    patch.object(engine.scryfall, "get_cards_collection", return_value=({}, [])),
-                    patch.object(engine.scryfall, "get_cheapest_tcgplayer_price", side_effect=_fake_cheapest),
-                    patch.object(engine.mightymeeple, "search_card", side_effect=_fake_mm),
-                    patch.object(engine.ebay, "search_card", return_value=None),
-                    patch.object(engine.cardkingdom_singles, "search_card", return_value=None),
-                    patch.object(engine.starcitygames, "search_card", return_value=None),
-                    patch.object(engine.coolstuffinc, "search_card", return_value=None),
-                    patch.object(engine.getsomegame, "search_card", return_value=None),
-                    patch.object(engine.twistoffategames, "search_card", return_value=None),
-                    patch.object(engine.tcgplayer_sealed, "poll_sealed_product", side_effect=_fake_sealed_tcg),
-                    patch.object(engine.cardkingdom_sealed, "find_offer", return_value=None),
-                    patch.object(engine.starcitygames, "find_offer", return_value=None),
-                    patch.object(engine.coolstuffinc, "find_offer", return_value=None),
-                    patch.object(engine.getsomegame, "find_offer", return_value=None),
-                    patch.object(engine.shopify_catalog, "find_offers", return_value={"best_trusted": None, "best_unverified": None}),
-                    patch.object(engine, "send_discord_mm_stock_alert") as mock_mm_alert,
-                    patch.object(engine, "send_discord_deal_alert") as mock_deal_alert,
-                ):
+                from contextlib import ExitStack
+                with ExitStack() as stack:
+                    for cm in (
+                        patch.object(engine, "_prefetch_scryfall_batch_targets", side_effect=_wrapped_prefetch),
+                        patch.object(db.session, "commit", side_effect=_wrapped_commit),
+                        patch.object(engine.scryfall, "get_cards_collection", return_value=({}, [])),
+                        patch.object(engine.scryfall, "get_cheapest_tcgplayer_price", side_effect=_fake_cheapest),
+                        patch.object(engine.mightymeeple, "search_card", side_effect=_fake_mm),
+                        patch.object(engine.ebay, "search_card", return_value=None),
+                        patch.object(engine.cardkingdom_singles, "search_card", return_value=None),
+                        patch.object(engine.starcitygames, "search_card", return_value=None),
+                        patch.object(engine.coolstuffinc, "search_card", return_value=None),
+                        patch.object(engine.getsomegame, "search_card", return_value=None),
+                        patch.object(engine.twistoffategames, "search_card", return_value=None),
+                        patch.object(engine.manapool, "search_card", return_value=None),
+                        patch.object(engine.tcgplayer_sealed, "poll_sealed_product", side_effect=_fake_sealed_tcg),
+                        patch.object(engine.cardkingdom_sealed, "find_offer", return_value=None),
+                        patch.object(engine.starcitygames, "find_offer", return_value=None),
+                        patch.object(engine.coolstuffinc, "find_offer", return_value=None),
+                        patch.object(engine.getsomegame, "find_offer", return_value=None),
+                        patch.object(engine.manapool, "find_offer", return_value=None),
+                        patch.object(engine.shopify_catalog, "find_offers", return_value={"best_trusted": None, "best_unverified": None}),
+                    ):
+                        stack.enter_context(cm)
+                    mock_mm_alert = stack.enter_context(patch.object(engine, "send_discord_mm_stock_alert"))
+                    mock_deal_alert = stack.enter_context(patch.object(engine, "send_discord_deal_alert"))
                     summary = engine.poll_all_cards(notify=True)
             finally:
                 event.remove(db.engine, "before_cursor_execute", _listen)

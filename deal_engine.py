@@ -21,6 +21,7 @@ from providers import (
     CoolStuffIncProvider,
     GetSomeGameProvider,
     TwistOfFateGamesProvider,
+    ManaPoolProvider,
     ShopifyCatalogProvider,
 )
 from providers.sealed_trust import get_blocked_shops, get_trusted_shops
@@ -43,6 +44,7 @@ class DealEngine:
         self.coolstuffinc = CoolStuffIncProvider()
         self.getsomegame = GetSomeGameProvider()
         self.twistoffategames = TwistOfFateGamesProvider()
+        self.manapool = ManaPoolProvider()
         self.shopify_catalog = ShopifyCatalogProvider()
         self.microcenter = MicrocenterProvider(
             store_id=Config.MICROCENTER_STORE_ID,
@@ -108,10 +110,12 @@ class DealEngine:
             "singles_coolstuffinc_enabled",
             "singles_getsomegame_enabled",
             "singles_twistoffategames_enabled",
+            "singles_manapool_enabled",
             "sealed_cardkingdom_enabled",
             "sealed_starcitygames_enabled",
             "sealed_coolstuffinc_enabled",
             "sealed_getsomegame_enabled",
+            "sealed_manapool_enabled",
             "sealed_shopify_enabled",
             "notify_mm_stock_enabled",
             "notify_ck_stock_enabled",
@@ -119,6 +123,7 @@ class DealEngine:
             "notify_csi_stock_enabled",
             "notify_gsg_stock_enabled",
             "notify_tof_stock_enabled",
+            "notify_mp_stock_enabled",
         ]
         raw = SystemSetting.get_many(keys)
         flags = {
@@ -127,10 +132,12 @@ class DealEngine:
             "singles_csi": self._flag_bool(raw, "singles_coolstuffinc_enabled", True),
             "singles_gsg": self._flag_bool(raw, "singles_getsomegame_enabled", True),
             "singles_tof": self._flag_bool(raw, "singles_twistoffategames_enabled", True),
+            "singles_mp": self._flag_bool(raw, "singles_manapool_enabled", True),
             "sealed_ck": self._flag_bool(raw, "sealed_cardkingdom_enabled", True),
             "sealed_scg": self._flag_bool(raw, "sealed_starcitygames_enabled", True),
             "sealed_csi": self._flag_bool(raw, "sealed_coolstuffinc_enabled", True),
             "sealed_gsg": self._flag_bool(raw, "sealed_getsomegame_enabled", True),
+            "sealed_mp": self._flag_bool(raw, "sealed_manapool_enabled", True),
             "sealed_shop": self._flag_bool(raw, "sealed_shopify_enabled", True),
             "notify_mm": self._flag_bool(raw, "notify_mm_stock_enabled", True),
             "notify_ck": self._flag_bool(raw, "notify_ck_stock_enabled", True),
@@ -138,6 +145,7 @@ class DealEngine:
             "notify_csi": self._flag_bool(raw, "notify_csi_stock_enabled", True),
             "notify_gsg": self._flag_bool(raw, "notify_gsg_stock_enabled", True),
             "notify_tof": self._flag_bool(raw, "notify_tof_stock_enabled", True),
+            "notify_mp": self._flag_bool(raw, "notify_mp_stock_enabled", True),
             "trusted_shops": [],
             "blocked_shops": [],
         }
@@ -157,6 +165,7 @@ class DealEngine:
             "csi": any(vp.vendor_name.lower() == "coolstuffinc" and vp.in_stock and vp.price > 0 for vp in vps),
             "gsg": any(vp.vendor_name.lower() == "get some game" and vp.in_stock and vp.price > 0 for vp in vps),
             "tof": any(vp.vendor_name.lower() == "twist of fate games" and vp.in_stock and vp.price > 0 for vp in vps),
+            "mp": any(vp.vendor_name.lower() == "manapool" and vp.in_stock and vp.price > 0 for vp in vps),
         }
         return {
             "id": item.id,
@@ -177,6 +186,7 @@ class DealEngine:
             "notify_csi_stock": bool(item.notify_csi_stock if item.notify_csi_stock is not None else True),
             "notify_gsg_stock": bool(item.notify_gsg_stock if item.notify_gsg_stock is not None else True),
             "notify_tof_stock": bool(item.notify_tof_stock if item.notify_tof_stock is not None else True),
+            "notify_mp_stock": bool(item.notify_mp_stock if item.notify_mp_stock is not None else True),
             "was_in_stock": was_in_stock,
         }
 
@@ -244,6 +254,7 @@ class DealEngine:
         scg_enabled = flags.get("sealed_scg", True)
         csi_enabled = flags.get("sealed_csi", True)
         gsg_enabled = flags.get("sealed_gsg", True)
+        mp_enabled = flags.get("sealed_mp", True)
         shop_enabled = flags.get("sealed_shop", True)
         trusted_shops = flags.get("trusted_shops", [])
         blocked_shops = flags.get("blocked_shops", [])
@@ -252,9 +263,10 @@ class DealEngine:
         scg_data = None
         csi_data = None
         gsg_data = None
+        mp_data = None
         shop_result = None
 
-        if ck_enabled or scg_enabled or csi_enabled or gsg_enabled or shop_enabled:
+        if ck_enabled or scg_enabled or csi_enabled or gsg_enabled or mp_enabled or shop_enabled:
             def _fetch_ck():
                 try:
                     return self.cardkingdom_sealed.find_offer(item_name)
@@ -283,6 +295,13 @@ class DealEngine:
                     logger.warning(f"Error querying Get Some Game sealed for '{item_name}': {err}")
                     return None
 
+            def _fetch_mp():
+                try:
+                    return self.manapool.find_offer(item_name, tcgplayer_product_id=pid)
+                except Exception as err:
+                    logger.warning(f"Error querying ManaPool sealed for '{item_name}': {err}")
+                    return None
+
             def _fetch_shop():
                 try:
                     return self.shopify_catalog.find_offers(
@@ -300,6 +319,7 @@ class DealEngine:
             fut_scg = self._vendor_executor.submit(_fetch_scg) if scg_enabled else None
             fut_csi = self._vendor_executor.submit(_fetch_csi) if csi_enabled else None
             fut_gsg = self._vendor_executor.submit(_fetch_gsg) if gsg_enabled else None
+            fut_mp = self._vendor_executor.submit(_fetch_mp) if mp_enabled else None
             fut_shop = self._vendor_executor.submit(_fetch_shop) if shop_enabled else None
             if fut_ck:
                 ck_data = fut_ck.result()
@@ -309,6 +329,8 @@ class DealEngine:
                 csi_data = fut_csi.result()
             if fut_gsg:
                 gsg_data = fut_gsg.result()
+            if fut_mp:
+                mp_data = fut_mp.result()
             if fut_shop:
                 shop_result = fut_shop.result()
 
@@ -319,11 +341,13 @@ class DealEngine:
             "scg_data": scg_data,
             "csi_data": csi_data,
             "gsg_data": gsg_data,
+            "mp_data": mp_data,
             "shop_result": shop_result,
             "ck_enabled": ck_enabled,
             "scg_enabled": scg_enabled,
             "csi_enabled": csi_enabled,
             "gsg_enabled": gsg_enabled,
+            "mp_enabled": mp_enabled,
             "shop_enabled": shop_enabled,
         }
 
@@ -382,6 +406,7 @@ class DealEngine:
         csi_singles_enabled = flags.get("singles_csi", True)
         gsg_singles_enabled = flags.get("singles_gsg", True)
         tof_singles_enabled = flags.get("singles_tof", True)
+        mp_singles_enabled = flags.get("singles_mp", True)
 
         # Resolve exact TCGplayer printing ID from cached Scryfall card when tracking a specific printing
         gsg_tcg_id = None
@@ -475,6 +500,18 @@ class DealEngine:
                 timeout=5.0 if fast_mode else 8.0,
             )
 
+        def _fetch_mp_single():
+            return self.manapool.search_card(
+                card_name=item_name,
+                scryfall_id=item_scryfall_id,
+                tcgplayer_product_id=gsg_tcg_id,
+                set_code=item_set_code,
+                collector_number=item_collector_number,
+                finish=item_finish,
+                is_any_version=is_any,
+                timeout=15.0 if fast_mode else 25.0,
+            )
+
         mm_data = None
         ebay_data = None
         ck_data = None
@@ -482,6 +519,7 @@ class DealEngine:
         csi_data = None
         gsg_data = None
         tof_data = None
+        mp_data = None
         executor = self._vendor_executor
         mm_fut = executor.submit(_fetch_mm)
         ebay_fut = executor.submit(_fetch_ebay)
@@ -490,7 +528,8 @@ class DealEngine:
         csi_fut = executor.submit(_fetch_csi_single) if csi_singles_enabled else None
         gsg_fut = executor.submit(_fetch_gsg_single) if gsg_singles_enabled else None
         tof_fut = executor.submit(_fetch_tof_single) if tof_singles_enabled else None
-        all_futs = [f for f in (mm_fut, ebay_fut, ck_fut, scg_fut, csi_fut, gsg_fut, tof_fut) if f is not None]
+        mp_fut = executor.submit(_fetch_mp_single) if mp_singles_enabled else None
+        all_futs = [f for f in (mm_fut, ebay_fut, ck_fut, scg_fut, csi_fut, gsg_fut, tof_fut, mp_fut) if f is not None]
 
         if fast_mode:
             futures_wait(all_futs, timeout=5.5, return_when=ALL_COMPLETED)
@@ -551,6 +590,14 @@ class DealEngine:
                         logger.warning(f"Error querying Twist of Fate Games for {item_name}: {tof_err}")
                 else:
                     logger.warning(f"Twist of Fate Games fast_mode poll timed out for {item_name}")
+            if mp_fut is not None:
+                if mp_fut.done() and not mp_fut.cancelled():
+                    try:
+                        mp_data = mp_fut.result()
+                    except Exception as mp_err:
+                        logger.warning(f"Error querying ManaPool for {item_name}: {mp_err}")
+                else:
+                    logger.warning(f"ManaPool fast_mode poll timed out for {item_name}")
         else:
             try:
                 mm_data = mm_fut.result()
@@ -585,6 +632,11 @@ class DealEngine:
                     tof_data = tof_fut.result()
                 except Exception as tof_err:
                     logger.warning(f"Error querying Twist of Fate Games for {item_name}: {tof_err}")
+            if mp_fut is not None:
+                try:
+                    mp_data = mp_fut.result()
+                except Exception as mp_err:
+                    logger.warning(f"Error querying ManaPool for {item_name}: {mp_err}")
 
         return {
             "is_sealed": False,
@@ -597,6 +649,7 @@ class DealEngine:
             "csi_data": csi_data,
             "gsg_data": gsg_data,
             "tof_data": tof_data,
+            "mp_data": mp_data,
         }
 
     def _apply_scraped_updates(
@@ -614,11 +667,13 @@ class DealEngine:
             scg_data = scraped.get("scg_data")
             csi_data = scraped.get("csi_data")
             gsg_data = scraped.get("gsg_data")
+            mp_data = scraped.get("mp_data")
             shop_result = scraped.get("shop_result")
             ck_enabled = scraped.get("ck_enabled", True)
             scg_enabled = scraped.get("scg_enabled", True)
             csi_enabled = scraped.get("csi_enabled", True)
             gsg_enabled = scraped.get("gsg_enabled", True)
+            mp_enabled = scraped.get("mp_enabled", True)
             shop_enabled = scraped.get("shop_enabled", True)
 
             best_trusted_shop = shop_result.get("best_trusted") if isinstance(shop_result, dict) else None
@@ -695,6 +750,19 @@ class DealEngine:
                     now=now,
                 )
 
+            if mp_enabled and mp_data:
+                self._upsert_vendor_in_map(
+                    existing_by_vendor=existing_by_vendor,
+                    watchlist_id=item_id,
+                    vendor_name="ManaPool",
+                    price=float(mp_data.get("price", 0.0)),
+                    condition=mp_data.get("condition", "Unopened"),
+                    in_stock=bool(mp_data.get("in_stock", False)),
+                    product_url=mp_data.get("product_url"),
+                    search_url=mp_data.get("search_url") or mp_data.get("product_url"),
+                    now=now,
+                )
+
             if shop_enabled and shop_result is not None:
                 trusted_vname = best_trusted_shop["vendor_name"] if best_trusted_shop else None
                 unverified_vname = best_unverified_shop["vendor_name"] if best_unverified_shop else None
@@ -747,6 +815,7 @@ class DealEngine:
             scraped.get("csi_data"),
             scraped.get("gsg_data"),
             scraped.get("tof_data"),
+            scraped.get("mp_data"),
         ):
             if not vendor_data:
                 continue
@@ -782,6 +851,7 @@ class DealEngine:
                 csi_data = scraped.get("csi_data")
                 gsg_data = scraped.get("gsg_data")
                 tof_data = scraped.get("tof_data")
+                mp_data = scraped.get("mp_data")
 
                 mm_now = bool(mm_data and mm_data.get("in_stock") and mm_data.get("price", 0) > 0)
                 if mm_now and not was_in_stock.get("mm") and flags.get("notify_mm", True) and bool(item.notify_mm_stock if item.notify_mm_stock is not None else True):
@@ -812,6 +882,11 @@ class DealEngine:
                 if tof_now and not was_in_stock.get("tof") and flags.get("notify_tof", True) and bool(item.notify_tof_stock if item.notify_tof_stock is not None else True):
                     logger.info(f"Twist of Fate Games restock detected for {item.name}! Dispatching stock alert...")
                     self.send_discord_tof_stock_alert(item=item, tof_data=tof_data, fast_mode=fast_mode)
+
+                mp_now = bool(mp_data and mp_data.get("in_stock") and mp_data.get("price", 0) > 0)
+                if mp_now and not was_in_stock.get("mp") and flags.get("notify_mp", True) and bool(item.notify_mp_stock if item.notify_mp_stock is not None else True):
+                    logger.info(f"ManaPool restock detected for {item.name}! Dispatching stock alert...")
+                    self.send_discord_mp_stock_alert(item=item, mp_data=mp_data, fast_mode=fast_mode)
 
             if item.is_deal:
                 best = item.best_vendor
@@ -867,6 +942,7 @@ class DealEngine:
                             "csi_in_stock": False,
                             "gsg_in_stock": False,
                             "tof_in_stock": False,
+                            "mp_in_stock": False,
                             "vendors": [],
                         }
                     continue
@@ -889,6 +965,7 @@ class DealEngine:
             "csi_in_stock": item.csi_in_stock if item else False,
             "gsg_in_stock": item.gsg_in_stock if item else False,
             "tof_in_stock": item.tof_in_stock if item else False,
+            "mp_in_stock": item.mp_in_stock if item else False,
             "vendors": [v.to_dict() for v in item.vendor_prices] if item else [],
         }
 
@@ -934,6 +1011,7 @@ class DealEngine:
                             "csi_in_stock": False,
                             "gsg_in_stock": False,
                             "tof_in_stock": False,
+                            "mp_in_stock": False,
                             "vendors": [],
                         }
                     continue
@@ -956,6 +1034,7 @@ class DealEngine:
             "csi_in_stock": item.csi_in_stock if item else False,
             "gsg_in_stock": item.gsg_in_stock if item else False,
             "tof_in_stock": item.tof_in_stock if item else False,
+            "mp_in_stock": item.mp_in_stock if item else False,
             "vendors": [v.to_dict() for v in item.vendor_prices] if item else [],
         }
 
@@ -1077,6 +1156,7 @@ class DealEngine:
                 "csi_in_stock": item.csi_in_stock,
                 "gsg_in_stock": item.gsg_in_stock,
                 "tof_in_stock": item.tof_in_stock,
+                "mp_in_stock": item.mp_in_stock,
                 "vendors": [v.to_dict() for v in item.vendor_prices],
             })
 
@@ -1558,6 +1638,26 @@ class DealEngine:
             color=0x84CC16,
             item=item,
             vendor_data=tof_data,
+            user=user,
+            webhook_url=webhook_url,
+            fast_mode=fast_mode,
+        )
+
+    def send_discord_mp_stock_alert(
+        self,
+        item: WatchlistItem,
+        mp_data: dict,
+        user: User | None = None,
+        webhook_url: str | None = None,
+        fast_mode: bool = False,
+    ) -> bool:
+        """Dispatches a rich Discord Webhook embed specifically for ManaPool in-stock restocks."""
+        return self._send_discord_vendor_stock_alert(
+            vendor_name="ManaPool",
+            emoji="💧",
+            color=0xF97316,
+            item=item,
+            vendor_data=mp_data,
             user=user,
             webhook_url=webhook_url,
             fast_mode=fast_mode,

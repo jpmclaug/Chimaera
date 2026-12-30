@@ -461,7 +461,7 @@ function toggleBulkCustomTargetInput() {
     }
 }
 
-async function openEditTargetModal(id, name, currentTarget, notifyMM = true, isAnyVersion = true, currentTag = "", currentFinish = "", notifyCK = true, notifySCG = true, notifyCSI = true, notifyGSG = true, notifyTOF = true) {
+async function openEditTargetModal(id, name, currentTarget, notifyMM = true, isAnyVersion = true, currentTag = "", currentFinish = "", notifyCK = true, notifySCG = true, notifyCSI = true, notifyGSG = true, notifyTOF = true, notifyMP = true) {
     const modal = document.getElementById("modal-edit-target");
     if (!modal) return;
 
@@ -514,6 +514,11 @@ async function openEditTargetModal(id, name, currentTarget, notifyMM = true, isA
     const tofCheckbox = document.getElementById("edit-target-tof-alert");
     if (tofCheckbox) {
         tofCheckbox.checked = Boolean(notifyTOF);
+    }
+
+    const mpCheckbox = document.getElementById("edit-target-mp-alert");
+    if (mpCheckbox) {
+        mpCheckbox.checked = Boolean(notifyMP);
     }
 
     modal.classList.remove("hidden");
@@ -1227,6 +1232,7 @@ async function submitAddCard() {
     const notifyCSICheckbox = document.getElementById("card-notify-csi-input");
     const notifyGSGCheckbox = document.getElementById("card-notify-gsg-input");
     const notifyTOFCheckbox = document.getElementById("card-notify-tof-input");
+    const notifyMPCheckbox = document.getElementById("card-notify-mp-input");
     const tagInput = document.getElementById("card-tag-input");
     const submitBtn = document.getElementById("btn-submit-add-card");
 
@@ -1256,6 +1262,7 @@ async function submitAddCard() {
             notify_csi_stock: notifyCSICheckbox ? notifyCSICheckbox.checked : true,
             notify_gsg_stock: notifyGSGCheckbox ? notifyGSGCheckbox.checked : true,
             notify_tof_stock: notifyTOFCheckbox ? notifyTOFCheckbox.checked : true,
+            notify_mp_stock: notifyMPCheckbox ? notifyMPCheckbox.checked : true,
             tag: tagValue,
         };
     } else {
@@ -1279,6 +1286,7 @@ async function submitAddCard() {
             notify_csi_stock: notifyCSICheckbox ? notifyCSICheckbox.checked : true,
             notify_gsg_stock: notifyGSGCheckbox ? notifyGSGCheckbox.checked : true,
             notify_tof_stock: notifyTOFCheckbox ? notifyTOFCheckbox.checked : true,
+            notify_mp_stock: notifyMPCheckbox ? notifyMPCheckbox.checked : true,
             tag: tagValue,
         };
     }
@@ -1346,6 +1354,7 @@ async function submitBulkAdd() {
     const notifyCSICheckbox = document.getElementById("bulk-notify-csi-input");
     const notifyGSGCheckbox = document.getElementById("bulk-notify-gsg-input");
     const notifyTOFCheckbox = document.getElementById("bulk-notify-tof-input");
+    const notifyMPCheckbox = document.getElementById("bulk-notify-mp-input");
     const tagInput = document.getElementById("bulk-tag-input");
     const submitBtn = document.getElementById("btn-submit-bulk-add");
     const progressBox = document.getElementById("bulk-progress-box");
@@ -1372,6 +1381,7 @@ async function submitBulkAdd() {
         notify_csi_stock: notifyCSICheckbox ? notifyCSICheckbox.checked : true,
         notify_gsg_stock: notifyGSGCheckbox ? notifyGSGCheckbox.checked : true,
         notify_tof_stock: notifyTOFCheckbox ? notifyTOFCheckbox.checked : true,
+        notify_mp_stock: notifyMPCheckbox ? notifyMPCheckbox.checked : true,
         tag: (tagInput ? tagInput.value : "").trim() || null,
     };
 
@@ -2078,6 +2088,7 @@ async function submitEditTarget() {
     const csiAlertChecked = document.getElementById("edit-target-csi-alert")?.checked ?? true;
     const gsgAlertChecked = document.getElementById("edit-target-gsg-alert")?.checked ?? true;
     const tofAlertChecked = document.getElementById("edit-target-tof-alert")?.checked ?? true;
+    const mpAlertChecked = document.getElementById("edit-target-mp-alert")?.checked ?? true;
     const finishVal = document.getElementById("edit-target-finish-select")?.value || "any";
     const tagInput = document.getElementById("edit-target-tag-input");
     const tagVal = (tagInput ? tagInput.value : "").trim();
@@ -2100,6 +2111,7 @@ async function submitEditTarget() {
                 notify_csi_stock: csiAlertChecked,
                 notify_gsg_stock: gsgAlertChecked,
                 notify_tof_stock: tofAlertChecked,
+                notify_mp_stock: mpAlertChecked,
                 finish: finishVal,
                 tag: tagVal,
             }),
@@ -2139,7 +2151,7 @@ function updateCardInRegistryDom(card) {
     const targetArg = card.target_price !== null && card.target_price !== undefined ? card.target_price : "null";
     const safeTag = (card.tag || "").replace(/'/g, "\\'");
     const safeFinish = (card.finish || "any").toLowerCase().trim();
-    const editOnclickStr = `openEditTargetModal(${cid}, '${safeName}', ${targetArg}, ${card.notify_mm_stock ? 'true' : 'false'}, ${card.is_any_version ? 'true' : 'false'}, '${safeTag}', '${safeFinish}', ${card.notify_ck_stock ? 'true' : 'false'}, ${card.notify_scg_stock ? 'true' : 'false'}, ${card.notify_csi_stock ? 'true' : 'false'}, ${card.notify_gsg_stock ? 'true' : 'false'}, ${card.notify_tof_stock ? 'true' : 'false'})`;
+    const editOnclickStr = `openEditTargetModal(${cid}, '${safeName}', ${targetArg}, ${card.notify_mm_stock ? 'true' : 'false'}, ${card.is_any_version ? 'true' : 'false'}, '${safeTag}', '${safeFinish}', ${card.notify_ck_stock ? 'true' : 'false'}, ${card.notify_scg_stock ? 'true' : 'false'}, ${card.notify_csi_stock ? 'true' : 'false'}, ${card.notify_gsg_stock ? 'true' : 'false'}, ${card.notify_tof_stock ? 'true' : 'false'}, ${card.notify_mp_stock ? 'true' : 'false'})`;
 
     // 1. GRID VIEW UPDATES
     const gridRow = document.getElementById(`card-row-${cid}`);
@@ -2153,6 +2165,7 @@ function updateCardInRegistryDom(card) {
         gridRow.dataset.csiStock = card.csi_in_stock ? "true" : "false";
         gridRow.dataset.gsgStock = card.gsg_in_stock ? "true" : "false";
         gridRow.dataset.tofStock = card.tof_in_stock ? "true" : "false";
+        gridRow.dataset.mpStock = card.mp_in_stock ? "true" : "false";
         if (card.in_binder !== undefined) {
             gridRow.dataset.inBinder = card.in_binder ? "true" : "false";
             gridRow.dataset.binderCount = card.binder_count || 0;
@@ -2525,6 +2538,19 @@ function updateCardInRegistryDom(card) {
         }
     }
 
+    const mpStatus = document.getElementById(`mp-alert-status-${cid}`);
+    if (mpStatus) {
+        mpStatus.textContent = card.notify_mp_stock ? "ON" : "OFF";
+    }
+    const mpBtn = document.getElementById(`mp-alert-btn-${cid}`);
+    if (mpBtn) {
+        if (card.notify_mp_stock) {
+            mpBtn.className = "px-1.5 py-0.5 text-[10px] font-mono uppercase font-bold border transition flex items-center space-x-1 bg-[#F97316]/15 text-[#FDBA74] border-[#F97316]/50 hover:bg-[#F97316]/25";
+        } else {
+            mpBtn.className = "px-1.5 py-0.5 text-[10px] font-mono uppercase font-bold border transition flex items-center space-x-1 bg-[#10141D] text-[#64748B] border-[#263245] hover:text-[#94A3B8]";
+        }
+    }
+
     // 5. IN-PERSON ART GRID UPDATES
     const inpersonArt = document.getElementById(`inperson-art-card-${cid}`);
     if (inpersonArt) {
@@ -2881,6 +2907,36 @@ async function toggleTwistOfFateAlert(itemId) {
         }
     } catch (err) {
         console.error("Error toggling TOF alert:", err);
+        showToast("Communication error toggling alert", "error");
+    }
+}
+
+// =========================================================================
+// Toggle ManaPool Stock Alert (Per Card)
+// =========================================================================
+async function toggleManaPoolAlert(itemId) {
+    try {
+        const res = await fetch(`/api/watchlist/toggle-mp-alert/${itemId}`, { method: "POST" });
+        const data = await safeParseJsonResponse(res);
+        if (res.ok) {
+            showToast(data.message, "success");
+            const btn = document.getElementById(`mp-alert-btn-${itemId}`);
+            const statusSpan = document.getElementById(`mp-alert-status-${itemId}`);
+            if (statusSpan) {
+                statusSpan.textContent = data.notify_mp_stock ? "ON" : "OFF";
+            }
+            if (btn) {
+                if (data.notify_mp_stock) {
+                    btn.className = "px-1.5 py-0.5 text-[10px] font-mono uppercase font-bold border transition flex items-center space-x-1 bg-[#F97316]/15 text-[#FDBA74] border-[#F97316]/50 hover:bg-[#F97316]/25";
+                } else {
+                    btn.className = "px-1.5 py-0.5 text-[10px] font-mono uppercase font-bold border transition flex items-center space-x-1 bg-[#10141D] text-[#64748B] border-[#263245] hover:text-[#94A3B8]";
+                }
+            }
+        } else {
+            showToast(data.error || "Failed to toggle ManaPool alert", "error");
+        }
+    } catch (err) {
+        console.error("Error toggling MP alert:", err);
         showToast("Communication error toggling alert", "error");
     }
 }
@@ -3420,7 +3476,7 @@ function escapeSingleJsQuote(str) {
 
 function buildEditTargetOnclick(item) {
     const tVal = (item.target_price !== null && item.target_price !== undefined) ? item.target_price : "null";
-    return `openEditTargetModal(${item.id}, '${escapeHtml(escapeSingleJsQuote(item.name))}', ${tVal}, ${item.notify_mm_stock ? "true" : "false"}, ${item.is_any_version ? "true" : "false"}, '${escapeHtml(escapeSingleJsQuote(item.tag || ""))}', '${escapeHtml(escapeSingleJsQuote((item.finish || "any").toLowerCase()))}', ${item.notify_ck_stock ? "true" : "false"}, ${item.notify_scg_stock ? "true" : "false"}, ${item.notify_csi_stock ? "true" : "false"}, ${item.notify_gsg_stock ? "true" : "false"}, ${item.notify_tof_stock ? "true" : "false"})`;
+    return `openEditTargetModal(${item.id}, '${escapeHtml(escapeSingleJsQuote(item.name))}', ${tVal}, ${item.notify_mm_stock ? "true" : "false"}, ${item.is_any_version ? "true" : "false"}, '${escapeHtml(escapeSingleJsQuote(item.tag || ""))}', '${escapeHtml(escapeSingleJsQuote((item.finish || "any").toLowerCase()))}', ${item.notify_ck_stock ? "true" : "false"}, ${item.notify_scg_stock ? "true" : "false"}, ${item.notify_csi_stock ? "true" : "false"}, ${item.notify_gsg_stock ? "true" : "false"}, ${item.notify_tof_stock ? "true" : "false"}, ${item.notify_mp_stock ? "true" : "false"})`;
 }
 
 function buildWatchlistCommonAttrs(item, idx, includeInPerson = false) {
@@ -3439,6 +3495,7 @@ function buildWatchlistCommonAttrs(item, idx, includeInPerson = false) {
             data-csi-stock="${item.csi_in_stock ? "true" : "false"}"
             data-gsg-stock="${item.gsg_in_stock ? "true" : "false"}"
             data-tof-stock="${item.tof_in_stock ? "true" : "false"}"
+            data-mp-stock="${item.mp_in_stock ? "true" : "false"}"
             data-is-any="${item.is_any_version ? "true" : "false"}"
             data-is-sealed="${item.is_sealed ? "true" : "false"}"
             data-in-binder="${item.in_binder ? "true" : "false"}"
@@ -3511,6 +3568,7 @@ function hydrateWatchlistCompactIfNeeded() {
                         ${item.csi_in_stock ? `<span class="text-[#7DD3FC] border border-[#38BDF8]/50 bg-[#38BDF8]/10 px-1.5 py-0.2 text-[10px] uppercase font-bold">CSI In-Stock</span>` : ""}
                         ${item.gsg_in_stock ? `<span class="text-[#F472B6] border border-[#EC4899]/50 bg-[#EC4899]/10 px-1.5 py-0.2 text-[10px] uppercase font-bold">GSG In-Stock</span>` : ""}
                         ${item.tof_in_stock ? `<span class="text-[#BEF264] border border-[#84CC16]/50 bg-[#84CC16]/10 px-1.5 py-0.2 text-[10px] uppercase font-bold">TOF In-Stock</span>` : ""}
+                        ${item.mp_in_stock ? `<span class="text-[#FDBA74] border border-[#F97316]/50 bg-[#F97316]/10 px-1.5 py-0.2 text-[10px] uppercase font-bold">MP In-Stock</span>` : ""}
                     </div>
                 </div>
             </div>
@@ -3596,6 +3654,7 @@ function hydrateWatchlistSwipeIfNeeded() {
                         ${buildSwipeVendorRow("Mighty Meeple", findVp("Mighty Meeple"))}
                         ${buildSwipeVendorRow("Get Some Game", findVp("Get Some Game"))}
                         ${buildSwipeVendorRow("Twist of Fate Games", findVp("Twist of Fate Games"))}
+                        ${buildSwipeVendorRow("ManaPool", findVp("ManaPool"))}
                         ${buildSwipeVendorRow("Card Kingdom", findVp("Card Kingdom"))}
                         ${buildSwipeVendorRow("Star City Games", findVp("Star City Games"))}
                         ${buildSwipeVendorRow("CoolStuffInc", findVp("CoolStuffInc"))}
@@ -3655,6 +3714,7 @@ function hydrateInPersonArtIfNeeded() {
                     ${item.csi_in_stock && item.csi_stock_price ? `<div class="flex items-center justify-between text-[9px] text-[#7DD3FC] font-bold border-t border-[#263245]/60 pt-0.5"><span>CSI Stock:</span><span>$${Number(item.csi_stock_price).toFixed(2)}</span></div>` : ""}
                     ${item.gsg_in_stock && item.gsg_stock_price ? `<div class="flex items-center justify-between text-[9px] text-[#F472B6] font-bold border-t border-[#263245]/60 pt-0.5"><span>GSG Stock:</span><span>$${Number(item.gsg_stock_price).toFixed(2)}</span></div>` : ""}
                     ${item.tof_in_stock && item.tof_stock_price ? `<div class="flex items-center justify-between text-[9px] text-[#BEF264] font-bold border-t border-[#263245]/60 pt-0.5"><span>TOF Stock:</span><span>$${Number(item.tof_stock_price).toFixed(2)}</span></div>` : ""}
+                    ${item.mp_in_stock && item.mp_stock_price ? `<div class="flex items-center justify-between text-[9px] text-[#FDBA74] font-bold border-t border-[#263245]/60 pt-0.5"><span>MP Stock:</span><span>$${Number(item.mp_stock_price).toFixed(2)}</span></div>` : ""}
                 </div>
                 <div class="font-mono text-xs pt-1">
                     <button type="button" data-item-id="${item.id}" data-card-name="${escapeHtml(item.name)}" data-target-price="${item.target_price !== null && item.target_price !== undefined ? item.target_price : ""}" data-lowest-price="${hasLow ? item.lowest_price : ""}" data-set-code="${escapeHtml(item.set_code || "")}" data-collector-number="${escapeHtml(item.collector_number || "")}" data-finish="${escapeHtml(item.finish || "nonfoil")}" data-image-uri="${escapeHtml(item.image_uri || "")}" onclick="openAcquireCardModalFromBtn(this)" class="w-full btn-teal py-1.5 text-[11px] font-bold uppercase flex items-center justify-center space-x-1" title="Mark as Acquired in person"><span>✓ Acquired</span></button>
@@ -4588,6 +4648,7 @@ function filterWatchlist() {
         const csiStock = card.dataset.csiStock === "true";
         const gsgStock = card.dataset.gsgStock === "true";
         const tofStock = card.dataset.tofStock === "true";
+        const mpStock = card.dataset.mpStock === "true";
         const isAny = card.dataset.isAny === "true";
         const isSealed = card.dataset.isSealed === "true";
         const inBinder = card.dataset.inBinder === "true";
@@ -4619,6 +4680,8 @@ function filterWatchlist() {
             matchesDeal = gsgStock;
         } else if (dealFilter === "tof_in_stock") {
             matchesDeal = tofStock;
+        } else if (dealFilter === "mp_in_stock") {
+            matchesDeal = mpStock;
         } else if (dealFilter === "any_version") {
             matchesDeal = isAny;
         } else if (dealFilter === "specific_print") {
@@ -4886,6 +4949,10 @@ async function fetchCadenceTelemetry() {
         if (tofCheck) {
             tofCheck.checked = Boolean(data.notify_tof_stock_enabled !== undefined ? data.notify_tof_stock_enabled : true);
         }
+        const mpCheck = document.getElementById("cadence-notify-mp");
+        if (mpCheck) {
+            mpCheck.checked = Boolean(data.notify_mp_stock_enabled !== undefined ? data.notify_mp_stock_enabled : true);
+        }
 
         if (ebaySelect && data.ebay_link_mode) {
             ebaySelect.value = data.ebay_link_mode;
@@ -5045,6 +5112,7 @@ async function saveCadenceSettings() {
         const csiCheck = document.getElementById("cadence-notify-csi");
         const gsgCheck = document.getElementById("cadence-notify-gsg");
         const tofCheck = document.getElementById("cadence-notify-tof");
+        const mpCheck = document.getElementById("cadence-notify-mp");
         const payload = {
             poll_interval_hours: select ? parseFloat(select.value) : 6.0,
             auto_poll_enabled: autoCheck ? autoCheck.checked : true,
@@ -5054,6 +5122,7 @@ async function saveCadenceSettings() {
             notify_csi_stock_enabled: csiCheck ? csiCheck.checked : true,
             notify_gsg_stock_enabled: gsgCheck ? gsgCheck.checked : true,
             notify_tof_stock_enabled: tofCheck ? tofCheck.checked : true,
+            notify_mp_stock_enabled: mpCheck ? mpCheck.checked : true,
             ebay_link_mode: ebaySelect ? ebaySelect.value : "direct",
         };
 

@@ -47,6 +47,7 @@ DEDICATED_STORES: Tuple[str, ...] = (
     "Mighty Meeple",
     "Get Some Game",
     "Twist of Fate Games",
+    "ManaPool",
 )
 
 DEFAULT_STORE_SHIPPING: Dict[str, Dict[str, Any]] = {
@@ -91,6 +92,13 @@ DEFAULT_STORE_SHIPPING: Dict[str, Dict[str, Any]] = {
         "free_threshold": 200.00,
         "store_url": "https://www.twistoffategames.com/collections/magic-singles",
         "mass_entry_url": "https://www.twistoffategames.com/collections/magic-singles",
+    },
+    "ManaPool": {
+        "enabled": True,
+        "shipping": 4.99,
+        "free_threshold": 60.00,
+        "store_url": "https://manapool.com",
+        "mass_entry_url": "https://manapool.com/add-deck",
     },
 }
 
@@ -439,6 +447,16 @@ class TagBuyoutOptimizer:
                             is_any_version=is_any,
                             fast_mode=True,
                             timeout=6.0,
+                        )
+                    elif store_name == "ManaPool":
+                        res = self.deal_engine.manapool.search_card(
+                            card_name=name,
+                            scryfall_id=sf_id,
+                            set_code=sc,
+                            collector_number=cn,
+                            finish=fin,
+                            is_any_version=is_any,
+                            timeout=15.0,
                         )
                     else:
                         res = None

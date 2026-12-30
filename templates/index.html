@@ -130,6 +130,7 @@
                     <option value="csi_in_stock">COOLSTUFFINC IN STOCK</option>
                     <option value="gsg_in_stock">GET SOME GAME IN STOCK</option>
                     <option value="tof_in_stock">TWIST OF FATE GAMES IN STOCK</option>
+                    <option value="mp_in_stock">MANAPOOL IN STOCK</option>
                     <option value="any_version">ANY VERSION (GENERAL)</option>
                     <option value="specific_print">SPECIFIC PRINTINGS</option>
                 </select>
@@ -388,6 +389,7 @@
             data-csi-stock="{{ 'true' if item.csi_in_stock else 'false' }}"
             data-gsg-stock="{{ 'true' if item.gsg_in_stock else 'false' }}"
             data-tof-stock="{{ 'true' if item.tof_in_stock else 'false' }}"
+            data-mp-stock="{{ 'true' if item.mp_in_stock else 'false' }}"
             data-is-any="{{ 'true' if item.is_any_version else 'false' }}"
             data-is-sealed="{{ 'true' if item.is_sealed else 'false' }}"
             data-in-binder="{{ 'true' if item.in_binder else 'false' }}"
@@ -477,7 +479,7 @@
                                 <span>🏷️ {{ item.tag }}</span>
                             </button>
                             {% else %}
-                            <button onclick="openEditTargetModal({{ item.id }}, '{{ item.name|replace("'", "\\'") }}', {{ item.target_price if item.target_price is not none else 'null' }}, {{ 'true' if item.notify_mm_stock else 'false' }}, {{ 'true' if item.is_any_version else 'false' }}, '', '{{ (item.finish or 'any')|replace("'", "\\'") }}', {{ 'true' if item.notify_ck_stock else 'false' }}, {{ 'true' if item.notify_scg_stock else 'false' }}, {{ 'true' if item.notify_csi_stock else 'false' }}, {{ 'true' if item.notify_gsg_stock else 'false' }}, {{ 'true' if item.notify_tof_stock else 'false' }})"
+                            <button onclick="openEditTargetModal({{ item.id }}, '{{ item.name|replace("'", "\\'") }}', {{ item.target_price if item.target_price is not none else 'null' }}, {{ 'true' if item.notify_mm_stock else 'false' }}, {{ 'true' if item.is_any_version else 'false' }}, '', '{{ (item.finish or 'any')|replace("'", "\\'") }}', {{ 'true' if item.notify_ck_stock else 'false' }}, {{ 'true' if item.notify_scg_stock else 'false' }}, {{ 'true' if item.notify_csi_stock else 'false' }}, {{ 'true' if item.notify_gsg_stock else 'false' }}, {{ 'true' if item.notify_tof_stock else 'false' }}, {{ 'true' if item.notify_mp_stock else 'false' }})"
                                 class="bg-[#10141D] hover:bg-[#222B3D] text-[#64748B] hover:text-[#C084FC] border border-[#263245] hover:border-[#9333EA]/50 text-[10px] px-1.5 py-0.5 font-mono uppercase transition"
                                 title="Assign Tag / Deck">
                                 + Tag
@@ -533,6 +535,14 @@
                                     title="Toggle Twist of Fate Games In-Stock Alert">
                                     <span>TOF:</span>
                                     <span id="tof-alert-status-{{ item.id }}">{{ "ON" if item.notify_tof_stock else "OFF" }}</span>
+                                </button>
+
+                                <!-- ManaPool Stock Alert Toggle -->
+                                <button onclick="toggleManaPoolAlert({{ item.id }})" id="mp-alert-btn-{{ item.id }}"
+                                    class="min-h-[36px] sm:min-h-[28px] px-2 py-0.5 text-[10px] font-mono uppercase font-bold border transition inline-flex items-center space-x-1 {% if item.notify_mp_stock %}bg-[#F97316]/15 text-[#FDBA74] border-[#F97316]/50 hover:bg-[#F97316]/25{% else %}bg-[#10141D] text-[#64748B] border-[#263245] hover:text-[#94A3B8]{% endif %}"
+                                    title="Toggle ManaPool In-Stock Alert">
+                                    <span>MP:</span>
+                                    <span id="mp-alert-status-{{ item.id }}">{{ "ON" if item.notify_mp_stock else "OFF" }}</span>
                                 </button>
                             </div>
                         </div>
@@ -608,6 +618,7 @@
                     {% set csi = item.get_vendor_price('CoolStuffInc') %}
                     {% set gsg = item.get_vendor_price('Get Some Game') %}
                     {% set tof = item.get_vendor_price('Twist of Fate Games') %}
+                    {% set mp = item.get_vendor_price('ManaPool') %}
 
                     <!-- TCGplayer -->
                     <div class="flex items-center justify-between gap-2 text-xs bg-[#10141D] px-3 py-1.5 border border-[#263245]">
@@ -708,6 +719,27 @@
                             </span>
                             {% if gsg.product_url %}
                             <a href="{{ gsg.product_url }}" target="_blank" rel="noopener" class="text-[#00CED1] hover:text-white underline text-xs uppercase font-bold">Buy</a>
+                            {% endif %}
+                            {% else %}
+                            <span class="text-[#64748B] text-xs">N/A</span>
+                            {% endif %}
+                        </div>
+                    </div>
+
+                    <!-- ManaPool (Sealed) -->
+                    <div class="flex items-center justify-between text-xs bg-[#10141D] px-3 py-1.5 border border-[#263245]">
+                        <div class="flex items-center space-x-1.5 min-w-0">
+                            <span class="px-1 py-0.2 bg-[#F97316]/20 text-[#FDBA74] border border-[#F97316]/40 text-[10px] font-bold uppercase">MP</span>
+                            <span class="text-[#94A3B8] text-xs font-medium truncate">ManaPool</span>
+                        </div>
+                        <div class="flex items-center space-x-2 flex-shrink-0">
+                            {% if mp and mp.price > 0 %}
+                            <span class="font-bold text-white text-xs">${{ "%.2f"|format(mp.price) }}</span>
+                            <span class="text-xs uppercase font-bold {% if mp.in_stock %}text-[#00CED1]{% else %}text-[#FF3358]{% endif %}">
+                                ({{ "In" if mp.in_stock else "Out" }})
+                            </span>
+                            {% if mp.product_url %}
+                            <a href="{{ mp.product_url }}" target="_blank" rel="noopener" class="text-[#00CED1] hover:text-white underline text-xs uppercase font-bold">Buy</a>
                             {% endif %}
                             {% else %}
                             <span class="text-[#64748B] text-xs">N/A</span>
@@ -921,6 +953,30 @@
                         </div>
                     </div>
 
+                    <!-- ManaPool -->
+                    <div class="flex items-center justify-between text-xs bg-[#10141D] px-3 py-1.5 border border-[#263245]">
+                        <div class="flex items-center space-x-1.5">
+                            <span class="px-1 py-0.2 bg-[#F97316]/20 text-[#FDBA74] border border-[#F97316]/40 text-[10px] font-bold uppercase">MP</span>
+                            <span class="text-[#94A3B8] text-xs font-medium">ManaPool</span>
+                            {% if mp and mp.in_stock %}
+                            <span class="w-1.5 h-1.5 rounded-full bg-[#F97316] inline-block animate-pulse" title="In Stock at ManaPool"></span>
+                            {% endif %}
+                        </div>
+                        <div class="flex items-center space-x-2">
+                            {% if mp and mp.price > 0 %}
+                            <span class="font-bold text-white text-xs">${{ "%.2f"|format(mp.price) }}</span>
+                            <span class="text-xs uppercase font-bold {% if mp.in_stock %}text-[#00CED1]{% else %}text-[#FF3358]{% endif %}">
+                                ({{ "In" if mp.in_stock else "Out" }})
+                            </span>
+                            {% if mp.product_url %}
+                            <a href="{{ mp.product_url }}" target="_blank" rel="noopener" class="text-[#00CED1] hover:text-white underline text-xs uppercase font-bold">Buy</a>
+                            {% endif %}
+                            {% else %}
+                            <span class="text-[#64748B] text-xs">N/A</span>
+                            {% endif %}
+                        </div>
+                    </div>
+
                     <!-- eBay -->
                     <div class="flex items-center justify-between text-xs bg-[#10141D] px-3 py-1.5 border border-[#263245]">
                         <span class="text-[#94A3B8] text-xs font-medium">eBay</span>
@@ -983,7 +1039,7 @@
                     <button type="button" onclick="toggleSingleCardSelection({{ item.id }})" id="btn-select-grid-{{ item.id }}" class="min-h-[38px] px-2 py-1 inline-flex items-center space-x-1 border border-[#263245] bg-[#10141D] text-[#94A3B8] hover:text-[#00CED1] uppercase font-bold" title="Toggle Target Selection">
                         <span class="btn-select-label-{{ item.id }}">Select</span>
                     </button>
-                    <button id="card-edit-btn-{{ item.id }}" onclick="openEditTargetModal({{ item.id }}, '{{ item.name|replace("'", "\\'") }}', {{ item.target_price if item.target_price is not none else 'null' }}, {{ 'true' if item.notify_mm_stock else 'false' }}, {{ 'true' if item.is_any_version else 'false' }}, '{{ (item.tag or "")|replace("'", "\\'") }}', '{{ (item.finish or "any")|replace("'", "\\'") }}', {{ 'true' if item.notify_ck_stock else 'false' }}, {{ 'true' if item.notify_scg_stock else 'false' }}, {{ 'true' if item.notify_csi_stock else 'false' }}, {{ 'true' if item.notify_gsg_stock else 'false' }}, {{ 'true' if item.notify_tof_stock else 'false' }})" class="min-h-[38px] px-2 py-1 inline-flex items-center border border-[#263245] bg-[#10141D] text-[#00CED1] hover:text-white uppercase font-bold">
+                    <button id="card-edit-btn-{{ item.id }}" onclick="openEditTargetModal({{ item.id }}, '{{ item.name|replace("'", "\\'") }}', {{ item.target_price if item.target_price is not none else 'null' }}, {{ 'true' if item.notify_mm_stock else 'false' }}, {{ 'true' if item.is_any_version else 'false' }}, '{{ (item.tag or "")|replace("'", "\\'") }}', '{{ (item.finish or "any")|replace("'", "\\'") }}', {{ 'true' if item.notify_ck_stock else 'false' }}, {{ 'true' if item.notify_scg_stock else 'false' }}, {{ 'true' if item.notify_csi_stock else 'false' }}, {{ 'true' if item.notify_gsg_stock else 'false' }}, {{ 'true' if item.notify_tof_stock else 'false' }}, {{ 'true' if item.notify_mp_stock else 'false' }})" class="min-h-[38px] px-2 py-1 inline-flex items-center border border-[#263245] bg-[#10141D] text-[#00CED1] hover:text-white uppercase font-bold">
                         Edit Target
                     </button>
                     <button onclick="deleteCard({{ item.id }}, '{{ item.name|replace("'", "\\'") }}')" class="min-h-[38px] px-2 py-1 inline-flex items-center border border-[#263245] bg-[#10141D] text-[#DC143C] hover:text-[#FF3358] uppercase font-bold">

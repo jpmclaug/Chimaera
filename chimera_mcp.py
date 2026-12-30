@@ -253,6 +253,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "description": "If true, only returns cards currently in stock at Twist of Fate Games.",
                     "default": False,
                 },
+                "mp_in_stock_only": {
+                    "type": "boolean",
+                    "description": "If true, only returns cards currently in stock at ManaPool.",
+                    "default": False,
+                },
                 "in_binder": {
                     "type": "boolean",
                     "description": "Optional filter for inventory presence: true = only cards user already owns in inventory; false = only unowned watchlist cards.",
@@ -672,6 +677,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "notify_tof_stock": {
                     "type": "boolean",
                     "description": "Enable/disable Twist of Fate Games stock notifications.",
+                },
+                "notify_mp_stock": {
+                    "type": "boolean",
+                    "description": "Enable/disable ManaPool stock notifications.",
                 },
             },
             "required": [],
@@ -1777,6 +1786,7 @@ def _execute_get_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any]:
     csi_in_stock_only = bool(args.get("csi_in_stock_only", False))
     gsg_in_stock_only = bool(args.get("gsg_in_stock_only", False))
     tof_in_stock_only = bool(args.get("tof_in_stock_only", False))
+    mp_in_stock_only = bool(args.get("mp_in_stock_only", False))
     untagged_only = bool(args.get("untagged_only", False))
     include_vendor_details = bool(args.get("include_vendor_details", True))
     in_binder_filter = args.get("in_binder")
@@ -1847,6 +1857,8 @@ def _execute_get_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any]:
         if gsg_in_stock_only and not item.gsg_in_stock:
             continue
         if tof_in_stock_only and not item.tof_in_stock:
+            continue
+        if mp_in_stock_only and not item.mp_in_stock:
             continue
         if in_binder_filter is not None and bool(item.in_binder) != in_binder_filter:
             continue
@@ -1986,6 +1998,7 @@ def _execute_get_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any]:
         "csi_in_stock_count": sum(1 for i in serialized if i.get("csi_in_stock")),
         "gsg_in_stock_count": sum(1 for i in serialized if i.get("gsg_in_stock")),
         "tof_in_stock_count": sum(1 for i in serialized if i.get("tof_in_stock")),
+        "mp_in_stock_count": sum(1 for i in serialized if i.get("mp_in_stock")),
         "in_binder_count": sum(1 for i in serialized if i.get("in_binder")),
         "total_target_value_usd": total_target,
         "total_lowest_price_usd": total_lowest,
@@ -2807,6 +2820,7 @@ def _execute_add_to_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any
                 notify_csi_stock=True,
                 notify_gsg_stock=True,
                 notify_tof_stock=True,
+                notify_mp_stock=True,
                 tag=tag,
             )
             db.session.add(new_item)
@@ -2921,6 +2935,7 @@ def _extract_watchlist_modification_spec(
         "notify_csi_stock": None,
         "notify_gsg_stock": None,
         "notify_tof_stock": None,
+        "notify_mp_stock": None,
     }
 
     action = (source.get("action") or "").strip().lower()
@@ -3063,7 +3078,7 @@ def _extract_watchlist_modification_spec(
         spec["finish"] = defaults["finish"]
 
     # Stock notification toggles
-    for nk in ("notify_mm_stock", "notify_ck_stock", "notify_scg_stock", "notify_csi_stock", "notify_gsg_stock", "notify_tof_stock"):
+    for nk in ("notify_mm_stock", "notify_ck_stock", "notify_scg_stock", "notify_csi_stock", "notify_gsg_stock", "notify_tof_stock", "notify_mp_stock"):
         if nk in source:
             bval = _parse_optional_bool(source.get(nk))
             if bval is not None:
@@ -3090,6 +3105,7 @@ def _spec_has_any_change(spec: dict[str, Any]) -> bool:
         or spec["notify_csi_stock"] is not None
         or spec["notify_gsg_stock"] is not None
         or spec["notify_tof_stock"] is not None
+        or spec["notify_mp_stock"] is not None
     )
 
 
@@ -3406,7 +3422,7 @@ def _execute_modify_watchlist(user: User, args: dict[str, Any]) -> dict[str, Any
             item.finish = spec["finish"]
 
         # Apply vendor stock notification flags
-        for nk in ("notify_mm_stock", "notify_ck_stock", "notify_scg_stock", "notify_csi_stock", "notify_gsg_stock", "notify_tof_stock"):
+        for nk in ("notify_mm_stock", "notify_ck_stock", "notify_scg_stock", "notify_csi_stock", "notify_gsg_stock", "notify_tof_stock", "notify_mp_stock"):
             if spec[nk] is not None and bool(getattr(item, nk)) != spec[nk]:
                 changes[nk] = {"from": bool(getattr(item, nk)), "to": spec[nk]}
                 setattr(item, nk, spec[nk])
@@ -4306,6 +4322,7 @@ def _execute_scan_sealed_retailers(user: User, args: dict[str, Any]) -> dict[str
         scg_vp = item.get_vendor_price("Star City Games")
         csi_vp = item.get_vendor_price("CoolStuffInc")
         gsg_vp = item.get_vendor_price("Get Some Game")
+        mp_vp = item.get_vendor_price("ManaPool")
         trusted_shop_vp = next(
             (v for v in item.vendor_prices if v.vendor_name.startswith("Shop · ")),
             None,
@@ -4332,6 +4349,7 @@ def _execute_scan_sealed_retailers(user: User, args: dict[str, Any]) -> dict[str
             "star_city_games": scg_vp.to_dict() if scg_vp else None,
             "coolstuffinc": csi_vp.to_dict() if csi_vp else None,
             "get_some_game": gsg_vp.to_dict() if gsg_vp else None,
+            "manapool": mp_vp.to_dict() if mp_vp else None,
             "shop_trusted": trusted_shop_vp.to_dict() if trusted_shop_vp else None,
         }
         if include_unverified:

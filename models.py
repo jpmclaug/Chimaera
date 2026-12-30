@@ -296,6 +296,7 @@ class WatchlistItem(db.Model):
     notify_csi_stock = db.Column(db.Boolean, default=True, nullable=False)
     notify_gsg_stock = db.Column(db.Boolean, default=True, nullable=False)
     notify_tof_stock = db.Column(db.Boolean, default=True, nullable=False)
+    notify_mp_stock = db.Column(db.Boolean, default=True, nullable=False)
     tag = db.Column(db.String(100), nullable=True, index=True)
     type_line = db.Column(db.String(255), nullable=True)
     color_identity = db.Column(db.String(50), nullable=True)
@@ -452,6 +453,17 @@ class WatchlistItem(db.Model):
         return bool(tof and tof.in_stock and tof.price > 0)
 
     @property
+    def mp_vendor_price(self):
+        """Returns ManaPool VendorPrice record or None."""
+        return self.get_vendor_price("ManaPool")
+
+    @property
+    def mp_in_stock(self):
+        """Returns True if ManaPool currently has this card in stock."""
+        mp = self.mp_vendor_price
+        return bool(mp and mp.in_stock and mp.price > 0)
+
+    @property
     def is_sealed(self) -> bool:
         """Returns True if this watchlist item is a sealed MTG product tracked via TCGplayer."""
         if self.tcgplayer_product_id is not None:
@@ -533,6 +545,12 @@ class WatchlistItem(db.Model):
     def twist_of_fate_games_price(self) -> float | None:
         """Returns latest Twist of Fate Games price or None."""
         vp = self.get_vendor_price("Twist of Fate Games")
+        return round(float(vp.price), 2) if (vp and vp.price > 0) else None
+
+    @property
+    def manapool_price(self) -> float | None:
+        """Returns latest ManaPool price or None."""
+        vp = self.get_vendor_price("ManaPool")
         return round(float(vp.price), 2) if (vp and vp.price > 0) else None
 
     @property
@@ -737,6 +755,7 @@ class WatchlistItem(db.Model):
             "notify_csi_stock": bool(self.notify_csi_stock if self.notify_csi_stock is not None else True),
             "notify_gsg_stock": bool(self.notify_gsg_stock if self.notify_gsg_stock is not None else True),
             "notify_tof_stock": bool(self.notify_tof_stock if self.notify_tof_stock is not None else True),
+            "notify_mp_stock": bool(self.notify_mp_stock if self.notify_mp_stock is not None else True),
             "tag": self.tag,
             "is_active": bool(self.is_active if self.is_active is not None else True),
             "inactivated_at": self.inactivated_at.isoformat() if self.inactivated_at else None,
@@ -761,6 +780,7 @@ class WatchlistItem(db.Model):
             "coolstuffinc_price": self.coolstuffinc_price,
             "get_some_game_price": self.get_some_game_price,
             "twist_of_fate_games_price": self.twist_of_fate_games_price,
+            "manapool_price": self.manapool_price,
             "ebay_price": self.ebay_price,
             "best_vendor": self.best_vendor_name,
             "savings_amount": self.savings_amount,
@@ -774,6 +794,7 @@ class WatchlistItem(db.Model):
             "csi_in_stock": self.csi_in_stock,
             "gsg_in_stock": self.gsg_in_stock,
             "tof_in_stock": self.tof_in_stock,
+            "mp_in_stock": self.mp_in_stock,
         }
         if include_vendor_details:
             data["vendor_prices"] = [vp.to_dict() for vp in self.vendor_prices]
