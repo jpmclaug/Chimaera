@@ -998,8 +998,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "name": "scan_tcgplayer_seller",
         "description": (
             "Scans a specific TCGplayer seller's MTG storefront (via store URL, 8-character sellerKey, or saved seller name) "
-            "and recommends watchlist hits, Commander deck upgrades, pure below-market value singles (default >=10% below market), "
-            "and below-market/watched sealed products while excluding cards already owned in inventory. "
+            "and defaults to surfacing watchlist hits, Commander deck upgrades, and Commander staples (with optional pure "
+            "below-market singles and sealed products) while excluding cards already owned in inventory. "
             "If 'seller' is omitted, lists the user's saved favorite TCGplayer sellers."
         ),
         "inputSchema": {
@@ -1016,18 +1016,23 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 },
                 "min_market": {
                     "type": "number",
-                    "description": "Minimum TCGplayer market price USD for pure value singles (default 1.0).",
+                    "description": "Minimum TCGplayer market price USD for full store scan & pure value singles (default 1.0).",
                     "default": 1.0,
+                },
+                "max_products": {
+                    "type": "integer",
+                    "description": "Maximum single-card products to scan from the storefront (default 10000, max 25000).",
+                    "default": 10000,
                 },
                 "include_sealed": {
                     "type": "boolean",
-                    "description": "Include watched or below-market sealed items from this seller (default true).",
-                    "default": True,
+                    "description": "Include watched or below-market sealed items from this seller (default false).",
+                    "default": False,
                 },
                 "include_value": {
                     "type": "boolean",
-                    "description": "Include pure below-market value singles from this seller (default true).",
-                    "default": True,
+                    "description": "Include pure below-market value singles from this seller (default false).",
+                    "default": False,
                 },
                 "include_deck_upgrades": {
                     "type": "boolean",
@@ -1036,8 +1041,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 },
                 "include_commander_staples": {
                     "type": "boolean",
-                    "description": "Include widely-played Commander staples (Sol Ring, Signets, Talismans, Counterspells, Ramp, Removal, Staple Lands) (default false).",
-                    "default": False,
+                    "description": "Include widely-played Commander staples (Sol Ring, Signets, Talismans, Counterspells, Ramp, Removal, Staple Lands) (default true).",
+                    "default": True,
                 },
                 "creature_type": {
                     "type": "string",
@@ -4438,11 +4443,11 @@ def _execute_scan_tcgplayer_seller(user: User, args: dict[str, Any]) -> dict[str
     options = {
         "min_discount_pct": _f(args.get("min_discount_pct", 10.0), 10.0, 0.0, 80.0),
         "min_market": _f(args.get("min_market", 1.0), 1.0, 0.0, 500.0),
-        "include_sealed": bool(args.get("include_sealed", True)),
-        "include_value": bool(args.get("include_value", True)),
+        "include_sealed": bool(args.get("include_sealed", False)),
+        "include_value": bool(args.get("include_value", False)),
         "include_deck_upgrades": bool(args.get("include_deck_upgrades", True)),
         "include_watchlist": bool(args.get("include_watchlist", True)),
-        "include_commander_staples": bool(args.get("include_commander_staples", False)),
+        "include_commander_staples": bool(args.get("include_commander_staples", True)),
         "creature_type": str(args.get("creature_type") or "").strip()[:40],
         "exclude_owned": bool(args.get("exclude_owned", True)),
         "exclude_owned_all": bool(args.get("exclude_owned_all", False)),
@@ -4450,7 +4455,7 @@ def _execute_scan_tcgplayer_seller(user: User, args: dict[str, Any]) -> dict[str
         "english_only": bool(args.get("english_only", True)),
         "force_refresh": bool(args.get("force_refresh", False)),
         "use_cache": not is_testing,
-        "max_products": _i(args.get("max_products", 2000), 2000, 50, 5000),
+        "max_products": _i(args.get("max_products", 10000), 10000, 50, 25000),
     }
 
     ctx = build_user_scout_context(user.id)

@@ -70,7 +70,9 @@ PRICE_BANDS: List[Tuple[float, Optional[float]]] = [
     (20.0, 99.99),
     (5.0, 19.99),
     (2.0, 4.99),
-    (0.01, 1.99),
+    (1.0, 1.99),
+    (0.50, 0.99),
+    (0.01, 0.49),
 ]
 
 SPECIAL_TREATMENT_MARKERS = (
@@ -401,6 +403,7 @@ def build_user_scout_context(user_id: int) -> Dict[str, Any]:
                 "deckId": deck.id,
                 "deckName": deck.deck_name,
                 "commanderName": deck.commander_name,
+                "cardName": c_name,
                 "synergy": synergy,
                 "refPrice": ref_price,
                 "role": card.get("role") or card.get("category") or "",
@@ -895,22 +898,43 @@ class TCGplayerSellerScanner:
         product_types: Optional[List[str]] = None,
         *,
         min_market: float = 1.0,
-        max_products: int = 2000,
-        time_budget_s: float = 40.0,
+        max_products: int = 10000,
+        time_budget_s: float = 95.0,
         english_only: bool = True,
         force_refresh: bool = False,
         use_cache: bool = True,
+        progress_cb: Optional[Any] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
         """
-        Fetches a seller's active MTG inventory across TCGplayer search pages,
-        splitting into descending market-price bands when totalResults > 9,500
-        to bypass the API's 10,000-offset pagination ceiling.
+        Fetches a seller's active MTG inventory across TCGplayer search pages
+        using bounded parallel page batches, splitting into descending
+        market-price bands when totalResults > 9,500 to bypass the API's
+        10,000-offset pagination ceiling.
         """
         clean_key = (seller_key or "").strip().lower()
         ptypes = list(product_types or ["Cards"])
         min_mkt = max(0.0, float(min_market or 0.0))
-        max_prods = max(1, int(max_products or 2000))
-        budget = max(0.5, float(time_budget_s or 40.0))
+        max_prods = max(1, int(max_products or 10000))
+        budget = max(0.5, float(time_budget_s or 95.0))
+
+        def _is_cancelled() -> bool:
+            return bool(cancel_event is not None and cancel_event.is_set())
+
+        def _emit_progress(stage_msg: str) -> None:
+            if not callable(progress_cb):
+                return
+            try:
+                progress_cb({
+                    "stage": "scanning_cards" if ptypes == ["Cards"] else "scanning_sealed",
+                    "message": stage_msg,
+                    "productsFetched": products_fetched,
+                    "totalInStore": total_in_store,
+                    "maxProducts": max_prods,
+                    "sellerName": (seller_meta or {}).get("sellerName") if seller_meta else None,
+                })
+            except Exception:
+                pass
 
         cache_key = (
             clean_key,
@@ -935,6 +959,7 @@ class TCGplayerSellerScanner:
         total_in_store = 0
         products_fetched = 0
         partial = False
+        cancelled = False
 
         def _ingest_products(page_items: List[Dict[str, Any]]) -> None:
             nonlocal products_fetched, seller_meta
@@ -955,70 +980,164 @@ class TCGplayerSellerScanner:
                     seller_meta = sm
                 rows.extend(norm_rows)
 
+        def _format_band_label(gte_val: Optional[float], lte_val: Optional[float]) -> str:
+            if gte_val is not None and lte_val is not None:
+                return f"${gte_val:.2f}–${lte_val:.2f}"
+            if gte_val is not None:
+                return f"${gte_val:.2f}+"
+            if lte_val is not None:
+                return f"≤${lte_val:.2f}"
+            return "all prices"
+
         def _fetch_band(
             gte_val: Optional[float],
             lte_val: Optional[float],
             first_page_data: Optional[Dict[str, Any]] = None,
         ) -> Tuple[int, bool]:
-            nonlocal partial
+            nonlocal partial, cancelled
             offset = 0
             band_total = 0
             completed_band = False
+            band_label = _format_band_label(gte_val, lte_val)
 
-            while offset <= 9950 and products_fetched < max_prods:
-                if offset > 0 and time.monotonic() >= deadline:
+            if _is_cancelled():
+                partial = True
+                cancelled = True
+                return 0, False
+
+            # Fetch page 0 first to learn band_total
+            if first_page_data is not None:
+                data0 = first_page_data
+            else:
+                if time.monotonic() >= deadline:
+                    partial = True
+                    return 0, False
+                payload0 = self._build_seller_search_payload(
+                    clean_key,
+                    ptypes,
+                    from_offset=0,
+                    size=50,
+                    gte_market=gte_val,
+                    lte_market=lte_val,
+                    english_only=english_only,
+                    sort_by_market=True,
+                )
+                data0 = self._post(TCG_MP_SEARCH_URL, payload0)
+
+            if not data0 or not data0.get("results"):
+                return 0, False
+
+            res0 = data0["results"][0]
+            band_total = int(res0.get("totalResults") or 0)
+            page_items0 = res0.get("results") or []
+            if not page_items0:
+                return band_total, True
+
+            _ingest_products(page_items0)
+            offset = len(page_items0)
+            _emit_progress(f"Scanning {band_label} ({products_fetched:,} / {min(total_in_store or max_prods, max_prods):,} items)...")
+
+            if products_fetched >= max_prods:
+                if band_total > products_fetched or total_in_store > products_fetched:
+                    partial = True
+                return band_total, False
+
+            if offset >= band_total or len(page_items0) < 50:
+                return band_total, True
+
+            def _fetch_page(off: int) -> Tuple[int, Optional[Dict[str, Any]]]:
+                if _is_cancelled() or time.monotonic() >= deadline:
+                    return off, None
+                payload = self._build_seller_search_payload(
+                    clean_key,
+                    ptypes,
+                    from_offset=off,
+                    size=50,
+                    gte_market=gte_val,
+                    lte_market=lte_val,
+                    english_only=english_only,
+                    sort_by_market=True,
+                )
+                return off, self._post(TCG_MP_SEARCH_URL, payload)
+
+            # Fetch remaining pages in bounded parallel batches of up to 4
+            while offset <= 9950 and offset < band_total and products_fetched < max_prods:
+                if _is_cancelled():
+                    partial = True
+                    cancelled = True
+                    break
+                if time.monotonic() >= deadline:
                     partial = True
                     break
 
-                if offset == 0 and first_page_data is not None:
-                    data = first_page_data
+                remaining_needed = max_prods - products_fetched
+                pages_needed = max(1, (remaining_needed + 49) // 50)
+                batch_count = min(4, pages_needed)
+                batch_offsets = [
+                    offset + (50 * i)
+                    for i in range(batch_count)
+                    if (offset + (50 * i)) <= 9950 and (offset + (50 * i)) < band_total
+                ]
+                if not batch_offsets:
+                    if offset > 9950 and offset < band_total:
+                        partial = True
+                    break
+
+                if len(batch_offsets) == 1:
+                    batch_results = [_fetch_page(batch_offsets[0])]
                 else:
-                    if time.monotonic() >= deadline:
-                        partial = True
+                    with ThreadPoolExecutor(max_workers=len(batch_offsets)) as pool:
+                        futures = [pool.submit(_fetch_page, off) for off in batch_offsets]
+                        batch_results = [f.result() for f in futures]
+
+                stop_band = False
+                for off, data in batch_results:
+                    if not data or not data.get("results"):
+                        if _is_cancelled():
+                            partial = True
+                            cancelled = True
+                        elif time.monotonic() >= deadline:
+                            partial = True
+                        else:
+                            completed_band = off > 0
+                        stop_band = True
                         break
-                    payload = self._build_seller_search_payload(
-                        clean_key,
-                        ptypes,
-                        from_offset=offset,
-                        size=50,
-                        gte_market=gte_val,
-                        lte_market=lte_val,
-                        english_only=english_only,
-                        sort_by_market=True,
-                    )
-                    data = self._post(TCG_MP_SEARCH_URL, payload)
 
-                if not data or not data.get("results"):
-                    completed_band = offset > 0
-                    break
+                    page_items = data["results"][0].get("results") or []
+                    if not page_items:
+                        completed_band = True
+                        stop_band = True
+                        break
 
-                res0 = data["results"][0]
-                if offset == 0:
-                    band_total = int(res0.get("totalResults") or 0)
-                page_items = res0.get("results") or []
-                if not page_items:
-                    completed_band = True
-                    break
+                    _ingest_products(page_items)
+                    offset = off + len(page_items)
 
-                _ingest_products(page_items)
-                offset += len(page_items)
+                    if products_fetched >= max_prods:
+                        if band_total > products_fetched or total_in_store > products_fetched:
+                            partial = True
+                        stop_band = True
+                        break
 
-                if products_fetched >= max_prods:
-                    if band_total > products_fetched or total_in_store > products_fetched:
+                    if offset >= band_total or len(page_items) < 50:
+                        completed_band = True
+                        stop_band = True
+                        break
+
+                    if offset > 9950:
                         partial = True
-                    break
+                        stop_band = True
+                        break
 
-                if offset >= band_total or len(page_items) < 50:
-                    completed_band = True
-                    break
-
-                if offset > 9950:
-                    partial = True
+                _emit_progress(f"Scanning {band_label} ({products_fetched:,} / {min(total_in_store or max_prods, max_prods):,} items)...")
+                if stop_band:
                     break
 
             return band_total, completed_band
 
-        if time.monotonic() >= deadline:
+        if _is_cancelled():
+            partial = True
+            cancelled = True
+        elif time.monotonic() >= deadline:
             partial = True
         else:
             probe_payload = self._build_seller_search_payload(
@@ -1034,6 +1153,9 @@ class TCGplayerSellerScanner:
             probe_data = self._post(TCG_MP_SEARCH_URL, probe_payload)
             if probe_data and probe_data.get("results"):
                 total_in_store = int(probe_data["results"][0].get("totalResults") or 0)
+                _emit_progress(
+                    f"Store has {total_in_store:,} active items — scanning up to {min(total_in_store, max_prods):,}..."
+                )
                 if total_in_store <= 9500:
                     _fetch_band(min_mkt if min_mkt > 0 else None, None, first_page_data=probe_data)
                 else:
@@ -1047,7 +1169,11 @@ class TCGplayerSellerScanner:
                             adj_lo = None
                         bands.append((adj_lo, hi))
 
-                    for idx, (b_lo, b_hi) in enumerate(bands):
+                    for b_lo, b_hi in bands:
+                        if _is_cancelled():
+                            partial = True
+                            cancelled = True
+                            break
                         if products_fetched >= max_prods:
                             if total_in_store > products_fetched:
                                 partial = True
@@ -1065,10 +1191,11 @@ class TCGplayerSellerScanner:
             "totalInStore": total_in_store,
             "productsFetched": products_fetched,
             "partial": partial,
+            "cancelled": cancelled,
             "fromCache": False,
         }
 
-        if use_cache and not partial and (rows or total_in_store == 0):
+        if use_cache and not partial and not cancelled and (rows or total_in_store == 0):
             with _CACHE_LOCK:
                 if len(_SELLER_INV_CACHE) >= SELLER_INV_CACHE_MAX:
                     oldest_key = min(_SELLER_INV_CACHE.items(), key=lambda kv: kv[1][0])[0]
@@ -1215,6 +1342,7 @@ class TCGplayerSellerScanner:
         deadline: Optional[float] = None,
         chunk_size: int = 35,
         max_pages_per_chunk: int = 4,
+        cancel_event: Optional[threading.Event] = None,
     ) -> List[Dict[str, Any]]:
         """Fetches active Cards from a seller matching any card name in `card_names`."""
         clean_names = [str(n).strip() for n in card_names if str(n or "").strip()]
@@ -1226,10 +1354,14 @@ class TCGplayerSellerScanner:
         step = max(1, int(chunk_size))
 
         for i in range(0, len(clean_names), step):
+            if cancel_event is not None and cancel_event.is_set():
+                break
             if deadline is not None and time.monotonic() >= deadline:
                 break
             chunk = clean_names[i : i + step]
             for page_idx in range(max(1, int(max_pages_per_chunk))):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
                 if deadline is not None and time.monotonic() >= deadline:
                     break
                 offset = page_idx * 50
@@ -1275,8 +1407,9 @@ class TCGplayerSellerScanner:
         creature_type: str,
         *,
         english_only: bool = True,
-        max_products: int = 300,
+        max_products: int = 500,
         deadline: Optional[float] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> List[Dict[str, Any]]:
         """Fetches active Cards from a seller matching `customAttributes.fullType` for `creature_type`."""
         norm_type = normalize_creature_type(creature_type)
@@ -1289,6 +1422,8 @@ class TCGplayerSellerScanner:
         offset = 0
 
         while offset <= 9950 and len(raw_products) < cap:
+            if cancel_event is not None and cancel_event.is_set():
+                break
             if deadline is not None and time.monotonic() >= deadline:
                 break
             payload = self._build_seller_search_payload(
@@ -1359,44 +1494,72 @@ class TCGplayerSellerScanner:
         saved_sellers: Optional[List[Any]] = None,
         decks_missing_upgrades: Optional[List[Dict[str, Any]]] = None,
         options: Optional[Dict[str, Any]] = None,
+        progress_cb: Optional[Any] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Dict[str, Any]:
         """
         Scans a specific TCGplayer seller's store and buckets recommendations into:
         - watchlistHits: watchlist singles at decent prices (annotated with owned qty)
         - deckUpgrades: Commander deck shopping-list upgrades (excluding owned when requested)
+        - commanderStaples: widely-played Commander staples at fair prices
+        - creatureTypePicks: optional creature-type singles at fair prices
         - valuePicks: any other single priced >= min_discount_pct below market
         - sealedPicks: watched sealed items or any sealed product priced below market
         """
         start_ts = time.time()
         opts = options or {}
 
+        def _is_cancelled() -> bool:
+            return bool(cancel_event is not None and cancel_event.is_set())
+
+        def _report(stage: str, message: str, **extra: Any) -> None:
+            if not callable(progress_cb):
+                return
+            try:
+                payload: Dict[str, Any] = {"stage": stage, "message": message}
+                payload.update(extra)
+                progress_cb(payload)
+            except Exception:
+                pass
+
         min_discount_pct = max(0.0, min(80.0, float(opts.get("min_discount_pct", 10.0))))
         min_market = max(0.0, float(opts.get("min_market", 1.0)))
         sealed_min_discount_pct = max(0.0, min(80.0, float(opts.get("sealed_min_discount_pct", 0.0))))
         allow_mp = bool(opts.get("allow_mp", False))
         allowed_conditions = normalize_allowed_conditions(opts.get("conditions"), allow_mp=allow_mp)
-        include_sealed = bool(opts.get("include_sealed", True))
+        include_sealed = bool(opts.get("include_sealed", False))
         include_cases = bool(opts.get("include_cases", False))
-        include_value = bool(opts.get("include_value", True))
+        include_value = bool(opts.get("include_value", False))
         include_deck_upgrades = bool(opts.get("include_deck_upgrades", True))
         include_watchlist = bool(opts.get("include_watchlist", True))
-        include_commander_staples = bool(opts.get("include_commander_staples", False))
+        include_commander_staples = bool(opts.get("include_commander_staples", True))
         creature_type = normalize_creature_type(opts.get("creature_type"))
         exclude_owned = bool(opts.get("exclude_owned", True))
         exclude_owned_all = bool(opts.get("exclude_owned_all", False))
         english_only = bool(opts.get("english_only", True))
         force_refresh = bool(opts.get("force_refresh", False))
         use_cache = bool(opts.get("use_cache", True))
-        max_products = max(50, min(5000, int(opts.get("max_products", 2000))))
-        time_budget_s = max(2.0, min(55.0, float(opts.get("time_budget_s", 42.0))))
+        max_products = max(50, min(25000, int(opts.get("max_products", 10000))))
+        default_budget = 165.0 if max_products > 10000 else 110.0
+        time_budget_s = max(2.0, min(210.0, float(opts.get("time_budget_s", default_budget))))
         watchlist_tolerance_mode = str(opts.get("watchlist_tolerance_mode", "decent_10")).strip().lower()
 
+        _report("resolving", "Resolving TCGplayer seller storefront...", maxProducts=max_products)
         if isinstance(seller_input, dict) and seller_input.get("sellerKey"):
             seller = dict(seller_input)
             seller_key = str(seller["sellerKey"]).strip().lower()
         else:
             seller = self.resolve_seller(str(seller_input or ""), saved_sellers=saved_sellers)
             seller_key = seller["sellerKey"]
+
+        _report(
+            "scanning_cards",
+            f"Connected to {seller.get('sellerName') or seller_key} — probing store inventory...",
+            sellerName=seller.get("sellerName") or seller_key,
+            totalInStore=int(seller.get("probeCardsTotal") or 0),
+            maxProducts=max_products,
+            productsFetched=0,
+        )
 
         owned_lookup = owned_map or {}
         upgrades_lookup = deck_upgrades or {}
@@ -1410,21 +1573,51 @@ class TCGplayerSellerScanner:
                 wl_singles.append(w)
 
         wl_by_key: Dict[str, Any] = {}
+        all_watchlist_names: List[str] = []
         cheap_watchlist_names: List[str] = []
         for w in wl_singles:
             w_name = getattr(w, "name", "") or ""
             for k in canonical_card_keys(w_name):
                 wl_by_key.setdefault(k, w)
-            ref_mkt = getattr(w, "market_price", None) or getattr(w, "lowest_in_stock_price", None)
-            if ref_mkt is None or ref_mkt < min_market:
-                if w_name:
+            if w_name:
+                all_watchlist_names.append(w_name)
+                ref_mkt = getattr(w, "market_price", None) or getattr(w, "lowest_in_stock_price", None)
+                if ref_mkt is None or ref_mkt < min_market:
                     cheap_watchlist_names.append(w_name)
+
+        # Collect unique Commander deck upgrade card names for targeted supplementation
+        all_deck_upgrade_names: List[str] = []
+        cheap_deck_upgrade_names: List[str] = []
+        seen_du_name_low: Set[str] = set()
+        for entries in upgrades_lookup.values():
+            for d_info in entries or []:
+                c_name = str(d_info.get("cardName") or "").strip()
+                if not c_name:
+                    continue
+                c_low = c_name.lower()
+                if c_low in seen_du_name_low:
+                    continue
+                seen_du_name_low.add(c_low)
+                if exclude_owned:
+                    du_keys = canonical_card_keys(c_name)
+                    if any(owned_lookup.get(k, 0) > 0 for k in du_keys):
+                        continue
+                all_deck_upgrade_names.append(c_name)
+                ref_p = d_info.get("refPrice")
+                if ref_p is None or ref_p < min_market:
+                    cheap_deck_upgrade_names.append(c_name)
 
         need_full_card_scan = include_watchlist or include_deck_upgrades or include_value
         scan_deadline = time.monotonic() + time_budget_s
-        reserve_targeted_s = 6.0 if (include_commander_staples or creature_type) else 0.0
+        has_targeted = bool(
+            include_commander_staples
+            or creature_type
+            or (include_watchlist and (all_watchlist_names or cheap_watchlist_names))
+            or (include_deck_upgrades and all_deck_upgrade_names)
+        )
+        reserve_targeted_s = min(15.0, max(6.0, time_budget_s * 0.16)) if has_targeted else 0.0
 
-        if need_full_card_scan:
+        if need_full_card_scan and not _is_cancelled():
             cards_budget = time_budget_s * (0.78 if include_sealed else 0.95)
             if reserve_targeted_s > 0:
                 cards_budget = max(10.0, cards_budget - reserve_targeted_s)
@@ -1437,6 +1630,8 @@ class TCGplayerSellerScanner:
                 english_only=english_only,
                 force_refresh=force_refresh,
                 use_cache=use_cache,
+                progress_cb=progress_cb,
+                cancel_event=cancel_event,
             )
             card_rows = list(cards_inv["rows"])
             if cards_inv.get("sellerMeta"):
@@ -1450,17 +1645,27 @@ class TCGplayerSellerScanner:
                 "totalInStore": seller.get("probeCardsTotal", 0),
                 "productsFetched": 0,
                 "partial": False,
+                "cancelled": _is_cancelled(),
                 "fromCache": False,
             }
             card_rows = []
 
-        # Supplement with cheap watchlist singles (< min_market) so budget staples are still found
+        # Supplement with watchlist singles (all unfound watchlist cards if partial scan, else < min_market)
         seen_card_pids = {r["productId"] for r in card_rows}
-        if include_watchlist and cheap_watchlist_names and (time.time() - start_ts) < time_budget_s * 0.85:
+        wl_supplement_names = all_watchlist_names if cards_inv.get("partial") else cheap_watchlist_names
+        if include_watchlist and wl_supplement_names and not _is_cancelled() and time.monotonic() < scan_deadline:
+            _report(
+                "supplementing_watchlist",
+                f"Checking {len(wl_supplement_names[:200])} watchlist singles directly against store...",
+                sellerName=seller.get("sellerName") or seller_key,
+                productsFetched=cards_inv.get("productsFetched", 0),
+                totalInStore=cards_inv.get("totalInStore", 0),
+                maxProducts=max_products,
+            )
             try:
                 cheap_prods = self.lot_provider._query_seller_watchlist_inventory(
                     seller_key,
-                    cheap_watchlist_names[:160],
+                    wl_supplement_names[:200],
                     english_only=english_only,
                 )
                 for prod in cheap_prods or []:
@@ -1475,7 +1680,7 @@ class TCGplayerSellerScanner:
                     norm_rows, _ = self._normalize_product_listings(prod, seller_key, english_only)
                     card_rows.extend(norm_rows)
             except Exception as err:
-                logger.debug("Cheap watchlist supplement error for seller %s: %s", seller_key, err)
+                logger.debug("Watchlist supplement error for seller %s: %s", seller_key, err)
 
         def _ingest_targeted_products(raw_prods: List[Dict[str, Any]]) -> None:
             for prod in raw_prods or []:
@@ -1494,31 +1699,81 @@ class TCGplayerSellerScanner:
                             seller[k] = v
                 card_rows.extend(norm_rows)
 
+        # Targeted Commander Deck Upgrades supplement (catches budget upgrades & cards past pagination cap)
+        du_supplement_names = all_deck_upgrade_names if cards_inv.get("partial") else cheap_deck_upgrade_names
+        if include_deck_upgrades and du_supplement_names and not _is_cancelled() and time.monotonic() < scan_deadline:
+            _report(
+                "supplementing_decks",
+                f"Checking {len(du_supplement_names[:300])} Commander deck upgrades directly against store...",
+                sellerName=seller.get("sellerName") or seller_key,
+                productsFetched=cards_inv.get("productsFetched", 0),
+                totalInStore=cards_inv.get("totalInStore", 0),
+                maxProducts=max_products,
+            )
+            try:
+                du_prods = self._fetch_seller_named_cards(
+                    seller_key,
+                    du_supplement_names[:300],
+                    english_only=english_only,
+                    deadline=scan_deadline,
+                    cancel_event=cancel_event,
+                )
+                _ingest_targeted_products(du_prods)
+            except Exception as err:
+                logger.debug("Deck upgrades supplement error for seller %s: %s", seller_key, err)
+
         # Targeted Commander Staples fetch (captures sub-$1.00 staples like Sol Ring & Signets)
-        if include_commander_staples and time.monotonic() < scan_deadline:
+        if include_commander_staples and not _is_cancelled() and time.monotonic() < scan_deadline:
+            _report(
+                "scanning_staples",
+                "Checking Commander staples catalog against store...",
+                sellerName=seller.get("sellerName") or seller_key,
+                productsFetched=cards_inv.get("productsFetched", 0),
+                totalInStore=cards_inv.get("totalInStore", 0),
+                maxProducts=max_products,
+            )
             try:
                 staple_prods = self._fetch_seller_named_cards(
                     seller_key,
                     list(COMMANDER_STAPLES.keys()),
                     english_only=english_only,
                     deadline=scan_deadline,
+                    cancel_event=cancel_event,
                 )
                 _ingest_targeted_products(staple_prods)
             except Exception as err:
                 logger.debug("Commander staples fetch error for seller %s: %s", seller_key, err)
 
         # Targeted Creature Type fetch
-        if creature_type and time.monotonic() < scan_deadline:
+        if creature_type and not _is_cancelled() and time.monotonic() < scan_deadline:
+            _report(
+                "scanning_creature_type",
+                f"Scanning {creature_type} creatures in store...",
+                sellerName=seller.get("sellerName") or seller_key,
+                productsFetched=cards_inv.get("productsFetched", 0),
+                totalInStore=cards_inv.get("totalInStore", 0),
+                maxProducts=max_products,
+            )
             try:
                 ctype_prods = self._fetch_seller_creature_type_cards(
                     seller_key,
                     creature_type,
                     english_only=english_only,
                     deadline=scan_deadline,
+                    cancel_event=cancel_event,
                 )
                 _ingest_targeted_products(ctype_prods)
             except Exception as err:
                 logger.debug("Creature type '%s' fetch error for seller %s: %s", creature_type, seller_key, err)
+
+        _report(
+            "scoring",
+            f"Scoring {len(card_rows):,} listings against your watchlist, decks & staples...",
+            sellerName=seller.get("sellerName") or seller_key,
+            productsFetched=cards_inv.get("productsFetched", 0),
+            totalInStore=cards_inv.get("totalInStore", 0),
+            maxProducts=max_products,
+        )
 
         best_tracked_by_canon: Dict[str, Dict[str, Any]] = {}
         pure_value_by_pid: Dict[int, Dict[str, Any]] = {}
@@ -1798,17 +2053,26 @@ class TCGplayerSellerScanner:
         sealed_picks: List[Dict[str, Any]] = []
         sealed_partial = False
         sealed_total_in_store = 0
-        if include_sealed:
+        if include_sealed and not _is_cancelled():
+            _report(
+                "scanning_sealed",
+                "Scanning sealed products in store...",
+                sellerName=seller.get("sellerName") or seller_key,
+                productsFetched=cards_inv.get("productsFetched", 0),
+                totalInStore=cards_inv.get("totalInStore", 0),
+                maxProducts=max_products,
+            )
             rem_budget = max(4.0, time_budget_s - (time.time() - start_ts))
             sealed_inv = self.fetch_seller_inventory(
                 seller_key,
                 SEALED_PRODUCT_TYPES,
                 min_market=0.0,
-                max_products=300,
+                max_products=500,
                 time_budget_s=rem_budget,
                 english_only=english_only,
                 force_refresh=force_refresh,
                 use_cache=use_cache,
+                cancel_event=cancel_event,
             )
             sealed_partial = bool(sealed_inv.get("partial"))
             sealed_total_in_store = int(sealed_inv.get("totalInStore") or 0)
@@ -1987,8 +2251,10 @@ class TCGplayerSellerScanner:
             "storeStats": {
                 "totalCardsInStore": cards_inv.get("totalInStore", 0),
                 "cardsProductsScanned": cards_scanned_count,
+                "maxProducts": max_products,
                 "totalSealedInStore": sealed_total_in_store,
                 "partial": bool(cards_inv.get("partial") or sealed_partial),
+                "cancelled": bool(_is_cancelled() or cards_inv.get("cancelled")),
                 "fromCache": bool(cards_inv.get("fromCache")),
                 "durationSeconds": duration,
                 "decksMissingUpgrades": decks_missing_upgrades or [],
@@ -1996,6 +2262,7 @@ class TCGplayerSellerScanner:
             "options": {
                 "min_discount_pct": min_discount_pct,
                 "min_market": min_market,
+                "max_products": max_products,
                 "conditions": list(allowed_conditions),
                 "include_sealed": include_sealed,
                 "include_value": include_value,

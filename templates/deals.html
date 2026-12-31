@@ -1318,7 +1318,7 @@
                 </div>
 
                 <!-- Value Filter Controls -->
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2">
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 pt-2">
                     <div>
                         <label class="text-[10px] uppercase font-bold text-[#94A3B8] block mb-1">Min Discount vs Market (%)</label>
                         <input type="number" id="scout-min-discount" value="10" min="0" max="80" step="1"
@@ -1330,6 +1330,16 @@
                         <input type="number" id="scout-min-market" value="1.00" min="0" step="0.50"
                             inputmode="decimal" autocorrect="off" autocapitalize="off" spellcheck="false"
                             class="w-full bg-[#10141D] border border-[#263245] text-xs text-white p-2 font-mono focus:border-[#10B981]">
+                    </div>
+                    <div>
+                        <label class="text-[10px] uppercase font-bold text-[#10B981] block mb-1"
+                            title="Higher scan depths inspect more of large seller inventories (takes longer on mega-stores)">Scan Depth (Max Cards)</label>
+                        <select id="scout-max-products"
+                            class="w-full bg-[#10141D] border border-[#263245] text-xs text-white p-2 font-mono focus:border-[#10B981]">
+                            <option value="2500">Fast (2,500 cards)</option>
+                            <option value="10000" selected>Deep (10,000 cards)</option>
+                            <option value="25000">Full Store (25,000 cards)</option>
+                        </select>
                     </div>
                     <div>
                         <label class="text-[10px] uppercase font-bold scout-text-creature block mb-1">Creature Type (Optional)</label>
@@ -1392,15 +1402,15 @@
                         <span>Commander Deck Upgrades</span>
                     </label>
                     <label class="inline-flex items-center space-x-1.5 scout-text-staple cursor-pointer" title="Find widely-played Commander staples (Sol Ring, Signets, Talismans, Counterspells, Ramp, Removal & Staple Lands). Always shown with Own badge even if owned.">
-                        <input type="checkbox" id="scout-inc-staples" class="form-checkbox text-[#00CED1] rounded-none bg-[#161C28] border-[#263245]">
+                        <input type="checkbox" id="scout-inc-staples" checked class="form-checkbox text-[#00CED1] rounded-none bg-[#161C28] border-[#263245]">
                         <span>Commander Staples</span>
                     </label>
                     <label class="inline-flex items-center space-x-1.5 text-[#10B981] cursor-pointer">
-                        <input type="checkbox" id="scout-inc-value" checked class="form-checkbox text-[#10B981] rounded-none bg-[#161C28] border-[#263245]">
+                        <input type="checkbox" id="scout-inc-value" class="form-checkbox text-[#10B981] rounded-none bg-[#161C28] border-[#263245]">
                         <span>Pure Value Singles (&ge;Min %)</span>
                     </label>
                     <label class="inline-flex items-center space-x-1.5 text-[#F59E0B] cursor-pointer">
-                        <input type="checkbox" id="scout-inc-sealed" checked class="form-checkbox text-[#F59E0B] rounded-none bg-[#161C28] border-[#263245]">
+                        <input type="checkbox" id="scout-inc-sealed" class="form-checkbox text-[#F59E0B] rounded-none bg-[#161C28] border-[#263245]">
                         <span>Sealed Below Market / Watched</span>
                     </label>
                     <label class="inline-flex items-center space-x-1.5 text-[#10B981] font-bold cursor-pointer ml-auto px-2.5 py-1 bg-[#10B981]/10 border border-[#10B981]/50 hover:border-[#10B981] transition"
@@ -1410,9 +1420,15 @@
                     </label>
                 </div>
 
-                <div class="text-xs text-[#64748B] flex items-center space-x-2 pt-1">
-                    <span class="inline-block w-2 h-2 rounded-full bg-[#10B981]"></span>
-                    <span id="scout-value-status-text">Paste a recommended seller URL above to begin store value recon.</span>
+                <div class="text-xs text-[#64748B] flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div class="flex items-center space-x-2">
+                        <span class="inline-block w-2 h-2 rounded-full bg-[#10B981]"></span>
+                        <span id="scout-value-status-text">Paste a recommended seller URL above to begin store value recon.</span>
+                    </div>
+                    <button type="button" id="btn-scout-reopen-progress" onclick="reopenScoutProgressModal()"
+                        class="hidden px-2.5 py-1 bg-[#10B981]/15 hover:bg-[#10B981]/25 text-[#10B981] border border-[#10B981]/50 text-[11px] font-mono font-bold uppercase transition">
+                        ⏳ Show Scan Progress
+                    </button>
                 </div>
             </div>
 
@@ -1503,7 +1519,7 @@
                         Ready to Audit Any TCGplayer Seller Store
                     </h4>
                     <p class="text-xs text-[#94A3B8] max-w-lg mx-auto font-sans mt-1.5">
-                        Paste a store URL from TCGplayer above and click <strong>Scan Seller Store</strong>. Chimera checks your watchlist, Commander deck upgrades, unowned below-market singles, and sealed offerings.
+                        Paste a store URL from TCGplayer above and click <strong>Scan Seller Store</strong>. By default Chimera deep-scans up to 10,000 singles for your Watchlist, Commander Deck Upgrades, and Commander Staples (toggle Pure Value or Sealed anytime).
                     </p>
                 </div>
             </div>
@@ -2006,6 +2022,70 @@
         <div id="buyout-uncovered-container" class="hidden"></div>
 
     </div><!-- End of deals-tag-buyout-container -->
+
+    <!-- =========================================================================
+         SELLER SCOUT DEEP SCAN PROGRESS MODAL
+         ========================================================================= -->
+    <div id="scout-scan-progress-modal" class="hidden fixed inset-0 bg-black/85 z-50 flex items-center justify-center p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="scout-modal-title">
+        <div class="bg-[#1B2230] border-2 border-[#10B981] max-w-lg w-full p-5 space-y-4 shadow-2xl relative font-mono">
+            <div class="flex items-start justify-between gap-3 border-b border-[#263245] pb-3">
+                <div class="min-w-0">
+                    <div class="flex items-center space-x-2">
+                        <span class="w-2 h-2 bg-[#10B981] inline-block animate-pulse"></span>
+                        <span class="text-[10px] text-[#10B981] uppercase tracking-wider font-bold">// DEEP STOREFRONT RECON IN PROGRESS</span>
+                    </div>
+                    <h3 id="scout-modal-title" class="font-heading font-black text-base text-white uppercase mt-0.5 truncate">
+                        Scanning Seller Store
+                    </h3>
+                </div>
+                <div class="flex items-center space-x-2 flex-shrink-0">
+                    <span id="scout-modal-elapsed" class="px-2 py-1 bg-[#10141D] border border-[#263245] text-xs font-bold text-[#00CED1]">00:00</span>
+                    <button type="button" onclick="hideScoutProgressModal()"
+                        class="text-[#64748B] hover:text-white text-lg leading-none px-1"
+                        title="Hide window (scan keeps running)">&times;</button>
+                </div>
+            </div>
+
+            <!-- Longer-Runtime Notice -->
+            <div id="scout-modal-runtime-notice" class="bg-[#F59E0B]/10 border border-[#F59E0B]/40 p-3 text-xs text-[#F59E0B] font-sans leading-relaxed">
+                <strong>Deep Inventory Scan:</strong> Large TCGplayer storefronts are scanned deeply (up to 10,000+ cards plus direct deck upgrade &amp; staple checks) so fewer cards are missed. This may take 30&ndash;120+ seconds on large inventories.
+            </div>
+
+            <!-- Live Progress Readout -->
+            <div class="bg-[#10141D] border border-[#263245] p-3.5 space-y-2.5">
+                <div class="flex items-center space-x-2">
+                    <svg class="w-4 h-4 text-[#10B981] animate-spin flex-shrink-0" fill="none" viewBox="0 0 24 24">
+                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+                    </svg>
+                    <span id="scout-modal-stage-msg" class="text-xs text-white truncate">Resolving TCGplayer seller storefront...</span>
+                </div>
+
+                <div class="w-full h-2.5 bg-[#161C28] border border-[#263245] overflow-hidden">
+                    <div id="scout-modal-progress-bar" class="h-full bg-[#10B981] transition-all duration-300" style="width: 8%;"></div>
+                </div>
+
+                <div class="flex items-center justify-between text-[11px] text-[#94A3B8]">
+                    <span id="scout-modal-cards-count">Probing store inventory...</span>
+                    <span id="scout-modal-pct" class="text-[#10B981] font-bold">Starting</span>
+                </div>
+
+                <div id="scout-modal-scope-pills" class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#263245]/70"></div>
+            </div>
+
+            <!-- Modal Controls -->
+            <div class="flex items-center justify-between gap-2 pt-1 border-t border-[#263245]">
+                <button type="button" onclick="hideScoutProgressModal()"
+                    class="px-3 py-2 bg-[#10141D] hover:bg-[#222B3D] text-[#94A3B8] hover:text-white text-xs font-mono uppercase font-bold border border-[#263245] transition">
+                    Hide &amp; Keep Scanning
+                </button>
+                <button type="button" id="btn-scout-modal-cancel" onclick="cancelActiveSellerScan()"
+                    class="px-4 py-2 bg-[#DC143C]/20 hover:bg-[#DC143C] text-[#FF3358] hover:text-white text-xs font-mono uppercase font-bold border border-[#DC143C]/60 transition">
+                    &times; Cancel Scan
+                </button>
+            </div>
+        </div>
+    </div>
 
 </div>
 {% endblock %}

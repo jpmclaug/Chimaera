@@ -399,7 +399,12 @@ def test_scan_seller_value_buckets_owned_and_variants(scanner):
             watchlist_items=watchlist,
             owned_map=owned_map,
             deck_upgrades=deck_upgrades,
-            options={"use_cache": False},
+            options={
+                "use_cache": False,
+                "include_value": True,
+                "include_sealed": True,
+                "include_commander_staples": False,
+            },
         )
 
     assert res["success"] is True
@@ -556,17 +561,37 @@ def test_flask_routes_ssr_saved_sellers_and_mcp_tools(app_client):
         assert save_resp.status_code == 200
         saved_id = save_resp.get_json()["seller"]["id"]
 
-        # Value scan updates last_scanned_at on saved seller
+        # Default value scan (Watchlist + Deck Upgrades + Commander Staples, Value/Sealed off) updates last_scanned_at
         scan_resp = client.post(
             "/api/tcgplayer/seller/value-scan",
             json={"seller": "43d828c6", "min_discount_pct": 10},
         )
         assert scan_resp.status_code == 200
         scan_data = scan_resp.get_json()
+        assert scan_data["options"]["include_watchlist"] is True
+        assert scan_data["options"]["include_deck_upgrades"] is True
+        assert scan_data["options"]["include_commander_staples"] is True
+        assert scan_data["options"]["include_value"] is False
+        assert scan_data["options"]["include_sealed"] is False
+        assert scan_data["options"]["max_products"] == 10000
         assert scan_data["summary"]["watchlistCount"] == 1
         assert scan_data["summary"]["deckUpgradesCount"] == 1  # Sol Ring excluded as owned
-        assert scan_data["summary"]["valuePicksCount"] == 1    # Fierce Guardianship
+        assert scan_data["summary"]["commanderStaplesCount"] >= 1  # Fierce Guardianship + Sol Ring
+        assert scan_data["summary"]["valuePicksCount"] == 0
         assert scan_data["savedSeller"]["lastScannedAt"] is not None
+
+        # Explicit Pure Value scan still works when enabled
+        val_resp = client.post(
+            "/api/tcgplayer/seller/value-scan",
+            json={
+                "seller": "43d828c6",
+                "min_discount_pct": 10,
+                "include_value": True,
+                "include_commander_staples": False,
+            },
+        )
+        assert val_resp.status_code == 200
+        assert val_resp.get_json()["summary"]["valuePicksCount"] == 1    # Fierce Guardianship
 
     # Other user cannot delete first user's saved seller
     with client.session_transaction() as sess:
@@ -1025,4 +1050,159 @@ def test_seller_scout_owned_filtering_all_buckets_combined_carts_and_ui(scanner,
     assert "setScoutHideOwned" in scout_js
     assert "onScoutExcludeOwnedFormChange" in scout_js
     assert "setCombinedHideOwned" in scout_js
+
+
+def test_seller_scout_defaults_deep_scan_progress_cancel_and_modal_ui(scanner, app_client):
+    import re
+    import threading
+
+    # 1. Parallel batch pagination + progress callback + cancellation
+    total_catalog = 260
+    catalog = [
+        _make_tcg_product(5000 + i, f"Deep Card {i}", market_price=round(30.0 - i * 0.05, 2), price=round(25.0 - i * 0.05, 2))
+        for i in range(total_catalog)
+    ]
+
+    def fake_paged_post(url, payload, timeout=12.0):
+        off = int(payload.get("from", 0))
+        sz = int(payload.get("size", 50))
+        return {"results": [{"totalResults": total_catalog, "results": catalog[off : off + sz]}]}
+
+    progress_events = []
+    with patch.object(scanner, "_post", side_effect=fake_paged_post):
+        inv = scanner.fetch_seller_inventory(
+            "43d828c6",
+            ["Cards"],
+            min_market=1.0,
+            max_products=260,
+            use_cache=False,
+            progress_cb=progress_events.append,
+        )
+    assert inv["productsFetched"] == 260
+    assert inv["partial"] is False
+    assert inv["cancelled"] is False
+    assert len(progress_events) >= 2
+    assert progress_events[-1]["productsFetched"] == 260
+
+    # Pre-set cancel_event stops immediately
+    cancel_ev = threading.Event()
+    cancel_ev.set()
+    with patch.object(scanner, "_post", side_effect=fake_paged_post):
+        inv_cancelled = scanner.fetch_seller_inventory(
+            "43d828c6",
+            ["Cards"],
+            min_market=1.0,
+            max_products=260,
+            use_cache=False,
+            cancel_event=cancel_ev,
+        )
+    assert inv_cancelled["cancelled"] is True
+    assert inv_cancelled["partial"] is True
+    assert inv_cancelled["productsFetched"] == 0
+
+    # 2. Targeted Commander Deck Upgrades supplement finds cards past partial scan cap
+    deck_upgrades = {
+        "heroic intervention": [{
+            "deckId": 99,
+            "deckName": "Simic Ramp",
+            "cardName": "Heroic Intervention",
+            "synergy": 0.72,
+            "refPrice": 10.0,
+        }],
+    }
+    first_page_only = [
+        _make_tcg_product(7000 + i, f"Filler Card {i}", market_price=20.0, price=20.0)
+        for i in range(50)
+    ]
+    heroic_prod = _make_tcg_product(7999, "Heroic Intervention", market_price=10.0, price=8.50)
+
+    def fake_partial_with_targeted(url, payload, timeout=12.0):
+        term = payload["filters"]["term"]
+        if term.get("productName"):
+            wanted = set(term["productName"])
+            hits = [heroic_prod] if "Heroic Intervention" in wanted else []
+            return {"results": [{"totalResults": len(hits), "results": hits}]}
+        return {"results": [{"totalResults": 500, "results": first_page_only}]}
+
+    with patch.object(scanner, "_post", side_effect=fake_partial_with_targeted):
+        res_partial = scanner.scan_seller_value(
+            {"sellerKey": "43d828c6", "sellerName": "Mega Store"},
+            deck_upgrades=deck_upgrades,
+            options={"max_products": 50, "use_cache": False},
+        )
+    assert res_partial["storeStats"]["partial"] is True
+    assert res_partial["options"]["include_watchlist"] is True
+    assert res_partial["options"]["include_deck_upgrades"] is True
+    assert res_partial["options"]["include_commander_staples"] is True
+    assert res_partial["options"]["include_value"] is False
+    assert res_partial["options"]["include_sealed"] is False
+    assert [d["cleanName"] for d in res_partial["deckUpgrades"]] == ["Heroic Intervention"]
+
+    # 3. Flask progress & cancel endpoints + SSR checkbox defaults + Progress Modal
+    client, app, uid, other_id, _ = app_client
+    prog_resp = client.get("/api/tcgplayer/seller/scan-progress/nonexistent_scan_123")
+    assert prog_resp.status_code == 200
+    assert prog_resp.get_json()["found"] is False
+
+    cancel_resp = client.post("/api/tcgplayer/seller/scan-cancel/nonexistent_scan_123")
+    assert cancel_resp.status_code == 200
+    assert cancel_resp.get_json()["success"] is True
+
+    # Scan with scan_id records completed progress snapshot scoped to current user
+    with patch.object(app.tcgplayer_seller_scanner, "_post", side_effect=fake_partial_with_targeted):
+        scan_resp = client.post(
+            "/api/tcgplayer/seller/value-scan",
+            json={"seller": "43d828c6", "scan_id": "test_scan_progress_01", "max_products": 50},
+        )
+        assert scan_resp.status_code == 200
+
+    p_done = client.get("/api/tcgplayer/seller/scan-progress/test_scan_progress_01").get_json()
+    assert p_done["found"] is True
+    assert p_done["done"] is True
+
+    # Other user cannot inspect another user's scan progress
+    with client.session_transaction() as sess:
+        sess["user_id"] = other_id
+        sess["user_email"] = "other@example.com"
+        sess["is_admin"] = False
+    p_other = client.get("/api/tcgplayer/seller/scan-progress/test_scan_progress_01").get_json()
+    assert p_other["found"] is False
+
+    with client.session_transaction() as sess:
+        sess["user_id"] = uid
+        sess["user_email"] = "scout@example.com"
+        sess["is_admin"] = True
+
+    html = client.get("/deals").get_data(as_text=True)
+
+    def _input_tag(el_id: str) -> str:
+        m = re.search(rf'<input[^>]*id="{re.escape(el_id)}"[^>]*>', html)
+        assert m, f"Missing input #{el_id}"
+        return m.group(0)
+
+    assert "checked" in _input_tag("scout-inc-watchlist")
+    assert "checked" in _input_tag("scout-inc-decks")
+    assert "checked" in _input_tag("scout-inc-staples")
+    assert "checked" not in _input_tag("scout-inc-value")
+    assert "checked" not in _input_tag("scout-inc-sealed")
+
+    assert 'id="scout-max-products"' in html
+    assert 'value="10000" selected' in html
+    assert 'value="25000"' in html
+    assert 'id="scout-scan-progress-modal"' in html
+    assert 'id="scout-modal-elapsed"' in html
+    assert 'id="scout-modal-runtime-notice"' in html
+    assert 'id="scout-modal-progress-bar"' in html
+    assert 'id="btn-scout-modal-cancel"' in html
+
+    for container_id in ("deals-seller-scout-container", "scout-scan-progress-modal"):
+        parser = _DivBalanceParser(container_id)
+        parser.feed(html)
+        assert parser.found and parser.closed_cleanly
+
+    with open("static/js/seller_scout.js", "r", encoding="utf-8") as fh:
+        scout_js = fh.read()
+    for sym in ("openScoutProgressModal", "cancelActiveSellerScan", "hideScoutProgressModal", "runDeeperSellerScan", "scan_id"):
+        assert sym in scout_js
+
 

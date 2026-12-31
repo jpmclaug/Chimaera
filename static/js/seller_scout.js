@@ -11,6 +11,12 @@ let selectedScoutKeys = new Set();
 let scoutHideOwnedInResults = true;
 let scoutResultsSearchQuery = "";
 let combinedHideOwnedInResults = true;
+let activeScoutScanController = null;
+let activeScoutScanId = null;
+let scoutModalTimerInterval = null;
+let scoutModalPollInterval = null;
+let scoutModalStartMs = 0;
+let scoutScanInFlight = false;
 const scoutBucketCollapsed = {
     watchlist: false,
     deck_upgrade: false,
@@ -268,7 +274,209 @@ async function deleteSavedSeller(savedId, ev) {
     }
 }
 
+function _formatScoutElapsed(ms) {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function _stopScoutProgressTimers() {
+    if (scoutModalTimerInterval) {
+        clearInterval(scoutModalTimerInterval);
+        scoutModalTimerInterval = null;
+    }
+    if (scoutModalPollInterval) {
+        clearInterval(scoutModalPollInterval);
+        scoutModalPollInterval = null;
+    }
+}
+
+function openScoutProgressModal(sellerLabel, maxProducts, activeBuckets, scanId) {
+    const modal = document.getElementById("scout-scan-progress-modal");
+    const titleEl = document.getElementById("scout-modal-title");
+    const elapsedEl = document.getElementById("scout-modal-elapsed");
+    const noticeEl = document.getElementById("scout-modal-runtime-notice");
+    const stageEl = document.getElementById("scout-modal-stage-msg");
+    const barEl = document.getElementById("scout-modal-progress-bar");
+    const countEl = document.getElementById("scout-modal-cards-count");
+    const pctEl = document.getElementById("scout-modal-pct");
+    const pillsEl = document.getElementById("scout-modal-scope-pills");
+    const reopenBtn = document.getElementById("btn-scout-reopen-progress");
+    const cancelBtn = document.getElementById("btn-scout-modal-cancel");
+
+    _stopScoutProgressTimers();
+    scoutModalStartMs = Date.now();
+
+    if (titleEl) {
+        const shortSeller = String(sellerLabel || "Seller Store").replace(/^https?:\/\/[^?]+/i, "").trim() || "Seller Store";
+        titleEl.textContent = `Scanning ${shortSeller.length > 36 ? shortSeller.slice(0, 36) + "…" : shortSeller}`;
+    }
+    if (elapsedEl) elapsedEl.textContent = "00:00";
+    if (noticeEl) {
+        const capLabel = Number(maxProducts || 10000).toLocaleString();
+        const estText = maxProducts >= 20000 ? "45–160+ seconds" : (maxProducts >= 8000 ? "25–110+ seconds" : "10–45 seconds");
+        noticeEl.innerHTML = `<strong>Extended Scan Runtime:</strong> Scanning up to <strong>${capLabel}</strong> cards deeply (plus direct checks for your selected targets) so large stores aren't cut short. Large inventories may take ${estText}.`;
+    }
+    if (stageEl) stageEl.textContent = "Resolving TCGplayer seller storefront...";
+    if (barEl) {
+        barEl.style.width = "6%";
+        barEl.classList.add("animate-pulse");
+    }
+    if (countEl) countEl.textContent = `Depth cap: up to ${Number(maxProducts || 10000).toLocaleString()} cards`;
+    if (pctEl) pctEl.textContent = "Starting";
+    if (pillsEl) {
+        const pills = [`<span class="px-1.5 py-0.5 text-[10px] bg-[#10B981]/15 text-[#10B981] border border-[#10B981]/40 uppercase">Depth: ${Number(maxProducts || 10000).toLocaleString()}</span>`];
+        (activeBuckets || []).forEach((b) => {
+            pills.push(`<span class="px-1.5 py-0.5 text-[10px] bg-[#161C28] text-[#CBD5E1] border border-[#263245] uppercase">${_scoutEsc(b)}</span>`);
+        });
+        pillsEl.innerHTML = pills.join("");
+    }
+    if (cancelBtn) {
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = "× Cancel Scan";
+    }
+    if (reopenBtn) reopenBtn.classList.add("hidden");
+    if (modal) modal.classList.remove("hidden");
+
+    scoutModalTimerInterval = setInterval(() => {
+        const el = document.getElementById("scout-modal-elapsed");
+        if (el) el.textContent = _formatScoutElapsed(Date.now() - scoutModalStartMs);
+    }, 1000);
+
+    if (scanId) {
+        const pollOnce = async () => {
+            if (!scoutScanInFlight || activeScoutScanId !== scanId) return;
+            try {
+                const resp = await fetch(`/api/tcgplayer/seller/scan-progress/${encodeURIComponent(scanId)}`);
+                if (!resp.ok) return;
+                const snap = await resp.json();
+                if (!snap || !snap.found) return;
+                _updateScoutProgressModalFromPoll(snap);
+            } catch (e) {
+                // Ignore transient polling errors while scan is active
+            }
+        };
+        scoutModalPollInterval = setInterval(pollOnce, 1200);
+        setTimeout(pollOnce, 500);
+    }
+}
+
+function _updateScoutProgressModalFromPoll(snap) {
+    const titleEl = document.getElementById("scout-modal-title");
+    const noticeEl = document.getElementById("scout-modal-runtime-notice");
+    const stageEl = document.getElementById("scout-modal-stage-msg");
+    const barEl = document.getElementById("scout-modal-progress-bar");
+    const countEl = document.getElementById("scout-modal-cards-count");
+    const pctEl = document.getElementById("scout-modal-pct");
+
+    if (snap.sellerName && titleEl) {
+        titleEl.textContent = `Scanning ${snap.sellerName}`;
+    }
+    if (snap.message && stageEl) {
+        stageEl.textContent = snap.message;
+    }
+
+    const fetched = Number(snap.productsFetched || 0);
+    const total = Number(snap.totalInStore || 0);
+    const cap = Number(snap.maxProducts || 10000);
+    const effectiveTarget = total > 0 ? Math.min(total, cap) : cap;
+
+    if (total > 2000 && noticeEl) {
+        const capStr = effectiveTarget.toLocaleString();
+        const totalStr = total.toLocaleString();
+        noticeEl.innerHTML = `<strong>Large Inventory Detected (${totalStr} singles):</strong> Deep-scanning up to <strong>${capStr}</strong> cards (highest market value first) plus direct targeted checks for your Watchlist, Commander Deck Upgrades, and Staples. This may take a minute or two.`;
+    }
+
+    let pct = 8;
+    if (snap.stage === "scoring" || snap.stage === "done") {
+        pct = 96;
+    } else if (snap.stage === "supplementing_watchlist" || snap.stage === "supplementing_decks" || snap.stage === "scanning_staples" || snap.stage === "scanning_creature_type" || snap.stage === "scanning_sealed") {
+        pct = 88;
+    } else if (effectiveTarget > 0 && fetched > 0) {
+        pct = Math.max(10, Math.min(84, Math.round((fetched / effectiveTarget) * 84)));
+    }
+
+    if (barEl) {
+        barEl.style.width = `${pct}%`;
+        if (fetched > 0) barEl.classList.remove("animate-pulse");
+    }
+    if (countEl) {
+        if (total > 0) {
+            const storeExtra = total > cap ? ` (${total.toLocaleString()} in store)` : "";
+            countEl.textContent = `${fetched.toLocaleString()} / ${effectiveTarget.toLocaleString()} cards scanned${storeExtra}`;
+        } else if (fetched > 0) {
+            countEl.textContent = `${fetched.toLocaleString()} cards scanned...`;
+        }
+    }
+    if (pctEl) {
+        if (snap.stage === "scoring") pctEl.textContent = "Scoring...";
+        else if (snap.stage === "scanning_staples") pctEl.textContent = "Staples...";
+        else if (snap.stage === "supplementing_decks") pctEl.textContent = "Deck Upgrades...";
+        else if (snap.stage === "supplementing_watchlist") pctEl.textContent = "Watchlist...";
+        else if (fetched > 0 && effectiveTarget > 0) pctEl.textContent = `${Math.min(100, Math.round((fetched / effectiveTarget) * 100))}%`;
+    }
+}
+
+function hideScoutProgressModal() {
+    const modal = document.getElementById("scout-scan-progress-modal");
+    const reopenBtn = document.getElementById("btn-scout-reopen-progress");
+    if (modal) modal.classList.add("hidden");
+    if (reopenBtn && scoutScanInFlight) {
+        reopenBtn.classList.remove("hidden");
+    }
+}
+
+function reopenScoutProgressModal() {
+    if (!scoutScanInFlight) return;
+    const modal = document.getElementById("scout-scan-progress-modal");
+    const reopenBtn = document.getElementById("btn-scout-reopen-progress");
+    if (modal) modal.classList.remove("hidden");
+    if (reopenBtn) reopenBtn.classList.add("hidden");
+}
+
+function closeScoutProgressModal() {
+    _stopScoutProgressTimers();
+    const modal = document.getElementById("scout-scan-progress-modal");
+    const reopenBtn = document.getElementById("btn-scout-reopen-progress");
+    if (modal) modal.classList.add("hidden");
+    if (reopenBtn) reopenBtn.classList.add("hidden");
+}
+
+function cancelActiveSellerScan() {
+    const cancelBtn = document.getElementById("btn-scout-modal-cancel");
+    if (cancelBtn) {
+        cancelBtn.disabled = true;
+        cancelBtn.textContent = "Cancelling...";
+    }
+    const scanId = activeScoutScanId;
+    if (scanId) {
+        fetch(`/api/tcgplayer/seller/scan-cancel/${encodeURIComponent(scanId)}`, {
+            method: "POST",
+        }).catch(() => {});
+    }
+    if (activeScoutScanController) {
+        try {
+            activeScoutScanController.abort();
+        } catch (e) {}
+    }
+    closeScoutProgressModal();
+}
+
+function runDeeperSellerScan(targetMaxProducts) {
+    const depthEl = document.getElementById("scout-max-products");
+    if (depthEl && targetMaxProducts) {
+        depthEl.value = String(targetMaxProducts);
+    }
+    runSellerValueScan(true);
+}
+
 async function runSellerValueScan(forceRefresh) {
+    if (scoutScanInFlight) {
+        reopenScoutProgressModal();
+        return;
+    }
+
     const inp = document.getElementById("scout-seller-input");
     const sellerVal = inp ? inp.value.trim() : "";
     if (!sellerVal) {
@@ -282,29 +490,53 @@ async function runSellerValueScan(forceRefresh) {
     const spinner = document.getElementById("scout-scan-spinner");
     const statusText = document.getElementById("scout-value-status-text");
 
-    if (btn) btn.disabled = true;
-    if (spinner) spinner.classList.remove("hidden");
-    if (btnLabel) btnLabel.textContent = "SCANNING SELLER STORE...";
-    if (statusText) statusText.textContent = "Scanning store inventory, watchlist, deck upgrades & sealed deals...";
-
     const conditions = [];
     if (document.getElementById("scout-cond-nm")?.checked) conditions.push("NM");
     if (document.getElementById("scout-cond-lp")?.checked) conditions.push("LP");
     if (!conditions.length) conditions.push("NM", "LP");
 
     const creatureTypeVal = (document.getElementById("scout-creature-type")?.value || "").trim();
+    const maxProducts = parseInt(document.getElementById("scout-max-products")?.value || "10000", 10) || 10000;
+    const includeWatchlist = Boolean(document.getElementById("scout-inc-watchlist")?.checked);
+    const includeDecks = Boolean(document.getElementById("scout-inc-decks")?.checked);
+    const includeStaples = Boolean(document.getElementById("scout-inc-staples")?.checked);
+    const includeValue = Boolean(document.getElementById("scout-inc-value")?.checked);
+    const includeSealed = Boolean(document.getElementById("scout-inc-sealed")?.checked);
+
+    const activeBuckets = [];
+    if (includeWatchlist) activeBuckets.push("Watchlist");
+    if (includeDecks) activeBuckets.push("Deck Upgrades");
+    if (includeStaples) activeBuckets.push("EDH Staples");
+    if (creatureTypeVal) activeBuckets.push(`Type: ${creatureTypeVal}`);
+    if (includeValue) activeBuckets.push("Pure Value");
+    if (includeSealed) activeBuckets.push("Sealed");
+
+    const scanId = `scout_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    activeScoutScanId = scanId;
+    activeScoutScanController = typeof AbortController !== "undefined" ? new AbortController() : null;
+    scoutScanInFlight = true;
+
+    if (btn) btn.disabled = true;
+    if (spinner) spinner.classList.remove("hidden");
+    if (btnLabel) btnLabel.textContent = "SCANNING SELLER STORE...";
+    if (statusText) statusText.textContent = `Deep-scanning up to ${maxProducts.toLocaleString()} cards (${activeBuckets.join(", ") || "store inventory"})...`;
+
+    openScoutProgressModal(sellerVal, maxProducts, activeBuckets, scanId);
+
     const payload = {
         seller: sellerVal,
+        scan_id: scanId,
+        max_products: maxProducts,
         min_discount_pct: parseFloat(document.getElementById("scout-min-discount")?.value || "10"),
         min_market: parseFloat(document.getElementById("scout-min-market")?.value || "1"),
         conditions,
         allow_mp: Boolean(document.getElementById("scout-allow-mp")?.checked),
-        include_watchlist: Boolean(document.getElementById("scout-inc-watchlist")?.checked),
-        include_deck_upgrades: Boolean(document.getElementById("scout-inc-decks")?.checked),
-        include_commander_staples: Boolean(document.getElementById("scout-inc-staples")?.checked),
+        include_watchlist: includeWatchlist,
+        include_deck_upgrades: includeDecks,
+        include_commander_staples: includeStaples,
         creature_type: creatureTypeVal,
-        include_value: Boolean(document.getElementById("scout-inc-value")?.checked),
-        include_sealed: Boolean(document.getElementById("scout-inc-sealed")?.checked),
+        include_value: includeValue,
+        include_sealed: includeSealed,
         exclude_owned: Boolean(document.getElementById("scout-exclude-owned")?.checked),
         english_only: Boolean(document.getElementById("scout-english-only")?.checked),
         save_seller: Boolean(document.getElementById("scout-save-on-scan")?.checked),
@@ -313,11 +545,15 @@ async function runSellerValueScan(forceRefresh) {
     };
 
     try {
-        const resp = await fetch("/api/tcgplayer/seller/value-scan", {
+        const fetchOpts = {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload),
-        });
+        };
+        if (activeScoutScanController) {
+            fetchOpts.signal = activeScoutScanController.signal;
+        }
+        const resp = await fetch("/api/tcgplayer/seller/value-scan", fetchOpts);
         const data = await resp.json();
         if (!resp.ok || !data.success) {
             _scoutToast(data.error || "Seller scan failed.", "error");
@@ -346,10 +582,19 @@ async function runSellerValueScan(forceRefresh) {
         }
         _scoutToast(`Found ${sum.totalRecommendations || 0} picks at ${data.seller.sellerName}.`, "success");
     } catch (err) {
-        console.error("Seller value scan failed:", err);
-        _scoutToast("Network error during seller scan.", "error");
-        if (statusText) statusText.textContent = "Network error during seller scan.";
+        if (err && err.name === "AbortError") {
+            _scoutToast("Seller scan cancelled.", "info");
+            if (statusText) statusText.textContent = "Seller scan cancelled.";
+        } else {
+            console.error("Seller value scan failed:", err);
+            _scoutToast("Network error during seller scan.", "error");
+            if (statusText) statusText.textContent = "Network error during seller scan.";
+        }
     } finally {
+        scoutScanInFlight = false;
+        activeScoutScanController = null;
+        activeScoutScanId = null;
+        closeScoutProgressModal();
         if (btn) btn.disabled = false;
         if (spinner) spinner.classList.add("hidden");
         if (btnLabel) btnLabel.textContent = "🔍 SCAN SELLER STORE";
@@ -676,7 +921,7 @@ function renderSellerValueResults(data, preserveSelection) {
                         ${directTag}${goldTag}${certTag}
                     </div>
                     <div class="text-xs text-[#94A3B8] font-mono mt-0.5">
-                        ${ratingStr ? ratingStr + " · " : ""}Scanned ${stats.cardsProductsScanned || 0} of ${stats.totalCardsInStore || 0} singles (${stats.totalSealedInStore || 0} sealed in store)
+                        ${ratingStr ? ratingStr + " · " : ""}Scanned ${Number(stats.cardsProductsScanned || 0).toLocaleString()} of ${Number(stats.totalCardsInStore || 0).toLocaleString()} singles${opts.include_sealed ? ` (${Number(stats.totalSealedInStore || 0).toLocaleString()} sealed in store)` : ""}
                     </div>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
@@ -695,19 +940,25 @@ function renderSellerValueResults(data, preserveSelection) {
     }
 
     if (warningsBox) {
-        const msgs = [];
+        const htmlMsgs = [];
         if (stats.partial) {
-            msgs.push(`Store inventory was partially scanned (${stats.cardsProductsScanned} of ${stats.totalCardsInStore} items covered within the time/product cap). Highest-market cards were scanned first.`);
+            const scannedNum = Number(stats.cardsProductsScanned || 0).toLocaleString();
+            const totalNum = Number(stats.totalCardsInStore || 0).toLocaleString();
+            const usedCap = Number(stats.maxProducts || opts.max_products || 10000);
+            const deeperBtn = usedCap < 25000
+                ? ` <button type="button" onclick="runDeeperSellerScan(25000)" class="ml-1.5 px-2 py-0.5 bg-[#F59E0B]/20 hover:bg-[#F59E0B] text-[#F59E0B] hover:text-[#10141D] border border-[#F59E0B]/60 text-[10px] font-bold uppercase transition">Scan Deeper (Up to 25,000)</button>`
+                : "";
+            htmlMsgs.push(`<div>⚠ ${_scoutEsc(`Store inventory was partially scanned (${scannedNum} of ${totalNum} items covered within the time/product cap). Highest-market cards were scanned first, and direct targeted checks still ran for Watchlist, Deck Upgrades, and Staples.`)}${deeperBtn}</div>`);
         }
         const missingDecks = stats.decksMissingUpgrades || [];
         if (missingDecks.length) {
             const names = missingDecks.slice(0, 4).map((d) => d.name).join(", ");
             const extra = missingDecks.length > 4 ? ` +${missingDecks.length - 4} more` : "";
-            msgs.push(`Decks without cached upgrade lists (run Upgrades in Commander Hub to include them): ${names}${extra}.`);
+            htmlMsgs.push(`<div>⚠ ${_scoutEsc(`Decks without cached upgrade lists (run Upgrades in Commander Hub to include them): ${names}${extra}.`)}</div>`);
         }
-        if (msgs.length) {
+        if (htmlMsgs.length) {
             warningsBox.classList.remove("hidden");
-            warningsBox.innerHTML = msgs.map((m) => `<div>⚠ ${_scoutEsc(m)}</div>`).join("");
+            warningsBox.innerHTML = htmlMsgs.join("");
         } else {
             warningsBox.classList.add("hidden");
             warningsBox.innerHTML = "";

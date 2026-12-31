@@ -2840,12 +2840,66 @@ def create_app(test_config=None):
         db.session.commit()
         return jsonify({"success": True, "sellers": _list_saved_sellers_dicts(user.id)})
 
+    _seller_scan_progress_lock = threading.Lock()
+    _seller_scan_progress: Dict[str, Dict[str, Any]] = {}
+
+    def _prune_seller_scan_progress() -> None:
+        cutoff = time.time() - 300.0
+        stale = [sid for sid, st in _seller_scan_progress.items() if float(st.get("updatedAt", 0.0)) < cutoff]
+        for sid in stale:
+            _seller_scan_progress.pop(sid, None)
+
+    @app.route("/api/tcgplayer/seller/scan-progress/<scan_id>", methods=["GET"])
+    @login_required
+    def api_tcgplayer_seller_scan_progress(scan_id: str):
+        """Returns live progress metadata for an in-flight Seller Scout scan."""
+        user = get_current_user()
+        clean_id = str(scan_id or "").strip()[:64]
+        with _seller_scan_progress_lock:
+            entry = _seller_scan_progress.get(clean_id)
+            if not entry or entry.get("user_id") != user.id:
+                return jsonify({"success": True, "found": False})
+            snap = {
+                "success": True,
+                "found": True,
+                "stage": entry.get("stage") or "scanning_cards",
+                "message": entry.get("message") or "",
+                "sellerName": entry.get("sellerName") or "",
+                "productsFetched": int(entry.get("productsFetched") or 0),
+                "totalInStore": int(entry.get("totalInStore") or 0),
+                "maxProducts": int(entry.get("maxProducts") or 10000),
+                "done": bool(entry.get("done")),
+                "cancelled": bool(entry.get("cancelled")),
+                "elapsedSeconds": round(max(0.0, time.time() - float(entry.get("startedAt") or time.time())), 1),
+            }
+        return jsonify(snap)
+
+    @app.route("/api/tcgplayer/seller/scan-cancel/<scan_id>", methods=["POST"])
+    @login_required
+    def api_tcgplayer_seller_scan_cancel(scan_id: str):
+        """Signals an in-flight Seller Scout scan to stop making additional TCGplayer API calls."""
+        user = get_current_user()
+        clean_id = str(scan_id or "").strip()[:64]
+        cancelled = False
+        with _seller_scan_progress_lock:
+            entry = _seller_scan_progress.get(clean_id)
+            if entry and entry.get("user_id") == user.id:
+                ev = entry.get("cancelEvent")
+                if ev is not None:
+                    ev.set()
+                entry["cancelled"] = True
+                entry["stage"] = "cancelled"
+                entry["message"] = "Cancelling scan..."
+                entry["updatedAt"] = time.time()
+                cancelled = True
+        return jsonify({"success": True, "cancelled": cancelled})
+
     @app.route("/api/tcgplayer/seller/value-scan", methods=["POST"])
     @login_required
     def api_tcgplayer_seller_value_scan():
         """
         Scans a specific TCGplayer seller store for watchlist hits, Commander deck
-        upgrades, pure below-market singles, and below-market/watched sealed items.
+        upgrades, Commander staples, and optional pure below-market singles / sealed items.
         """
         user = get_current_user()
         data = request.get_json(silent=True) or {}
@@ -2873,7 +2927,7 @@ def create_app(test_config=None):
         min_discount_pct = _clamp_float(data.get("min_discount_pct", 10.0), 10.0, 0.0, 80.0)
         min_market = _clamp_float(data.get("min_market", 1.0), 1.0, 0.0, 500.0)
         sealed_min_discount_pct = _clamp_float(data.get("sealed_min_discount_pct", 0.0), 0.0, 0.0, 80.0)
-        max_products = _clamp_int(data.get("max_products", 2000), 2000, 50, 5000)
+        max_products = _clamp_int(data.get("max_products", 10000), 10000, 50, 25000)
 
         conditions = data.get("conditions")
         if not isinstance(conditions, list):
@@ -2885,11 +2939,11 @@ def create_app(test_config=None):
             "sealed_min_discount_pct": sealed_min_discount_pct,
             "conditions": conditions,
             "allow_mp": bool(data.get("allow_mp", False)),
-            "include_sealed": bool(data.get("include_sealed", True)),
-            "include_value": bool(data.get("include_value", True)),
+            "include_sealed": bool(data.get("include_sealed", False)),
+            "include_value": bool(data.get("include_value", False)),
             "include_deck_upgrades": bool(data.get("include_deck_upgrades", True)),
             "include_watchlist": bool(data.get("include_watchlist", True)),
-            "include_commander_staples": bool(data.get("include_commander_staples", False)),
+            "include_commander_staples": bool(data.get("include_commander_staples", True)),
             "creature_type": str(data.get("creature_type") or "").strip()[:40],
             "exclude_owned": bool(data.get("exclude_owned", True)),
             "exclude_owned_all": bool(data.get("exclude_owned_all", False)),
@@ -2899,6 +2953,43 @@ def create_app(test_config=None):
             "max_products": max_products,
             "watchlist_tolerance_mode": str(data.get("watchlist_tolerance_mode", "decent_10")).strip().lower(),
         }
+        if data.get("time_budget_s") is not None:
+            options["time_budget_s"] = _clamp_float(data.get("time_budget_s"), 110.0, 5.0, 210.0)
+
+        scan_id = str(data.get("scan_id") or "").strip()[:64]
+        cancel_event = threading.Event()
+        progress_cb = None
+        if scan_id:
+            now_ts = time.time()
+            with _seller_scan_progress_lock:
+                _prune_seller_scan_progress()
+                _seller_scan_progress[scan_id] = {
+                    "user_id": user.id,
+                    "stage": "resolving",
+                    "message": "Resolving TCGplayer seller storefront...",
+                    "sellerName": "",
+                    "productsFetched": 0,
+                    "totalInStore": 0,
+                    "maxProducts": max_products,
+                    "cancelEvent": cancel_event,
+                    "done": False,
+                    "cancelled": False,
+                    "startedAt": now_ts,
+                    "updatedAt": now_ts,
+                }
+
+            def _progress_cb(update: Dict[str, Any]) -> None:
+                with _seller_scan_progress_lock:
+                    st = _seller_scan_progress.get(scan_id)
+                    if not st:
+                        return
+                    for key in ("stage", "message", "sellerName", "productsFetched", "totalInStore", "maxProducts"):
+                        val = update.get(key)
+                        if val is not None and val != "":
+                            st[key] = val
+                    st["updatedAt"] = time.time()
+
+            progress_cb = _progress_cb
 
         ctx = build_user_scout_context(user.id)
         save_seller = bool(data.get("save_seller", False))
@@ -2913,6 +3004,8 @@ def create_app(test_config=None):
                 saved_sellers=ctx["saved_sellers"],
                 decks_missing_upgrades=ctx["decks_missing_upgrades"],
                 options=options,
+                progress_cb=progress_cb,
+                cancel_event=cancel_event,
             )
 
             saved_row = _upsert_saved_seller(
@@ -2949,6 +3042,14 @@ def create_app(test_config=None):
                 "success": False,
                 "error": f"Failed to scan TCGplayer seller: {str(exc)}",
             }), 500
+        finally:
+            if scan_id:
+                with _seller_scan_progress_lock:
+                    st = _seller_scan_progress.get(scan_id)
+                    if st:
+                        st["done"] = True
+                        st["stage"] = "cancelled" if cancel_event.is_set() else "done"
+                        st["updatedAt"] = time.time()
 
     @app.route("/api/tcgplayer/combined-carts", methods=["POST"])
     @login_required
